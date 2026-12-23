@@ -69,6 +69,7 @@ import { acquireHostedChannelsDelivery, mintManagedMachineSecretUseInTx } from '
 import { readRuntimeWorkerWakeSecretInTx, runArmedHostedDataViewAlert, runHostedDataViewDelivery } from './hostedWorkerExecution';
 import { openHostedProvider } from './hostedMachineProviderEffectHost';
 import { invalidateHostedDataView } from '@/app/dataViews/hostedDataViewInvalidationService';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { resolveAutomationWorkflowAcceptedSnapshot } from '@/app/workflows/workflowRunService';
@@ -106,6 +107,8 @@ import { reportManagedStoppedObservationInTx } from '@/app/machines/managed/mana
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
 import { answerPlatformProbe, withPreparedImage } from './hostedPlainGuest.testkit';
 import { startGrowthWorker } from './growthWorker';
+import { setHomeMonitor } from './homeMonitorPlacement';
+import { startHomeMonitorWorker } from './homeMonitorWorker';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { runAutomationNow } from '@/app/automations/automationCrudService';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
@@ -1184,7 +1187,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     } } : {}),
                 };
                 return { copyDataKey, envelope: {
-                    v: 1, homeId, automationId, templateVersion: target.templateVersion, armingGrantId: target.armingGrantId,
+                    v: 1, homeId, automationId: target.automationId, templateVersion: target.templateVersion, armingGrantId: target.armingGrantId,
                     issuerMode: 'hosted_escrow', armingDelegation, resources: selected, hostedMaterial,
                     delegateSigningSeed: encodeBase64(delegateSigningSeed, 'base64url'),
                 } };
@@ -1258,6 +1261,41 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(await start(queued.run.id)).toMatchObject({
                 status: 'available', grant: { issuerMode: 'hosted_escrow', armingGrantId: scope.armingGrantId },
             });
+
+            // A check the Home runs itself, saved as Add check saves it: off, then its trigger, then on with the arm.
+            const checked = { ...scope, automationId: randomUUID(), templateVersion: 3, armingGrantId: randomUUID() };
+            const { envelope: checkArm } = await makeArm(checked, resources);
+            const checkId = AutomationTriggerIdSchema.parse(randomUUID());
+            const placeCheck = (triggerId: typeof checkId) => setHomeMonitor({ accountId: account.accountId, input: {
+                placement: 'server', automationId: checked.automationId, triggerId, expectedRevision: null,
+                definition: { kind: 'http', target: { endpoint: 'https://storefront.example/health', expectStatus: 200 },
+                    intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 1 },
+            } });
+            const checkSaved = await app.inject({ method: 'POST', url: '/v3/automations', headers: { 'x-test-user-id': account.accountId },
+                payload: { automationId: checked.automationId, name: 'Home check', enabled: false, triggers: [],
+                    executionRecipe: buildEncryptedColdWorkflowRecipe(1) } });
+            expect(checkSaved.statusCode, checkSaved.body).toBe(200);
+            expect(await placeCheck(checkId)).toMatchObject({ ok: true, placement: 'server', revision: 0 });
+            const switchedOn = await app.inject({ method: 'PUT', url: `/v3/automations/${checked.automationId}`,
+                headers: { 'x-test-user-id': account.accountId }, payload: { expectedTemplateVersion: 2, name: 'Home check', description: null,
+                    enabled: true, assignments: [], triggers: [{ kind: 'existing', triggerId: checkId, expectedRevision: 0 }], removedTriggers: [],
+                    executionRecipe: buildEncryptedColdWorkflowRecipe(checked.templateVersion), restrictedArmingGrant: checkArm } });
+            expect(switchedOn.statusCode, switchedOn.body).toBe(200);
+            // It fails at its first look and again a minute later.
+            for (const now of [Date.now(), Date.now() + 61_000]) {
+                const checkWorker = startHomeMonitorWorker({ now: () => now, http: async () => 503, arm: () => () => {} });
+                try { await checkWorker.settled(); } finally { await checkWorker.stop(); }
+            }
+            const [failedCheckRun, ...otherCheckRuns] = await db.automationRun.findMany({ where: { automationId: checked.automationId } });
+            expect(otherCheckRuns).toEqual([]);
+            expect(failedCheckRun).toMatchObject({ state: 'queued', triggerId: checkId });
+            expect(await start(failedCheckRun!.id)).toMatchObject({
+                status: 'available', grant: { issuerMode: 'hosted_escrow', armingGrantId: checked.armingGrantId },
+            });
+            // Any later trigger change ends the arm, so a check placed after it would leave its Run nothing to start with.
+            expect(await placeCheck(AutomationTriggerIdSchema.parse(randomUUID()))).toMatchObject({ ok: true });
+            expect((await db.automation.findUniqueOrThrow({ where: { id: checked.automationId } })).armedWorkflowGrant).toBeNull();
+
             const issue = (requestId: string) => inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
                 homeId, requesterAccountId: account.accountId, requestId, presetId,
             }));

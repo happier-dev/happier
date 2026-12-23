@@ -1832,7 +1832,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       bindSavedTarget(context, target, owner ?? (accountId ? { kind: 'account', accountId } : undefined));
       // Both owners already admit stable caller-supplied creation identities.
       await createTriggerSet({ automationId: definitionId, workflowDefinitionId: definitionId, scopeSessionId: null,
-        name: metadata.title, description: metadata.description ?? null, enabled: true,
+        // Without a trigger it stays off: nothing may start before the write that adds and confirms its first one.
+        name: metadata.title, description: metadata.description ?? null, enabled: triggers.length > 0,
         assignments: [{ machineId: targetProject.machineId, enabled: true }], triggers }, context, caller);
     },
     add: async (raw: WorkflowTriggerAddRequestV1, caller?: Caller, scope?: AdmittedSessionWrite) => {

@@ -72,6 +72,8 @@ export type PluginEventAutomationSetupSurfaceRefusal = Readonly<{
 }>;
 
 export type SetupIssueRemedy = Readonly<{ label: string; onPress: () => void }>;
+/** Another place this setup can run, beside its Machine ("Check from"); it takes what was typed so far with it. */
+export type SetupOriginAlternative = Readonly<{ label: string; onPress: (draft: unknown) => void }>;
 type SetupOriginIssueState = Readonly<{ message: string; remedy?: SetupIssueRemedy }>;
 
 /**
@@ -175,6 +177,7 @@ type SetupSurfaceModalProps = Readonly<{
     description?: string;
     /** The host's name for the Machine this setup runs on ("Check from"), shown as the sheet's first field. */
     originLabel?: string;
+    originAlternative?: SetupOriginAlternative;
     presentation: PluginEphemeralInputSurfacePresentation;
     launchInput?: PluginUiLaunchInputV1;
     projection: DaemonMergedProjectionInputs;
@@ -285,7 +288,10 @@ function PluginEventAutomationSetupSurfaceModal(
         launchInput={props.launchInput} />;
     const origin = props.originLabel ? <SetupOriginRow label={props.originLabel} machineId={props.machineId}
         serverId={props.serverId} watcherChoices={hasDraft ? watcherChoices : undefined}
-        chooseWatcher={chooseWatcher} {...(originIssue ? { issue: originIssue.message,
+        chooseWatcher={chooseWatcher} {...(props.originAlternative ? { alternative: {
+            label: props.originAlternative.label,
+            onPress: () => { if (!settledRef.current) props.originAlternative?.onPress(footerSlot.captureDraft()); },
+        } } : {})} {...(originIssue ? { issue: originIssue.message,
             ...(originIssue.remedy ? { issueRemedy: originIssue.remedy } : {}) } : {})} /> : null;
     // The picker owns its plugin's Run-on picker, so an offline Machine's "Choose another" opens it here.
     return (
@@ -324,9 +330,14 @@ export function SetupOriginRow(props: Readonly<{
     issue?: string;
     /** Leads to that remedy when it lives elsewhere. */
     issueRemedy?: SetupIssueRemedy;
+    alternative?: SetupIssueRemedy;
 }>) {
     const { theme } = useUnistyles();
-    const issue = props.issue ? <SetupOriginIssue message={props.issue} {...(props.issueRemedy ? { remedy: props.issueRemedy } : {})} /> : null;
+    const issue = props.issue || props.alternative ? <View style={{ alignItems: 'flex-start', gap: theme.space.s4 }}>
+        {props.issue ? <SetupOriginIssue message={props.issue} {...(props.issueRemedy ? { remedy: props.issueRemedy } : {})} /> : null}
+        {props.alternative ? <TextLinkButton testID="plugin-event-automation-setup-surface-origin-alternative"
+            label={props.alternative.label} onPress={props.alternative.onPress} /> : null}
+    </View> : null;
     const machine = useServerScopedMachineLabel(props.serverId, props.machineId);
     // The composer's usable watchers (21fe08b30ac): choosing another moves the open form there with what was typed.
     const choices = props.watcherChoices;
@@ -368,6 +379,7 @@ type EphemeralInputSurfaceParams = Readonly<{
     title: string;
     description?: string;
     originLabel?: string;
+    originAlternative?: SetupOriginAlternative;
     presentation: PluginEphemeralInputSurfacePresentation;
     launchInput?: PluginUiLaunchInputV1;
     projection: DaemonMergedProjectionInputs;
@@ -525,6 +537,7 @@ export async function presentPluginEphemeralInputSurface(params: EphemeralInputS
                 title: params.title,
                 description: params.description,
                 ...(params.originLabel ? { originLabel: params.originLabel } : {}),
+                ...(params.originAlternative ? { originAlternative: params.originAlternative } : {}),
                 presentation: params.presentation,
                 launchInput: params.launchInput,
                 projection: params.projection,
@@ -551,7 +564,8 @@ export async function presentPluginEphemeralInputSurface(params: EphemeralInputS
     });
 }
 
-export type SetupSurfaceHeading = Readonly<{ title: string; description?: string; originLabel?: string }>;
+export type SetupSurfaceHeading = Readonly<{ title: string; description?: string; originLabel?: string;
+    originAlternative?: SetupOriginAlternative }>;
 
 export function presentPluginEventAutomationSetupSurface(params: Readonly<{
     eligibleEvent: DaemonContributionRegistryProjectionAutomationEligibleEventV1;
@@ -572,6 +586,7 @@ export function presentPluginEventAutomationSetupSurface(params: Readonly<{
         ...rest, surface, title: heading?.title ?? params.eligibleEvent.event.title,
         description: heading ? heading.description : params.eligibleEvent.event.description ?? undefined,
         ...(heading?.originLabel ? { originLabel: heading.originLabel } : {}),
+        ...(heading?.originAlternative ? { originAlternative: heading.originAlternative } : {}),
         presentation: 'setup',
         holdUntilSettled: true,
     });

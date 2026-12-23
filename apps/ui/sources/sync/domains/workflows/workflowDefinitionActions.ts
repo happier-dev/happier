@@ -59,6 +59,7 @@ function callDefinitionAction<TResult>(params: Readonly<{
     parseResult: (value: unknown) => TResult;
     context?: WorkflowActionCallerContext;
     accountLifetime?: ServerAccountScopeLifetime | null;
+    confirmed?: true;
 }> & WorkflowActionOperation): Promise<TResult> {
     return callWorkflowAction({
         ...params,
@@ -219,6 +220,8 @@ export async function deleteWorkflowDefinition(params: Readonly<{
     definitionId: string;
     /** The saved title the caller already read, for local landing feedback after the row disappears. */
     title?: string;
+    /** A press takes back the Workflow it has just saved itself, so there is nothing to ask the person. */
+    confirmed?: true;
     signal?: AbortSignal;
     onTransportIssued?: () => void;
     accountLifetime?: ServerAccountScopeLifetime | null;
@@ -229,6 +232,7 @@ export async function deleteWorkflowDefinition(params: Readonly<{
         actionId: 'workflow.definition.delete',
         input,
         parseResult: (value) => WorkflowDefinitionDeleteResultV1Schema.parse(value),
+        ...(params.confirmed ? { confirmed: params.confirmed } : {}),
         ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
         ...signalOption(params.signal),
         ...(params.onTransportIssued ? { context: { onTransportIssued: params.onTransportIssued } } : {}),

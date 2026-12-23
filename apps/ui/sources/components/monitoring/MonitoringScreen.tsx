@@ -6,6 +6,7 @@ import { DetailsPaneHost } from '@/components/appShell/panes/details/DetailsPane
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { MachineManagedInventorySection } from '@/components/machines/page/MachineManagedInventorySection';
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
+import { useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { SERVICES_ROUTE } from '@/components/projects/deployments/deploymentNavigation';
 import { ServiceCheckList, useServiceCheckSelection, type ServiceCheckSelection } from '@/components/projects/deployments/ServiceCheckList';
 import { useServiceCheckOfflineObservers } from '@/components/projects/deployments/useServiceCheckOfflineObservers';
@@ -25,6 +26,7 @@ import {
   type ManagedConfiguredCheckRow,
 } from '@/components/store/inventory/managedOperationalInventory';
 import type { ManagedInventorySectionsState } from '@/components/store/inventory/ManagedInventorySections';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -34,6 +36,7 @@ import { Text } from '@/components/ui/text/Text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 const m = 'projects.deployments.monitoring' as const;
 const CHECK_KINDS = ['configuredCheck'] as const;
@@ -191,6 +194,19 @@ export const MonitoringBody = React.memo(function MonitoringBody(
     () => router.push(SERVICES_ROUTE as never),
     [router],
   );
+  const deployments = {
+    label: t(`${m}.openServices`),
+    onPress: openServices,
+    testID: 'monitoring.empty.openServices',
+  };
+  // A check this page adds runs on the Home, so it needs no computer; an app's own page adds one a Machine runs.
+  const lifetime = useActiveServerAccountScopeLifetime();
+  const offer = useActiveHomeAlwaysOnOffer(props.scope?.serverId ?? null);
+  const addCheck =
+    lifetime && offer.kind !== 'unavailable'
+      ? () => fireAndForget(import('@/components/projects/deployments/HomeCheckSheet')
+          .then(({ showHomeCheckSheet }) => showHomeCheckSheet({ lifetime })))
+      : null;
   return (
     <>
       <MainScreenHeader
@@ -198,6 +214,17 @@ export const MonitoringBody = React.memo(function MonitoringBody(
         title={t(`${m}.title`)}
         alwaysShowTitle
         description={t(`${m}.description`)}
+        actions={
+          addCheck && !empty ? (
+            <RoundButton
+              testID="monitoring.addCheck"
+              size="small"
+              display="secondary"
+              title={t('projects.deployments.settingsSections.addCheck')}
+              onPress={addCheck}
+            />
+          ) : undefined
+        }
         band={
           empty ? null : (
             <MonitoringBand
@@ -215,12 +242,21 @@ export const MonitoringBody = React.memo(function MonitoringBody(
           layout="page"
           scene="nothingListening"
           title={t(`${m}.emptyTitle`)}
-          subtitle={t(`${m}.emptyBody`)}
-          primaryAction={{
-            label: t(`${m}.openServices`),
-            onPress: openServices,
-            testID: 'monitoring.empty.openServices',
-          }}
+          subtitle={
+            offer.kind === 'unavailable'
+              ? t(`${m}.emptyBody`)
+              : t(`${m}.homeCheck.emptyBody`, { home: offer.homeName })
+          }
+          {...(addCheck
+            ? {
+                primaryAction: {
+                  label: t('projects.deployments.settingsSections.addCheck'),
+                  onPress: addCheck,
+                  testID: 'monitoring.empty.addCheck',
+                },
+                secondaryAction: deployments,
+              }
+            : { primaryAction: deployments })}
         />
       ) : rows.length > 0 ? (
         <>

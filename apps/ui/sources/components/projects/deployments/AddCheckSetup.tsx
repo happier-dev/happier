@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { isActionOutcomeUnknownErrorCodeV1, UNEXPECTED_ACTION_FAILURE_CODES_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AUTOMATION_EVENT_WATCHER_NOT_CURRENT, AUTOMATION_EVENT_WATCHER_NOT_OWNED } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import type { PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import { preferWorkflowTriggerHealthSourceV1, type WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -10,9 +11,11 @@ import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol
 import { PluginEventAutomationEditor } from '@/components/automations/editor/PluginEventAutomationEditor';
 import type { PluginEventAutomationSetupSurfaceRefusal } from '@/components/automations/editor/presentPluginEventAutomationSetupSurface';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { describeWorkflowOperationProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SavedHealthWatcherPinRecovery, useSavedHealthWatcherPin } from './SavedHealthWatcherPinRecovery';
+import { showHomeCheckSheet } from './HomeCheckSheet';
 import { readAddCheckRefusalRemedyTarget } from './addCheckRefusalRemedy';
 import { buildServiceCheckHref } from './deploymentNavigation';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -71,6 +74,11 @@ function workflowActionFailure(error: unknown): PluginUiActionFailureV1 {
     ok: false, errorCode: workflow?.rawCode ?? UNEXPECTED_ACTION_FAILURE_CODES_V1[1],
     details: workflow?.rawDetails, requestId: workflow?.requestId,
   };
+}
+
+/** A request that names nothing but what the check is about: no saved, Domain or contributed check to set up. */
+function isPlainNewCheck(seed: PluginUiOpenAutomationEventRequestV1 | undefined): boolean {
+  return seed === undefined || Object.keys(seed.setupInput).every(key => key === 'v' || key === 'subject' || key === 'environmentName');
 }
 
 const NO_CHECK_MACHINE_CANDIDATES: readonly string[] = [];
@@ -189,6 +197,7 @@ export function AddCheckSetup(
   });
   const onSettled = useEventCallback((settlement: Settlement) => {
     if (settlement.kind !== 'cancelled') return save(settlement);
+    if (origin?.from === 'home') return undefined;
     props.onClose();
     return undefined;
   });
@@ -199,7 +208,11 @@ export function AddCheckSetup(
   const ownedCollector = useServerScopedMachine(serverId, collectorId, readMachineOwnership);
   const inventoryStatus = useMachineListStatusForServer(serverId);
   const needsOwnedMachine = Boolean(collectorId) && ownedCollector !== true;
-  const inventory = useMachineListForServer(serverId, needsOwnedMachine, true, 'launch');
+  // A new check can start on the Home instead, so it keeps running while every computer is off. The page that opens a
+  // saved check, a Domain's or a contributed one asks for what only a Machine can run.
+  const offer = useActiveHomeAlwaysOnOffer(serverId, { enabled: isPlainNewCheck(props.seed) });
+  const homeOffered = offer.kind !== 'unavailable';
+  const inventory = useMachineListForServer(serverId, needsOwnedMachine || homeOffered, true, 'launch');
   const ownedMachineIds = React.useMemo(() => inventory
     ? inventory.filter(machine => !machine.isShared).map(machine => machine.id)
     : NO_CHECK_MACHINE_CANDIDATES, [inventory]);
@@ -214,6 +227,25 @@ export function AddCheckSetup(
     if (!seedSourceInstanceId || !props.seed) return undefined;
     return fallbackMachineId ? { ...props.seed, monitoringMachineId: fallbackMachineId } : props.seed;
   }, [props.seed, fallbackMachineId, seedSourceInstanceId]);
+  const online = presence.some(machine => machine.reachability === 'reachable');
+  const presenceRead = online || (inventoryStatus !== 'loading' && inventory !== null
+    && !presence.some(machine => machine.reachability === 'unknown'));
+  const [origin, setOrigin] = React.useState<{ from: 'home' | 'machine'; draft?: unknown } | null>(null);
+  // Decided once, as the sheet opens: a computer that comes or goes later never moves an open form.
+  const opensFrom = origin?.from ?? (!homeOffered ? 'machine' : !presenceRead ? null : online ? 'machine' : 'home');
+  React.useEffect(() => {
+    if (homeOffered && origin === null && opensFrom !== null) setOrigin({ from: opensFrom });
+  }, [homeOffered, opensFrom, origin]);
+  const fromHome = origin?.from === 'home';
+  const openHomeSheet = useEventCallback(() => {
+    let next: 'machine' | null = null;
+    let retired = false;
+    const modalId = showHomeCheckSheet({ lifetime, initialDraft: origin?.draft,
+      ...(seed ? { onUseMachine: () => { next = 'machine'; } } : {}),
+      onClosed: () => { if (retired) return; if (next) setOrigin({ from: next }); else props.onClose(); } });
+    return () => { retired = true; Modal.hide(modalId); };
+  });
+  React.useEffect(() => fromHome ? openHomeSheet() : undefined, [fromHome, openHomeSheet]);
   const writeFailure = unsettledWrite && presentAddCheckWriteFailure(unsettledWrite);
   return (
     <View testID={props.testID}>
@@ -231,7 +263,7 @@ export function AddCheckSetup(
             .filter(line => line.key !== 'code').map(line => `${line.label} ${line.value}`).join('\n')}
           action={{ label: t('common.close'), onPress: props.onClose }}
         />
-      ) : seed && sourceRead.kind === 'failed' ? (
+      ) : fromHome ? null : seed && sourceRead.kind === 'failed' ? (
         <SurfaceStateCard
           testID={`${props.testID}.unavailable`}
           size="line"
@@ -252,7 +284,7 @@ export function AddCheckSetup(
           accessibilitySemantics="alert"
           action={{ label: t('common.close'), onPress: props.onClose }}
         />
-      ) : waitingForCollector || (seed && sourceRead.kind === 'loading') ? (
+      ) : waitingForCollector || opensFrom === null || (seed && sourceRead.kind === 'loading') ? (
         <SurfaceStateCard
           size="line"
           kind="loading"
@@ -269,7 +301,11 @@ export function AddCheckSetup(
           newSourceSetup={{
             seed,
             // The sheet is named for what the person is doing, not the Event it enrolls ("Health status changed").
-            heading: { title: t('projects.deployments.settingsSections.addCheck'), originLabel: t('projects.deployments.services.checkFrom') },
+            heading: { title: t('projects.deployments.settingsSections.addCheck'), originLabel: t('projects.deployments.services.checkFrom'),
+              ...(homeOffered ? { originAlternative: {
+                label: t('projects.deployments.monitoring.homeCheck.useHome', { home: offer.homeName }),
+                onPress: draft => setOrigin({ from: 'home', draft: isRecord(draft) ? draft.check : undefined }),
+              } } : {}) },
             onSettled,
             waitingTitle: (machineName, phase) => phase === 'applying'
               ? t('projects.deployments.services.addCheckSaving')

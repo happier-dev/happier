@@ -1,0 +1,55 @@
+import { createElement as h, useState, type ReactElement } from 'react';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, isHealthCheckLoopbackRefusedV1, type HealthCheckKindV1 } from '@happier-dev/plugin-sdk';
+import { Banner, Stack, usePluginTheme, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { EMPTY, K, KINDS, checkFieldParts, configFor, probeFields, readCheckDraft, type Check, type Draft } from './healthCheckFields.js';
+
+/** A heartbeat's address is made by the Machine that keeps it, so a check that starts on the Home is one it can open itself. */
+const HOME_KINDS = new Set<Draft['kind']>(['http', 'certificate', 'tcp', 'dns'] satisfies HealthCheckKindV1[]);
+const kinds = KINDS.filter(kind => HOME_KINDS.has(kind.id));
+
+function toCheck(draft: Draft): Omit<Check, 'config'> & Readonly<{ config: unknown }> {
+    const name = draft.name.trim();
+    return {
+        checkId: draft.kind, ...(name ? { name } : {}),
+        kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: draft.kind },
+        binding: { kind: 'healthCheck' }, config: configFor(draft),
+        periodMs: draft.periodMs, consecutiveFailuresBeforeAlerting: draft.consecutiveFailuresBeforeAlerting,
+    };
+}
+
+/** Only the Machine an address belongs to can open its own loopback; the Home is never that Machine. */
+function refusesLoopback(draft: Draft): boolean {
+    return isHealthCheckLoopbackRefusedV1({ subject: { kind: 'machineService', machineId: 'service', serviceId: 'service' },
+        observerMachineId: 'home', kindLocalId: draft.kind, config: configFor(draft) });
+}
+
+/**
+ * The same check fields Health setup shows, for a check the Home runs with no Machine behind it. It holds what is typed
+ * and hands each edit to the host, which owns the save; `null` while the address is one the Home cannot reach.
+ */
+export function HomeHealthCheckFields(props: Readonly<{
+    /** What the person already typed for a Machine, when they moved the form here. */
+    initialDraft?: unknown;
+    hostHint: string;
+    onChange: (check: ReturnType<typeof toCheck> | null) => void;
+}>): ReactElement {
+    const t = usePluginTranslation();
+    const theme = usePluginTheme();
+    const [moreOpen, setMoreOpen] = useState(false);
+    const [draft, setDraft] = useState<Draft>(() => {
+        const carried = readCheckDraft(props.initialDraft);
+        return carried && !carried.contributedKind && HOME_KINDS.has(carried.kind) ? { ...carried, keyword: '' } : EMPTY;
+    });
+    const set = (patch: Partial<Draft>) => {
+        const next = { ...draft, ...patch };
+        setDraft(next);
+        props.onChange(refusesLoopback(next) ? null : toCheck(next));
+    };
+    const refusal = refusesLoopback(draft) ? h(Banner, { key: 'loopback', tone: 'warning', testID: 'health-setup-loopback-refused',
+        title: t(`${K}.loopback.refused.title`, 'This address means the Machine running the check'),
+        description: t(`${K}.loopback.refused.description`,
+            'A check from another Machine would connect to itself, not to this service. Run the check on the service’s own Machine, or enter an address other Machines can reach.') }) : null;
+    const parts = checkFieldParts({ draft, set, t, theme, kinds, editingCheck: false, moreOpen, setMoreOpen });
+    return h(Stack, { gap: 'large', testID: 'home-health-check-fields' },
+        ...probeFields({ ...parts, draft, set, t, hostHint: props.hostHint, refusal, keyword: false }));
+}

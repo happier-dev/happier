@@ -9,7 +9,8 @@ recent results.
 ## Availability
 
 This guide describes unreleased 0.3 development. Use matching components
-with Deployments available and a Machine that can reach the check's target.
+with Deployments available, and a Machine or a Home that can reach the check's
+target.
 
 ## Add and read a check
 
@@ -39,6 +40,21 @@ failure. Choose **Retry** to read the current window again.
 On an encrypted Account, an API token needs **Encryption access** to list
 saved check definitions for a selected Environment or service, or to edit a
 check. You can also open and edit the check in the signed-in Happier app.
+
+### Check from your Home
+
+**Add check** in **Monitoring** saves a check that your Home runs by itself, so
+it keeps working while your computers are off. It can check an address, a port,
+a certificate or a DNS record. When none of your computers is online, adding a
+check to an app also starts with your Home selected.
+
+Under **When it fails**, choose what starts and where it runs. A saved cloud
+computer can start for it while your computers are off. If you choose one of
+your own computers, the investigation waits until that computer is online.
+
+Your Home connects from the internet, so use an address it can reach there. On
+an encrypted Account, your Home can read the address you ask it to check. The
+Workflow it starts stays encrypted.
 
 ## Checks other people set up
 

@@ -917,10 +917,11 @@ export const WorkflowDefinitionCreateRequestV1Schema = lazyZodSchema(() => z.str
   intendedTriggers: z.optional(z.array(WorkflowIntendedTriggerV1Schema)),
   schedule: z.optional(z.strictObject({
     project: WorkflowProjectTargetV1Schema,
+    // Empty saves only where the Workflow runs: a check the Home watches adds its own trigger next.
     triggers: z.array(z.strictObject({
       triggerId: AutomationTriggerIdSchema,
       trigger: z.strictObject({ ...AutomationScheduleTriggerInputSchema.shape, enabled: z.literal(true) }),
-    })).check(z.minLength(1)),
+    })),
   })),
 }));
 export const WorkflowDefinitionCreateResultV1Schema = WorkflowDefinitionGetResultV1Schema;

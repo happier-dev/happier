@@ -1894,14 +1894,14 @@ export type HomeMonitorPlacementSetInputV1 = z.infer<typeof HomeMonitorPlacement
 export type HealthCheckMonitorPlacementInputV1 = Readonly<{
   automationId: string;
   triggerId: string;
-  expectedRevision: number;
 }> & (
-  | Readonly<{ placement: 'home'; check: HealthCheckDefinitionV1; timeoutMs?: number }>
-  | Readonly<{ placement: 'machine'; trigger: Extract<HomeMonitorPlacementSetInputV1, { placement: 'machine' }>['trigger'] }>
+  /** `null`: a check that starts on the Home. */
+  | Readonly<{ placement: 'home'; expectedRevision: number | null; check: HealthCheckDefinitionV1; timeoutMs?: number }>
+  | Readonly<{ placement: 'machine'; expectedRevision: number; trigger: Extract<HomeMonitorPlacementSetInputV1, { placement: 'machine' }>['trigger'] }>
 );
 
 /**
- * Builds the placement Action input for an existing trigger. Machine placement needs the complete
+ * Builds the placement Action input for a saved check, or for one that starts on the Home. Machine placement needs the complete
  * Machine trigger, including any encrypted configuration. Checks the Home cannot represent return null.
  */
 export function buildHealthCheckMonitorPlacementInputV1(

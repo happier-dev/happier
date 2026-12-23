@@ -9,6 +9,7 @@ import {
     buildHealthCheckMonitorPlacementInputV1,
     HomeMonitorPlacementSetResultV1Schema,
 } from '@happier-dev/protocol/automations/automationApiV3';
+import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { AlwaysOnAddOnSetResultV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema, type AlwaysOnAddOnV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { resolveCloudCheckUsage, resolveManagedServerBilling, type AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
 
@@ -196,8 +197,17 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
     }
 }
 
+/** A check that starts on the Home: `create` saves what its failure starts, once the Home has room for one more. */
+export type NewHomeHealthCheck = Readonly<{
+    placement: 'new';
+    automationId: string;
+    triggerId: string;
+    check: HealthCheckDefinitionV1;
+    create: () => Promise<unknown>;
+}>;
+
 /**
- * Where one saved check runs ("Check from"): a Machine, or Always-On on the Home. A Home that sells Always-On to an
+ * Where one check runs ("Check from"): a Machine, or Always-On on the Home. A Home that sells Always-On to an
  * Account without it opens that plan's checkout first. Otherwise the placement Action moves the check: to the Home
  * from its saved Machine check, back to its retained Machine trigger, when one exists. The Home
  * decides everything else (limits, observation-only Automations, intervals) and says so with a typed refusal.
@@ -205,21 +215,23 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
 export async function setHealthCheckMonitorPlacement(params: Readonly<{
     scope: ServerAccountScope;
     offer: AlwaysOnOffer;
-    seed: HealthCheckMonitorPlacementEditSeed;
+    seed: HealthCheckMonitorPlacementEditSeed | NewHomeHealthCheck;
     placement: 'home' | 'machine';
 }>): Promise<AlwaysOnLookAfterOutcome> {
     const { scope, offer, seed, placement } = params;
     if (offer.kind === 'unavailable') return refused(null);
     if (seed.placement === placement) return DONE;
-    const target = { automationId: seed.automationId, triggerId: seed.triggerId, expectedRevision: seed.expectedRevision };
+    const target = { automationId: seed.automationId, triggerId: seed.triggerId };
     let input: ReturnType<typeof buildHealthCheckMonitorPlacementInputV1>;
-    if (seed.placement === 'machine') {
+    if (seed.placement !== 'home') {
         if (offer.kind === 'hosted' && offer.status === 'available') return await openAlwaysOnPlanCheckout(scope, offer);
-        input = buildHealthCheckMonitorPlacementInputV1({ ...target, placement: 'home', check: seed.check });
+        input = buildHealthCheckMonitorPlacementInputV1({ ...target, placement: 'home', check: seed.check,
+            expectedRevision: seed.placement === 'new' ? null : seed.expectedRevision });
         if (!input) return HOME_UNSUPPORTED;
     } else {
         if (!seed.machineTrigger) return NEEDS_MACHINE;
-        input = buildHealthCheckMonitorPlacementInputV1({ ...target, placement: 'machine', trigger: seed.machineTrigger });
+        input = buildHealthCheckMonitorPlacementInputV1({ ...target, placement: 'machine', trigger: seed.machineTrigger,
+            expectedRevision: seed.expectedRevision });
         if (!input) return refused(null);
     }
     try {
@@ -228,6 +240,7 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
             const added = await buyServerMonitorPack({ scope, offer });
             if (added.kind !== 'done') return added;
         }
+        if (seed.placement === 'new') await seed.create();
         const placed = await runTeamAction({ scope, actionId: HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, approval: 'surface_confirmed',
             input, outputSchema: HomeMonitorPlacementSetResultV1Schema });
         return placed.kind === 'succeeded' ? DONE : refused(placed.failure);

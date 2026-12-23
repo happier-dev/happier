@@ -727,7 +727,8 @@ export function createProviderSettingsAccountHarness() {
             await connection?.dispose();
             const accountId = options.accountId ?? 'account-a';
             if (!serverId) serverId = await home.addHome({ name: 'Provider settings', serverUrl, accountId,
-                serverIdentityId: options.serverIdentityId, currentAccount: options.currentAccount });
+                serverIdentityId: options.serverIdentityId, currentAccount: options.currentAccount,
+                ...(options.e2eeSecret ? { accountEncryptionMode: 'e2ee' as const } : {}) });
             else await home.switchAccount(serverId, accountId, { currentAccount: options.currentAccount });
             await publishFeatures(serverId, options.features ?? defaultFeatures(options.serverIdentityId));
             let credentials: import('@/auth/storage/tokenStorage').AuthCredentials | undefined;

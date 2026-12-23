@@ -3,8 +3,6 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import {
   AlwaysOnPlacementChoice,
-  CloudCheckPackDetail,
-  resolveCloudCheckUsage,
   type AlwaysOnPlacement,
 } from '@happier-dev/plugin-ui/components';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
@@ -19,13 +17,13 @@ import type { HealthCheckMonitorPlacementEditSeed } from '@/sync/domains/automat
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import {
-  canBuyAlwaysOnHere,
   setHealthCheckMonitorPlacement,
   type AlwaysOnLookAfterOutcome,
 } from '@/sync/ops/plans/alwaysOnLookAfter';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
+import { describeHomeCheckRoom } from './homeCheckRoom';
 
 const TEST_ID = 'services.check.settings.placement';
 const REFUSED: AlwaysOnLookAfterOutcome = Object.freeze({ kind: 'refused', code: null });
@@ -61,16 +59,11 @@ export function ServiceCheckPlacement(props: Readonly<{
   const saved: AlwaysOnPlacement = seed.placement === 'home' ? 'alwaysOn' : 'machine';
   const value = choice?.key === key ? choice.value : saved;
   const home = offer.homeName;
-  const startsPlan = value === 'alwaysOn' && offer.kind === 'hosted' && offer.status === 'available';
-  const price = offer.kind === 'hosted' ? offer.price?.amount : undefined;
-  const usage = value === 'alwaysOn' ? resolveCloudCheckUsage(offer) : null;
-  // A check moved to the Home when every cloud check is in use needs the pack the billing owner sells.
-  const needsPack = usage?.full === true && saved === 'machine';
-  const pack = needsPack && offer.kind === 'hosted' && canBuyAlwaysOnHere(offer, 'addOn') ? offer.checkPack : null;
-  const waitsForPlan = startsPlan && !canBuyAlwaysOnHere(offer, 'plan');
-  const canApply = value !== saved && !waitsForPlan && (!needsPack || pack !== null);
-  const notice = outcome?.key === key ? outcome.value
-    : waitsForPlan ? t('alwaysOnLookAfter.needsAlwaysOn', { home }) : null;
+  const room = value === 'alwaysOn' ? describeHomeCheckRoom(offer) : null;
+  // Only a check that moves to the Home needs room there; one already on it keeps its place.
+  const moving = value !== saved ? room : null;
+  const canApply = value !== saved && !moving?.blocked;
+  const notice = outcome?.key === key ? outcome.value : room?.notice ?? null;
   const apply = async () => {
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (applying || !lifetime || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
@@ -96,14 +89,12 @@ export function ServiceCheckPlacement(props: Readonly<{
           machineDescription={t('alwaysOnLookAfter.monitorOnMachine')}
           alwaysOnDescription={t('alwaysOnLookAfter.monitorOnHome', { home })}
           machineDetail={props.machineDetail} accessibilityLabel={t('projects.deployments.services.checkFrom')}
-          alwaysOnDetail={needsPack && offer.kind === 'hosted'
-            ? <CloudCheckPackDetail includedServerMonitors={offer.includedServerMonitors} pack={pack} />
-            : undefined}
+          alwaysOnDetail={moving?.packDetail}
           disabled={applying} testIDPrefix={TEST_ID} />
       </CorePluginUiPresentationScope>
-      {usage ? (
+      {room?.usage ? (
         <Text testID={`${TEST_ID}.usage`} variant="meta" style={styles.usage}>
-          {t('alwaysOnLookAfter.cloudChecksUsed', { count: usage.used, capacity: usage.capacity })}
+          {room.usage}
         </Text>
       ) : null}
       {notice ? (
@@ -112,11 +103,7 @@ export function ServiceCheckPlacement(props: Readonly<{
       {canApply ? (
         <View style={styles.actions}>
           <RoundButton testID={`${TEST_ID}.apply`} size="small" loading={applying} disabled={applying}
-            title={pack
-              ? t('alwaysOnLookAfter.addChecks', { count: pack.checks, price: pack.price.amount })
-              : startsPlan
-              ? price ? t('alwaysOnLookAfter.start', { price }) : t('alwaysOnLookAfter.startNoPrice')
-              : t('common.save')}
+            title={moving?.chargeTitle ?? t('common.save')}
             onPress={() => void apply()} />
         </View>
       ) : null}

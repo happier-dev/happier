@@ -1006,7 +1006,7 @@ export function ScheduleRows(props: Readonly<{
 }
 
 /** The chosen Then's own rows (07 S16b); "kept" steps show no editor and stay as they are. */
-function ThenRows(props: Readonly<{
+export function ThenRows(props: Readonly<{
     testID: string;
     then: TriggerThenValue;
     onChange: (next: TriggerThenValue) => void;

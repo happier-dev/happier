@@ -1,5 +1,6 @@
 import type { SupportedLanguage } from '../_all';
 import { plural } from './englishPlural';
+import { homeCheckTranslations } from './homeCheckTranslations';
 
 type Count = { count: number };
 type Time = { time: string };
@@ -8,6 +9,7 @@ type PersonChecks = Person & Count;
 
 /** Monitoring (MONITOR-LAB-1115 B) and the Check history bars (A): the page, its glance line, rows and the Check page facts. */
 const en = {
+  homeCheck: homeCheckTranslations.en,
   title: 'Monitoring',
   description: 'Whether everything you run is up and answering.',
   needsYou: 'Needs you',
@@ -120,6 +122,7 @@ type MonitoringCopy = typeof en;
 export const deploymentMonitoringTranslations = {
   en,
   ca: {
+    homeCheck: homeCheckTranslations['ca'],
     title: 'Monitoratge',
     description: 'Si tot el que executes funciona i respon.',
     needsYou: 'Et necessita',
@@ -229,6 +232,7 @@ export const deploymentMonitoringTranslations = {
     widgetChecksUnread: 'No s’han pogut llegir les comprovacions desades',
   },
   de: {
+    homeCheck: homeCheckTranslations['de'],
     title: 'Überwachung',
     description: 'Ob alles, was du betreibst, läuft und antwortet.',
     needsYou: 'Braucht dich',
@@ -338,6 +342,7 @@ export const deploymentMonitoringTranslations = {
     widgetChecksUnread: 'Die gespeicherten Prüfungen konnten nicht gelesen werden',
   },
   es: {
+    homeCheck: homeCheckTranslations['es'],
     title: 'Monitorización',
     description: 'Si todo lo que ejecutas está activo y responde.',
     needsYou: 'Te necesita',
@@ -447,6 +452,7 @@ export const deploymentMonitoringTranslations = {
     widgetChecksUnread: 'No se pudieron leer las comprobaciones guardadas',
   },
   fr: {
+    homeCheck: homeCheckTranslations['fr'],
     title: 'Surveillance',
     description: 'Si tout ce que vous faites tourner est en ligne et répond.',
     needsYou: 'Vous attend',
@@ -558,6 +564,7 @@ export const deploymentMonitoringTranslations = {
     widgetChecksUnread: 'Impossible de lire vos vérifications enregistrées',
   },
   it: {
+    homeCheck: homeCheckTranslations['it'],
     title: 'Monitoraggio',
     description: 'Se tutto ciò che esegui è attivo e risponde.',
     needsYou: 'Ti serve',
@@ -667,6 +674,7 @@ export const deploymentMonitoringTranslations = {
     widgetChecksUnread: 'Impossibile leggere i controlli salvati',
   },
   ja: {
+    homeCheck: homeCheckTranslations['ja'],
     title: 'モニタリング',
     description: '動かしているものすべてが稼働し、応答しているか。',
     needsYou: '対応が必要',
@@ -774,6 +782,7 @@ export const deploymentMonitoringTranslations = {
     widgetChecksUnread: '保存したチェックを読み込めませんでした',
   },
   pl: {
+    homeCheck: homeCheckTranslations['pl'],
     title: 'Monitorowanie',
     description: 'Czy wszystko, co uruchamiasz, działa i odpowiada.',
     needsYou: 'Wymaga uwagi',
@@ -881,6 +890,7 @@ export const deploymentMonitoringTranslations = {
     widgetChecksUnread: 'Nie udało się odczytać zapisanych kontroli',
   },
   pt: {
+    homeCheck: homeCheckTranslations['pt'],
     title: 'Monitorização',
     description: 'Se tudo o que executa está ativo e a responder.',
     needsYou: 'Precisa de si',
@@ -990,6 +1000,7 @@ export const deploymentMonitoringTranslations = {
     widgetChecksUnread: 'Não foi possível ler as verificações salvas',
   },
   ru: {
+    homeCheck: homeCheckTranslations['ru'],
     title: 'Мониторинг',
     description: 'Всё ли, что у вас запущено, работает и отвечает.',
     needsYou: 'Нужно ваше внимание',
@@ -1098,6 +1109,7 @@ export const deploymentMonitoringTranslations = {
     widgetChecksUnread: 'Не удалось прочитать сохранённые проверки',
   },
   'zh-Hans': {
+    homeCheck: homeCheckTranslations['zh-Hans'],
     title: '监控',
     description: '你运行的一切是否在线并正常响应。',
     needsYou: '需要你处理',
@@ -1205,6 +1217,7 @@ export const deploymentMonitoringTranslations = {
     widgetChecksUnread: '无法读取已保存的检查',
   },
   'zh-Hant': {
+    homeCheck: homeCheckTranslations['zh-Hant'],
     title: '監控',
     description: '你執行的一切是否在線並正常回應。',
     needsYou: '需要你處理',

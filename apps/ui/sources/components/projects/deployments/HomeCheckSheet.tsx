@@ -1,0 +1,218 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { AlwaysOnPlacementChoice } from '@happier-dev/plugin-ui/components';
+import { HomeHealthCheckFields } from '@happier-dev/plugins-machine-services/happier-plugin-ui/health-setup';
+import { buildHealthCheckMonitorPlacementInputV1, type HealthCheckMonitorPlacementInputV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { alwaysOnOutcomeLine, useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { FieldCardRowsContext, ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { buildTriggerExecutionTarget, buildTriggerTarget, createDefaultThen, type TriggerThenValue } from '@/components/workflows/triggers/sessionTriggerForm';
+import { FieldSelect, ThenRows } from '@/components/workflows/triggers/TriggerPopover';
+import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
+import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
+import { Modal } from '@/modal';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
+import type { CustomModalInjectedProps } from '@/modal/types';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { addHomeHealthCheck } from '@/sync/ops/plans/addHomeHealthCheck';
+import { sync } from '@/sync/sync';
+import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { buildServiceCheckHref } from './deploymentNavigation';
+import { describeHomeCheckRoom } from './homeCheckRoom';
+
+const h = 'projects.deployments.monitoring.homeCheck' as const;
+const TEST_ID = 'home-check';
+const WHEN_FAILS = ['sendPrompt', 'notifyMe'] as const;
+type WhenFails = (typeof WHEN_FAILS)[number];
+type FieldCheck = Parameters<React.ComponentProps<typeof HomeHealthCheckFields>['onChange']>[0];
+type Check = Extract<HealthCheckMonitorPlacementInputV1, { placement: 'home' }>['check'];
+const NO_WORKFLOWS = Object.freeze([]);
+const NO_INPUT_TEXT = Object.freeze({});
+const NOTHING = () => {};
+
+type HomeCheckSheetProps = Readonly<{
+  lifetime: ServerAccountScopeLifetime;
+  /** What the person typed before they chose the Home. */
+  initialDraft?: unknown;
+  /** Back to a check one of the person's machines runs, where the page that opened this has one. */
+  onUseMachine?: () => void;
+  /** The sheet is gone: dismissed, or the check was added. */
+  onClosed?: () => void;
+}>;
+
+/** Add a check the Home runs by itself, so it keeps running while every computer is off. */
+export function showHomeCheckSheet(props: HomeCheckSheetProps): string {
+  return Modal.show({
+    component: HomeCheckSheet,
+    props,
+    webPlacement: 'top',
+    closeOnBackdrop: false,
+    chrome: { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto',
+      dimensions: { size: 'md' }, testID: `${TEST_ID}-sheet`, title: t('projects.deployments.settingsSections.addCheck') },
+  });
+}
+
+/** The check the Home would run, or null while a field is missing or not usable there: the placement owner decides. */
+function readHomeCheck(check: FieldCheck): Check | null {
+  if (!check) return null;
+  const candidate = check as Check;
+  return buildHealthCheckMonitorPlacementInputV1({ placement: 'home', automationId: 'new',
+    triggerId: '00000000-0000-4000-8000-000000000000', expectedRevision: null, check: candidate }) ? candidate : null;
+}
+
+function describeTarget(check: Check): string {
+  const config = check.config as Readonly<Record<string, unknown>>;
+  if (typeof config.endpoint === 'string') return config.endpoint;
+  if (typeof config.hostname === 'string') return config.hostname;
+  return `${String(config.host)}:${String(config.port)}`;
+}
+
+/** Until the person writes their own words, they name the check as it is typed. */
+function withDefaultWords(then: TriggerThenValue, name: string, address: string): TriggerThenValue {
+  if (then.kind === 'sendPrompt') return { ...then, prompt: t(`${h}.prompt`, { address }) };
+  return then.kind === 'notifyMe' ? { ...then, title: name, message: t(`${h}.message`, { address }) } : then;
+}
+
+function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
+  const { lifetime, setChrome, onClose, onUseMachine, onClosed } = props;
+  const router = useRouter();
+  const gutter = useFlowSheetGutterPx();
+  const offer = useActiveHomeAlwaysOnOffer(lifetime.scope.serverId);
+  const plain = useAccountEncryptionMode() === 'plain';
+  const [fields, setFields] = React.useState<FieldCheck>(null);
+  const [then, setThen] = React.useState<TriggerThenValue>(() => createDefaultThen('sendPrompt'));
+  const [ownWords, setOwnWords] = React.useState(false);
+  const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(null);
+  const [status, setStatus] = React.useState<string | null>(null);
+  const [saving, setSaving] = React.useState(false);
+
+  React.useEffect(() => {
+    const retirement = lifetime.onRetire(onClose);
+    return () => retirement.dispose();
+  }, [lifetime, onClose]);
+  const onClosedRef = React.useRef(onClosed);
+  onClosedRef.current = onClosed;
+  React.useEffect(() => () => onClosedRef.current?.(), []);
+
+  const check = React.useMemo(() => readHomeCheck(fields), [fields]);
+  const address = check ? describeTarget(check) : null;
+  const title = check?.name ?? address;
+  const onFailure = React.useMemo(() => ownWords || address === null || title === null ? then
+    : withDefaultWords(then, title, address), [address, ownWords, then, title]);
+  const channels = useNotifyMeChannelOptions(then.kind === 'notifyMe', lifetime);
+  const target = React.useMemo(() => buildTriggerTarget(onFailure, 'account'), [onFailure]);
+  const room = offer.kind === 'unavailable' ? null : describeHomeCheckRoom(offer);
+
+  const changeFields = React.useCallback((next: FieldCheck) => {
+    setStatus(null);
+    setFields(next);
+  }, []);
+  const changeThen = (next: TriggerThenValue) => {
+    setStatus(null);
+    const words = (value: TriggerThenValue) => value.kind === 'sendPrompt' ? value.prompt
+      : value.kind === 'notifyMe' ? `${value.title}\n${value.message}` : '';
+    if (next.kind === onFailure.kind && words(next) !== words(onFailure)) setOwnWords(true);
+    setThen(next);
+  };
+
+  const missing = !check ? t(`${h}.needsCheck`)
+    : (onFailure.kind === 'sendPrompt' && !onFailure.prompt.trim()) || (onFailure.kind === 'notifyMe' && !onFailure.message.trim())
+      ? t(`${h}.needsWords`)
+      : !project ? t(`${h}.needsPlace`)
+        : target?.kind !== 'inline' ? t(`${h}.needsAgent`) : null;
+  const canAdd = missing === null && room !== null && !room.blocked && !saving;
+
+  const add = async () => {
+    if (!canAdd || !check || !project || title === null || target?.kind !== 'inline') return;
+    setSaving(true);
+    setStatus(null);
+    const result = await addHomeHealthCheck({ lifetime, offer, check, title,
+      onFailure: { definition: target.definition, project, executionTarget: buildTriggerExecutionTarget(onFailure) } });
+    setSaving(false);
+    if (!lifetime.isCurrent()) return;
+    if (result.kind === 'added') {
+      fireAndForget(sync.refreshAutomations());
+      onClose();
+      router.push(buildServiceCheckHref({ automationId: result.automationId, triggerId: result.triggerId,
+        checkId: result.triggerId }) as never);
+      return;
+    }
+    const line = result.kind === 'failed' ? resolveWorkflowProblemPresentation(result.error).message
+      : offer.kind === 'unavailable' ? null : alwaysOnOutcomeLine(result.outcome, offer.homeName);
+    setStatus([line, result.leftBehind ? t(`${h}.leftBehind`) : null].filter(Boolean).join(' ') || null);
+  };
+  const addRef = React.useRef(add);
+  addRef.current = add;
+
+  const note = status ?? room?.notice ?? missing;
+  const primary = room?.chargeTitle ?? t('projects.deployments.settingsSections.addCheck');
+  React.useEffect(() => {
+    setChrome?.({ kind: 'card', header: 'question', screenKey: 'form', title: t('projects.deployments.settingsSections.addCheck'),
+      subtitle: t(`${h}.subtitle`),
+      footer: <ModalCardFooterActions status={note} statusTestID={`${TEST_ID}.status`}
+        cancel={{ onPress: onClose, disabled: saving, testID: `${TEST_ID}.cancel` }}>
+        <RoundButton testID={`${TEST_ID}.add`} title={primary} disabled={!canAdd} loading={saving}
+          {...(note ? { accessibilityHint: note } : {})} onPress={() => void addRef.current()} />
+      </ModalCardFooterActions> });
+  }, [setChrome, onClose, note, primary, canAdd, saving]);
+
+  if (offer.kind === 'unavailable' || !room) return <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} />;
+  const fromLabel = t('projects.deployments.services.checkFrom');
+  return <ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
+    <View style={[styles.body, { paddingHorizontal: gutter }]}>
+      <CorePluginUiPresentationScope translationNamespace="machineServices.healthSetup">
+        <View style={styles.fields}>
+          {onUseMachine ? <AlwaysOnPlacementChoice offer={offer} value="alwaysOn" focus="monitoring"
+            onChange={placement => { if (placement === 'machine') { onUseMachine(); onClose(); } }}
+            machineDescription={t('alwaysOnLookAfter.monitorOnMachine')}
+            alwaysOnDescription={t('alwaysOnLookAfter.monitorOnHome', { home: offer.homeName })}
+            alwaysOnDetail={room.packDetail} accessibilityLabel={fromLabel} disabled={saving} testIDPrefix={`${TEST_ID}.from`} />
+            : <FieldCardRowsContext.Provider value>
+              <Item testID={`${TEST_ID}.from`} title={fromLabel} detail={offer.homeName} showChevron={false}
+                subtitle={t('alwaysOnLookAfter.monitorOnHome', { home: offer.homeName })} />
+              {room.packDetail}
+            </FieldCardRowsContext.Provider>}
+          <HomeHealthCheckFields initialDraft={props.initialDraft} onChange={changeFields}
+            hostHint={t(plain ? `${h}.addressHint` : `${h}.addressHintEncrypted`)} />
+        </View>
+      </CorePluginUiPresentationScope>
+      <ItemGroup title={t(`${h}.whenFails`)}>
+        <FieldSelect testID={`${TEST_ID}.then`} title={t('workflows.triggers.then.label')} selectedId={onFailure.kind}
+          items={WHEN_FAILS.map(kind => ({ id: kind, testID: `${TEST_ID}.then:${kind}`,
+            title: t(kind === 'sendPrompt' ? `${h}.investigate` : 'workflows.triggers.then.notifyMe') }))}
+          onSelect={kind => {
+            if (kind === onFailure.kind || !WHEN_FAILS.some(entry => entry === kind)) return;
+            setOwnWords(false);
+            setStatus(null);
+            setThen(createDefaultThen(kind as WhenFails));
+          }} />
+        <TriggerRunsOnRow testID={`${TEST_ID}.runs-on`} accountLifetime={lifetime} target={project}
+          onChange={next => { setStatus(null); setProject(next); }} description={t(`${h}.runsOnDescription`)} />
+        <ThenRows testID={`${TEST_ID}.then`} then={onFailure} onChange={changeThen} scope="account"
+          machineId={project?.machineId ?? null} serverId={lifetime.scope.serverId} directory={project?.directory ?? null}
+          sendToOptions={channels.result?.kind === 'ready' ? channels.result.options : NO_WORKFLOWS}
+          sendToFailure={channels.result?.kind === 'failed'
+            ? { message: resolveWorkflowProblemPresentation(channels.result.error).message, retry: channels.retry } : null}
+          workflowOptions={NO_WORKFLOWS} workflowFields={NO_WORKFLOWS} rawInputText={NO_INPUT_TEXT}
+          onChangeInputText={NOTHING} onChangeInputValue={NOTHING} pending={saving} />
+      </ItemGroup>
+    </View>
+  </ListPresentationProvider>;
+}
+
+const styles = StyleSheet.create(theme => ({
+  body: { gap: theme.space.s24 },
+  fields: { gap: theme.space.s16 },
+}));

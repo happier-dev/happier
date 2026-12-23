@@ -156,6 +156,20 @@ it('arms a Project schedule on definition creation, preserving Home refusal and 
   }]);
 });
 
+it('saves where a Workflow runs before its first trigger exists', async () => {
+  const { deps, rows } = fixture();
+  const actions = createWorkflowTriggerActions(deps);
+  const { schedule, ...input } = WorkflowDefinitionCreateRequestV1Schema.parse({
+    definitionId: 'c0cc39e1-a511-4168-a533-ff1f4f28a473', definition, metadata: { title: 'Investigate' },
+    schedule: { project, triggers: [] },
+  });
+  if (!schedule) throw new Error('Expected the authored place');
+  await actions.saveWorkflowSchedule({ ...input, ...schedule, definition },
+    { surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner' });
+  expect([...rows.values()]).toMatchObject([{ id: input.definitionId, workflowDefinitionId: input.definitionId, enabled: false,
+    assignments: [{ machineId: project.machineId, enabled: true }], triggers: [] }]);
+});
+
 it('schedules a Role step only when the Role or this Machine names an Agent for it', async () => {
   const { deps, rows } = fixture();
   const scout = WorkflowDefinitionV1Schema.parse({ ...definition, defaults: { roleId: 'scout' } });
