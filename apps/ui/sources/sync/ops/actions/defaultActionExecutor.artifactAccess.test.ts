@@ -4,8 +4,6 @@ import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import {
-    openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import {
     signAccountContentKeyBindingV1,
     verifyAccountContentKeyBindingV1} from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import {
@@ -114,7 +112,7 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
     });
     const fingerprint = verifyAccountContentKeyBindingV1({ accountSigningPublicKey: signingPublic, contentPublicKey, signature })!.contentPublicKeyFingerprint;
     const projection = () => ({ artifactId: 'document', ownerAccountId: 'owner', access, grants });
-    const signedReviewRecipient = document?.header.kind === 'review.v1' && mode === 'e2ee'
+    const signedRecipient = mode === 'e2ee'
         ? await makeSignedAccountResourceRecipient({ homeId, accountId: 'recipient', recoverySecret: recipientSecret })
         : null;
     const recipientCensus = () => {
@@ -127,8 +125,8 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
             recipients: grants.length ? [{ recipientAccountId: 'recipient',
                 contentKey: { status: 'available', accountSigningPublicKey: encodeHex(signingPublic),
                     contentPublicKey: encodeBase64(contentPublicKey), contentPublicKeySignature: encodeBase64(signature) },
-                ...signedReviewRecipient?.projection,
-                contentPublicKeyFingerprint: signedReviewRecipient?.verified.bindingFingerprint ?? fingerprint, encryptedDataKey: null, encryptedProvenanceDataKey: null,
+                ...signedRecipient?.projection,
+                contentPublicKeyFingerprint: signedRecipient?.verified.bindingFingerprint ?? fingerprint, encryptedDataKey: null, encryptedProvenanceDataKey: null,
                 recipientContentPublicKeyFingerprint: null,
             }] : [],
         };
@@ -224,7 +222,10 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
             if (init?.method === 'PUT') {
                 const input = JSON.parse(String(init.body)) as { principal: ArtifactAccessGrantRowV1['principal']; accessLevel: ArtifactAccessGrantRowV1['accessLevel'] };
                 grants = [{ principal: input.principal, accessLevel: input.accessLevel, createdByAccountId: 'owner', createdAt: 1, display: { name: 'Recipient' } }];
-                if (makeMutationUnreadable && stored) stored = { ...stored, dataEncryptionKey: encodeBase64(new Uint8Array(105).fill(1)) };
+                // A well-formed copy of the key, sealed to a recovery key this device doesn't have.
+                if (makeMutationUnreadable && stored) stored = { ...stored, dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                    suite: 'legacy', purpose: 'artifact', dataKey: new Uint8Array(32).fill(21), recipientPublicKey: x25519.getPublicKey(new Uint8Array(32).fill(23)),
+                    randomBytes: length => new Uint8Array(length).fill(25) })) };
             }
             if (init?.method === 'DELETE') grants = [];
             return Response.json({ ...projection(), ...(init?.method === 'PUT' || init?.method === 'DELETE' ? { changed: true } : {}) });
@@ -252,7 +253,7 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
     else await account.workflowArtifacts.create({ artifactId: 'document', header, body });
     const context = { serverId: home.id, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
     return { account, context, executor: createDefaultActionExecutor({ presentUserActionConfirmation: async () => true,
-        onPublicLinkIssued: link => { issuedPublicLinks.push(link); } }), requests, artifactBatches, artifactUpdateAuthorities, envelopes, recipientSecret, fingerprint, issuedPublicLinks,
+        onPublicLinkIssued: link => { issuedPublicLinks.push(link); } }), requests, artifactBatches, artifactUpdateAuthorities, envelopes, recipientSecret, fingerprint: signedRecipient?.verified.bindingFingerprint ?? fingerprint, issuedPublicLinks,
         publicLinkBody: () => publicLinkBody,
         publicLinkUpdateBodies,
         home, homeId, stored: () => stored!, setAccess: (value: typeof access) => { access = value; },
@@ -541,9 +542,7 @@ describe('UI Artifact sharing Action front door', () => {
             }, f.context)).resolves.toMatchObject({ ok: true, result: { changed: true } });
             // Recipient transport exposes only a successfully published envelope. No
             // grantor read or other operation repairs the grant after it completes.
-            const encryption = await Encryption.createFromContentKeyPair({
-                publicKey: x25519.getPublicKey(f.recipientSecret), machineKey: f.recipientSecret,
-            });
+            const encryption = await Encryption.create(f.recipientSecret);
             const opened = await fetchArtifactWithBodyFromApi({ credentials: { token: 'recipient-token' }, encryption,
                 artifactId: 'document', artifactDataKeys: new Map(), prepareRecipientKeys: false,
                 request: async (path) => {
@@ -738,13 +737,13 @@ describe('UI Artifact sharing Action front door', () => {
                 expect(f.requests.some((path) => path.endsWith('/recipients'))).toBe(false);
             } else {
                 const encryption = (await f.account.resolveAccountEncryption()).encryption!;
-                const [documentKey] = await encryption.decryptEncryptionKeys([f.stored().dataEncryptionKey], { dataKeyPurpose: undefined });
+                const [documentKey] = await encryption.decryptEncryptionKeys([f.stored().dataEncryptionKey], { dataKeyPurpose: 'artifact' });
                 expect(f.envelopes.length).toBeGreaterThan(0);
                 for (const input of f.envelopes) {
                     expect(input.expectedDataEncryptionKey).toBe(f.stored().dataEncryptionKey);
                     const recipient = input.recipientKeyEnvelopes[0]!;
                     expect(recipient.recipientContentPublicKeyFingerprint).toBe(f.fingerprint);
-                    expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(recipient.encryptedDataKey), recipientSecretKeyOrSeed: f.recipientSecret })).toEqual(documentKey);
+                    expect(await (await Encryption.create(f.recipientSecret)).decryptEncryptionKey(recipient.encryptedDataKey, { dataKeyPurpose: 'artifact' })).toEqual(documentKey);
                 }
             }
             await expect(f.executor.execute('artifact.access.grants.remove', { artifactId: 'document', principal }, f.context))
@@ -819,15 +818,14 @@ describe('UI Artifact sharing Action front door', () => {
         } finally { f.account.dispose(); }
     });
 
-    it('keeps a committed grant receipt with pending preparation when the resulting encrypted Artifact cannot open', async () => {
+    it('reports a share as failed when this device cannot open the key the recipient needs', async () => {
         const f = await fixture('e2ee');
         try {
             f.makeMutationUnreadable();
-            // The grant is committed; an unreadable result keeps recipient key preparation pending
-            // instead of claiming the mutation failed or that the recipient can already open it.
+            // The grant is committed, but the recipient has no key and can't open the item.
             await expect(f.executor.execute('artifact.access.grants.set', {
                 artifactId: 'document', principal: { kind: 'account', accountId: 'recipient' }, accessLevel: 'view',
-            }, f.context)).resolves.toMatchObject({ ok: true, result: { changed: true, preparation: { status: 'pending' } } });
+            }, f.context)).resolves.toMatchObject({ ok: false, errorCode: 'artifact_encryption_material_unavailable' });
             expect(f.envelopes).toEqual([]);
         } finally { f.account.dispose(); }
     });

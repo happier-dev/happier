@@ -1979,6 +1979,26 @@ describe('Home Discussion resource transport', () => {
     },
   );
 
+  it('reports a share as failed when the new person is owed a key this device cannot open', async () => {
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: 'e2ee' });
+    if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Discussion');
+    const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const } };
+    const invited = await enrolledDiscussionReader(discussionHomeId, 'invited', deriveAccountContentRootV2(new Uint8Array(32).fill(8)));
+    axiosRequest.mockImplementation(async (request: { url: string; method: string }) => {
+      if (request.url.endsWith('/data-key/recipients')) return { status: 200, data: {
+        discussionId: 'discussion-1', ownerAccountId: 'account-1', encryptionMode: 'e2ee', access: 'owner',
+        dataEncryptionKey: key.dataEncryptionKey, callerDataEncryptionKey: key.dataEncryptionKey,
+        recipients: [{ ...invited.row, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }],
+      } };
+      if (request.method === 'GET') return { status: 200, data: { discussion: wireSummary(crypto, key.dataEncryptionKey) } };
+      return { status: 200, data: { discussionId: 'discussion-1', ownerAccountId: 'account-1', access: 'owner', changed: true, grants: [] } };
+    });
+    // The default action holds no Account key.
+    expect(await action()({ actionId: 'discussion.access.grants.set', input: {
+      discussionId: 'discussion-1', principal: { kind: 'account', accountId: 'invited' }, accessLevel: 'edit',
+    }, context })).toMatchObject({ ok: false, errorCode: 'encryption_material_unavailable' });
+  });
+
   it.each([
     { census: 'recipient', expected: 'recipient_key_unavailable' },
     { census: 'transport', expected: 'outcome_unknown' },

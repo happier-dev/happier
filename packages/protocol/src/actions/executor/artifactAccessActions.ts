@@ -10,6 +10,7 @@ import {
   type ArtifactAccessGrantMutationResponseV1,
 } from '../../artifacts/artifactAccessV1.js';
 import { getArtifactUseTargetV1, type ArtifactSharingResourceV1 } from '../../artifacts/artifactSharingV1.js';
+import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../../account/encryptionMode.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 
 export type ArtifactAccessActionTransportV1 = Readonly<{
@@ -57,7 +58,9 @@ export function createArtifactAccessActionsV1(params: Readonly<{
       args.signal?.throwIfAborted();
       const code = ArtifactAccessErrorCodeV1Schema.safeParse(error instanceof Error && 'code' in error ? error.code : undefined);
       if (!code.success) throw error;
-      throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code.data, error: code.data }), { cause: error });
+      const reason = AccountRecipientEnvelopeUnavailableReasonSchema.safeParse(error instanceof Error && 'reason' in error ? error.reason : undefined);
+      throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code.data, error: code.data,
+        ...(reason.success ? { details: { reason: reason.data } } : {}) }), { cause: error });
     }
   };
 }

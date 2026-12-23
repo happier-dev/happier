@@ -2811,6 +2811,32 @@ describe('createAccountArtifactStore', () => {
     expect(mockGet).not.toHaveBeenCalled();
   });
 
+  it.each(['set', 'remove'] as const)('reports a committed %s when this device cannot open the key it has to pass on', async operation => {
+    const credentials = { token: OWNER_TOKEN, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
+    // The stored key copy belongs to another recovery key, so nobody can be given the item from here.
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', mode: 'e2ee',
+      credentials: { encryption: { type: 'legacy', secret: new Uint8Array(32).fill(8) } } });
+    if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Artifact');
+    const seal = (value: unknown) => encodeBase64(encryptWithDataKey(value, key.dataKey));
+    const artifactId = '11111111-1111-4111-8111-111111111111';
+    const committed = { artifactId, ownerAccountId: 'owner', access: 'owner', grants: [], changed: true };
+    mockPut.mockResolvedValue({ status: 200, data: committed });
+    mockDelete.mockResolvedValue({ status: 200, data: committed });
+    mockGet.mockResolvedValue({ status: 200, data: { id: artifactId, ownerAccountId: 'owner', access: 'owner',
+      publicAudience: 'none', encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey,
+      header: seal({ title: 'Shared' }), body: seal({ body: 'content' }),
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } });
+    const store = createAccountArtifactStore({ credentials, serverIdentityId: SEALING_HOME_ID, getAccountEncryptionMode: async () => 'e2ee' });
+    const principal = { kind: 'account' as const, accountId: 'recipient' };
+    if (operation === 'set') {
+      await expect(store.accessGrants.set({ artifactId, principal, accessLevel: 'view' }))
+        .rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+    } else {
+      // Removing access needs no key.
+      await expect(store.accessGrants.remove({ artifactId, principal })).resolves.toMatchObject({ changed: true });
+    }
+  });
+
   it.each(['set', 'remove'] as const)('preserves a committed %s receipt when follow-up preparation is unavailable and recovers by reading', async operation => {
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null },
       getAccountEncryptionMode: async () => 'plain' });

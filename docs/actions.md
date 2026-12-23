@@ -6425,8 +6425,12 @@ roster, without opening private Artifact content or preparing recipient keys.
 Session-origin signed reads admit only the existing bodyless
 `GET /v1/artifacts/:id/access/grants` route; listing grants does not authorize
 content reads or grant mutations.
-In 0.3 development, an acknowledged grant set/remove keeps its committed receipt
-if the key-holding host's follow-up preparation fails, including cancellation
+In 0.3 development, a share whose key-holding host cannot give the recipient the
+item's key fails with that cause (`artifact_encryption_material_unavailable`,
+`recipient_key_unavailable` or `artifact_data_key_changed`). The grant itself is
+already committed, and sharing again retries the key.
+For any other preparation failure, and for every removal, an acknowledged grant
+set/remove keeps its committed receipt, including cancellation
 after acknowledgement. The canonical mutation result then includes
 `preparation: { status: 'pending' }`. This does not certify current content or
 recipient key readiness. An ordinary fresh Artifact read retries preparation

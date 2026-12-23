@@ -919,13 +919,17 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             // A held pre-operation census cannot witness the resulting audience.
             const artifact = await fetchArtifact(artifactId, { signal: operationSignal, fresh: true });
             if (!artifact) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
+            // The key this device has to pass on can't be opened, so the recipient got none.
+            if (artifact.availability?.kind === 'locked') {
+                throw createActionExecuteFailureError({ ok: false, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' });
+            }
             readableArtifactHeader(artifact);
             assertCurrent();
         };
-        const withArtifactPreparation = async (artifactId: string, operation: () => Promise<ArtifactAccessGrantMutationResponseV1>, operationSignal?: AbortSignal) => {
+        const withArtifactPreparation = async (operation: 'set' | 'remove', artifactId: string, mutate: () => Promise<ArtifactAccessGrantMutationResponseV1>, operationSignal?: AbortSignal) => {
             assertCurrent();
             throwIfAborted(operationSignal);
-            const result = await operation();
+            const result = await mutate();
             // A committed self-revocation has no readable audience for this caller.
             // Preserve the mutation result rather than reopening the inaccessible Artifact.
             if (result.access === null) {
@@ -933,7 +937,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 if (canPublish()) storage.getState().deleteArtifact(artifactId, 'unavailable');
                 return result;
             }
-            return completeArtifactAccessMutationPreparationV1({ result, prepare: () => prepareArtifact(artifactId, operationSignal) });
+            return completeArtifactAccessMutationPreparationV1({ result, operation, prepare: () => prepareArtifact(artifactId, operationSignal) });
         };
         const artifactAccessGrants: ArtifactAccessActionTransportV1 = {
             list: async (input, operationSignal) => {
@@ -944,8 +948,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 assertCurrent();
                 return result;
             },
-            set: (input, operationSignal) => withArtifactPreparation(input.artifactId, () => accessApi.set(input, operationSignal), operationSignal),
-            remove: (input, operationSignal) => withArtifactPreparation(input.artifactId, () => accessApi.remove(input, operationSignal), operationSignal),
+            set: (input, operationSignal) => withArtifactPreparation('set', input.artifactId, () => accessApi.set(input, operationSignal), operationSignal),
+            remove: (input, operationSignal) => withArtifactPreparation('remove', input.artifactId, () => accessApi.remove(input, operationSignal), operationSignal),
         };
         const projectArtifactListItem = (artifact: Pick<Artifact, 'id' | 'bodyVersion' | 'headerVersion' | 'seq' | 'createdAt' | 'updatedAt' | 'owner' | 'ownerAccountId' | 'canManageGrants' | 'canDelete' | 'ownerDisplayName' | 'access' | 'sharedTeamIds' | 'sharedWithTeamScope' | 'publicAudience' | 'storedSizeBytes' | 'hasBinaryBody'>,
             opened: DecryptedArtifact | null | undefined, includeBody?: boolean, availability?: ArtifactLockedListItem['availability']) => ({

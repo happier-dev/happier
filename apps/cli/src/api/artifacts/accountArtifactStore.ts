@@ -2131,13 +2131,13 @@ export function createAccountArtifactStore(params: Readonly<{
       set: async (input: ArtifactAccessGrantSetInputV1, signal?: AbortSignal, options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>) => {
         const result = ArtifactAccessGrantMutationResponseV1Schema.parse(requireAccessResponse(await axios.put(accessUrl(input.artifactId, 'grants'), input,
           await authorizedAccessConfig(input.artifactId, 'grants', 'PUT', signal, options?.authorizationHeaders, input))));
-        return completeArtifactAccessMutationPreparationV1({ result,
+        return completeArtifactAccessMutationPreparationV1({ result, operation: 'set',
           prepare: () => prepareCurrent(input.artifactId, signal, options?.authorizationHeaders) });
       },
       remove: async (input: ArtifactAccessGrantRemoveInputV1, signal?: AbortSignal, options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>) => {
         const result = ArtifactAccessGrantMutationResponseV1Schema.parse(requireAccessResponse(await axios.delete(accessUrl(input.artifactId, 'grants'), {
           ...await authorizedAccessConfig(input.artifactId, 'grants', 'DELETE', signal, options?.authorizationHeaders, input), data: input })));
-        return completeArtifactAccessMutationPreparationV1({ result,
+        return completeArtifactAccessMutationPreparationV1({ result, operation: 'remove',
           prepare: () => prepareCurrent(input.artifactId, signal, options?.authorizationHeaders) });
       },
     },

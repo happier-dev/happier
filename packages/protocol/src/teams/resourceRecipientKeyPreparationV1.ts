@@ -335,7 +335,12 @@ export async function runResourceRecipientKeyPreparationV1<Census extends Omit<R
   params.signal?.throwIfAborted();
   params.validateIdentity(census);
   const empty = { appliedRecipientAccountIds: [], skippedRecipientAccountIds: [] };
-  if (census.encryptionMode === 'plain' || !params.dataKey) return empty;
+  if (census.encryptionMode === 'plain') return empty;
+  if (!params.dataKey) {
+    // Without the key nobody who is owed it can receive it, so an owed recipient is a refusal rather than nothing to do.
+    if (!listOwedResourceRecipientsV1(census).length) return empty;
+    throw Object.assign(new Error('resource_encryption_material_unavailable'), { code: 'resource_encryption_material_unavailable' });
+  }
   if (!census.dataEncryptionKey || !census.callerDataEncryptionKey
     || census.callerDataEncryptionKey !== params.openedDataEncryptionKey) {
     throw params.dataKeyChangedError?.() ?? Object.assign(new Error('resource_data_key_changed'), { code: 'resource_data_key_changed' });

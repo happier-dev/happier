@@ -9,17 +9,24 @@ import type {
   ArtifactOwedRecipientCensusPageV1,
 } from './artifactAccessV1.js';
 
-/** Preparation cannot erase an acknowledged grant mutation or certify current content.
- * The ordinary fresh-read path retains all access/key checks and retries preparation. */
+/** Causes a later read by the same owner device cannot clear by itself. */
+const ARTIFACT_KEY_REFUSAL_CODES: ReadonlySet<unknown> = new Set(['recipient_key_unavailable', 'artifact_data_key_changed',
+  'artifact_encryption_material_unavailable']);
+
+/** The grant is already committed. A share whose key could not be prepared reports that refusal, because the person
+ * can't open the item; sharing again retries it. Any other failure keeps the receipt and an ordinary fresh read
+ * retries preparation. A removal always keeps its receipt. */
 export async function completeArtifactAccessMutationPreparationV1(params: Readonly<{
   result: ArtifactAccessGrantMutationResponseV1;
+  operation: 'set' | 'remove';
   prepare: () => Promise<unknown>;
 }>): Promise<ArtifactAccessGrantMutationResponseV1> {
   if (params.result.access === null) return params.result;
   try {
     await params.prepare();
     return params.result;
-  } catch {
+  } catch (error) {
+    if (params.operation === 'set' && error instanceof Error && 'code' in error && ARTIFACT_KEY_REFUSAL_CODES.has(error.code)) throw error;
     return { ...params.result, preparation: { status: 'pending' } };
   }
 }
