@@ -10,6 +10,7 @@ export type { DiscussionAccountParticipantRefV1, DiscussionSessionParticipantRef
   DiscussionAddressingV1, DiscussionMessageAddressingV1 } from './references.js';
 import { DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessGrantMutationResponseV1Schema } from './access.js';
 import { DiscussionModelParticipantLaunchV1Schema } from './modelParticipantLaunch.js';
+import { AuthoredAgentParticipantSelectionV1Schema } from './executableParticipants.js';
 export { DiscussionModelParticipantLaunchV1Schema, projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from './modelParticipantLaunch.js';
 
 export const DiscussionRoomReplyPolicyV1Schema = lazyZodSchema(() => z.enum(['when_mentioned', 'every_message']));
@@ -35,6 +36,10 @@ export type DiscussionSessionParticipantV1 = z.infer<typeof DiscussionSessionPar
 /** A reserved model slot is not a routable Session until ordinary Session birth binds it. */
 export const DiscussionModelParticipantRefV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('model'), participantSlotId: DiscussionIdSchema,
+}));
+/** A saved Preset or Role for a new participant. The invite resolves it into the slot's launch before it is stored. */
+export const DiscussionAgentParticipantTargetV1Schema = lazyZodSchema(() => z.extend(AuthoredAgentParticipantSelectionV1Schema, {
+  participantSlotId: DiscussionIdSchema,
 }));
 export const DiscussionModelParticipantV1Schema = lazyZodSchema(() => z.strictObject({
   participant: DiscussionModelParticipantRefV1Schema,

@@ -63,7 +63,7 @@ export function projectDiscussionProfileSelectionV1(input: SessionSpawnNewInputV
   )) };
 }
 
-export function applyDiscussionProfileSelectionV1(launch: SessionSpawnNewSelectionV2, selection: DiscussionProfileSelectionV1) {
+export function applyDiscussionProfileSelectionV1(launch: Partial<SessionSpawnNewSelectionV2>, selection: DiscussionProfileSelectionV1) {
   const { start } = selection;
   const shape = DiscussionResolvedProfileStartV1Schema.shape;
   // Absence is part of the accepted start. Remove every authored field the
@@ -108,6 +108,15 @@ export function readSessionStartOperandV1(actionId: string, input: unknown): Ses
     const participant = readRecord(action.participant);
     if (participant.kind === 'model') {
       return { input: readRecord(participant.launch), withInput: launch => ({ ...action, participant: { ...participant, launch } }) };
+    }
+    if (participant.kind === 'agent') {
+      const choice = readRecord(participant.choice);
+      return {
+        // A new participant reads and answers; whatever the choice allows, it starts read-only.
+        input: { ...readRecord(participant.placement), permissionMode: 'read-only',
+          ...(choice.kind === 'preset' ? { profileId: choice.presetId } : { roleId: choice.roleId }) },
+        withInput: launch => ({ ...action, participant: { kind: 'model', participantSlotId: participant.participantSlotId, launch } }),
+      };
     }
   }
   return undefined;

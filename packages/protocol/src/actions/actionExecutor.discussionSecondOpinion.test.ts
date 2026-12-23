@@ -7,6 +7,8 @@ import { DiscussionCreateResultV1Schema, DiscussionOpenedMessageV1Schema, Discus
 import { DiscussionSecondOpinionPreviewV1Schema, resolveDiscussionSecondOpinionSourceGrantsV1 } from '../discussions/secondOpinion.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import type { DiscussionSecondOpinionReviewerV1 } from '../discussions/secondOpinion.js';
+import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
+import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { readDiscussionSecondOpinionModelChildV1 } from '../discussions/secondOpinionActions.js';
 import { ArtifactDocumentV1Schema } from '../artifacts/artifactActionsV1.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
@@ -40,7 +42,8 @@ function fixture(options: { needsGrant?: boolean; quoteOnly?: boolean; sourceRea
   useApprovalArtifactIdentity?: boolean;
   interceptActionExecution?: ActionExecutorDeps['interceptActionExecution'];
   presentUserActionConfirmation?: ActionExecutorDeps['presentUserActionConfirmation'];
-  routeHostChildAction?: ActionExecutorDeps['routeHostChildAction'] } = {}) {
+  routeHostChildAction?: ActionExecutorDeps['routeHostChildAction'];
+  deps?: Partial<ActionExecutorDeps> } = {}) {
   const events: string[] = [];
   const creates: unknown[] = [], posts: unknown[] = [], invites: unknown[] = [];
   const approvalArtifacts = new Map<string, { header: Record<string, unknown>; body: string; access: 'owner' }>();
@@ -224,7 +227,7 @@ function fixture(options: { needsGrant?: boolean; quoteOnly?: boolean; sourceRea
     try { return await workflow.execute(args); }
     catch (error) { events.push(`workflow-error:${error instanceof Error ? error.message : String(error)}`); throw error; }
   };
-  const executor = createActionExecutor({ ...deps, resolveServerProfileScopeId,
+  const executor = createActionExecutor({ ...deps, ...options.deps, resolveServerProfileScopeId,
     ...(options.interceptActionExecution ? { interceptActionExecution: options.interceptActionExecution } : {}),
     ...(options.presentUserActionConfirmation ? { presentUserActionConfirmation: options.presentUserActionConfirmation } : {}),
     ...(options.routeHostChildAction ? { routeHostChildAction: options.routeHostChildAction } : {}) });
@@ -595,6 +598,51 @@ describe('Second opinion canonical Action composition', () => {
       initialInput: { text: 'unreviewed work' } })).toBeNull();
     expect(f.posts[0]).toMatchObject({ content: { parts: [{ t: 'mention', participant: { kind: 'session', sessionId: 'allocated-reviewer' } },
       { t: 'text', text: ` ${request.question}` }] } });
+  });
+  it('starts a saved Role reviewer read-only and accepts only the launch its slot stored', async () => {
+    const executionTarget = { serverId: 'home', machineId: 'machine' };
+    const directory = { kind: 'path', path: '/work' } as const;
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'reviewer' } } as const;
+    const reviewer: DiscussionSecondOpinionReviewerV1 = { participantSlotId: 'opinion-reviewer-slot', selection: { kind: 'agent',
+      choice: { kind: 'role', roleId: 'release-reader' }, placement: { executionTarget, directory } } };
+    const targetKey = buildBackendTargetKeyV2(agentTarget);
+    const f = fixture({ reviewer, deps: {
+      roleActionExecute: async () => ({ roleId: 'release-reader', shared: false, viewOnly: false, migratedFromV0_2: false,
+        role: { ...BUILT_IN_ROLES_V1.builder, name: 'Release reader', engine: { agentTargetKey: targetKey } } }),
+      readSessionStartAgentRouting: key => key === targetKey ? { target: agentTarget, key: targetKey } : undefined,
+    } });
+    const ask = { ...request, reviewers: [reviewer], intent: 'ask', confirmedPreview: f.preview() };
+    const result = await f.executor.execute('discussion.second_opinion.start', ask, f.context);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'asked' } });
+    const { participant } = DiscussionInviteInputV1Schema.parse(f.invites[0]);
+    if (participant.kind !== 'model') throw new Error('The slot stores a concrete launch');
+    expect(participant.launch).toMatchObject({ agentTarget, executionTarget, directory, roleId: 'release-reader', permissionMode: 'read-only' });
+    // The child crosses the Machine RPC as JSON before the Home reads it.
+    const birth = JSON.parse(JSON.stringify(f.births[0]?.admittedInput)) as Record<string, unknown>;
+    const child = readDiscussionSecondOpinionModelChildV1(ask, 'machine', birth);
+    expect(child?.spawn, JSON.stringify(birth)).toMatchObject({ creationKey: 'opinion-reviewer-slot' });
+    expect(child?.matchesLaunch(participant.launch)).toBe(true);
+    expect(child?.matchesLaunch({ ...participant.launch, permissionMode: 'yolo' })).toBe(false);
+    for (const change of [{ permissionMode: 'yolo' }, { roleId: 'builder' }, { initialInput: { text: 'unreviewed work' } }]) {
+      expect(readDiscussionSecondOpinionModelChildV1(ask, 'machine', { ...birth, ...change })).toBeNull();
+    }
+  });
+  it('recognises the child its Preset filled in, and nothing the root did not author', async () => {
+    const executionTarget = { serverId: 'home', machineId: 'machine' };
+    const launch = { executionTarget, directory: { kind: 'path', path: '/work' }, permissionMode: 'read-only', profileId: 'review-profile',
+      agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'reviewer' } } } as const;
+    const reviewer: DiscussionSecondOpinionReviewerV1 = { participantSlotId: 'opinion-reviewer-slot', selection: { kind: 'model', launch } };
+    const root = { ...request, reviewers: [reviewer], intent: 'ask', confirmedPreview: fixture({ reviewer }).preview() };
+    const child = { ...launch, sessionPlacement: { kind: 'machine', target: executionTarget }, roleId: 'release-reader',
+      capabilitySelection: { skills: { forceIncludeSkillIds: ['review-seed'] } }, creationKey: 'opinion-reviewer-slot', initialTriggers: [],
+      discussionParticipant: { discussionId: 'opinion', participantSlotId: 'opinion-reviewer-slot' } };
+    const read = readDiscussionSecondOpinionModelChildV1(root, 'machine', child);
+    expect(read?.spawn).toMatchObject({ creationKey: 'opinion-reviewer-slot', roleId: 'release-reader' });
+    expect(read?.matchesLaunch(launch)).toBe(true);
+    for (const change of [{ permissionMode: 'yolo' }, { profileId: 'other' }, { directory: { kind: 'path', path: '/elsewhere' } },
+      { sessionPlacement: { kind: 'machine', target: { serverId: 'home', machineId: 'other' } } }, { initialInput: { text: 'unreviewed work' } }]) {
+      expect(readDiscussionSecondOpinionModelChildV1(root, 'machine', { ...child, ...change })).toBeNull();
+    }
   });
   it('admits the actual publishing Agent Session as a speaker without addressing it or forging a different publisher', async () => {
     const f = fixture({ publisherSessionId: 'source' });

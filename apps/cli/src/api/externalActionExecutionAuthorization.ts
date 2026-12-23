@@ -548,7 +548,7 @@ export async function isReviewedSessionActionCreationChild(input: Readonly<{
   const requester = readRequesterAccountActionContext(input.authorization);
   const serverId = input.authorization.requesterAccountProjection?.serverId;
   if (!derived || !requester || !serverId || derived.spawn && !await isServerProfileHomeIdentity(serverId, derived.spawn.executionTarget.serverId)
-    || !await isServerProfileHomeIdentity(serverId, derived.launch.executionTarget.serverId)) return false;
+    || !await isServerProfileHomeIdentity(serverId, derived.executionTarget.serverId)) return false;
   const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
     Authorization: `Bearer ${requester.credentials.token}`, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' };
   const read = async (path: string) => {
@@ -573,8 +573,8 @@ export async function isReviewedSessionActionCreationChild(input: Readonly<{
     const slot = roster.data.participants.find(participant => participant.participant.kind === 'model'
       && participant.participant.participantSlotId === derived.reviewer.participantSlotId);
     if (!slot || !('launch' in slot) || slot.answerPolicy !== 'when_addressed') return false;
-    return sameStrictJsonValue({ ...slot.launch, executionTarget: { ...slot.launch.executionTarget,
-      serverId: derived.launch.executionTarget.serverId } }, derived.launch)
+    return derived.matchesLaunch({ ...slot.launch, executionTarget: { ...slot.launch.executionTarget,
+      serverId: derived.executionTarget.serverId } })
       && !input.signal?.aborted;
   } catch (error) { rethrowRequesterHomeReadFailure(error); return false; }
 }

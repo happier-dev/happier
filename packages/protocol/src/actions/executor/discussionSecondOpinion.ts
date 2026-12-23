@@ -134,7 +134,8 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     || !workflowContext.externalActionTarget.project)) return failure('target_unavailable');
   const sourceServerId = request.source.kind === 'session' ? request.source.message.session.serverId : request.source.passage.ref.serverId;
   if (!sourceServerId || !isSameHome(sourceServerId) || request.reviewers.some(({ selection }) => !isSameHome(
-    selection.kind === 'session' ? selection.session.serverId : selection.launch.executionTarget.serverId))) return failure('server_target_mismatch');
+    selection.kind === 'session' ? selection.session.serverId
+      : selection.kind === 'agent' ? selection.placement.executionTarget.serverId : selection.launch.executionTarget.serverId))) return failure('server_target_mismatch');
   if (!deps.discussionAction) return failure('unsupported_action');
   const grantedAccountIds: string[] = [];
   let discussion: DiscussionAddressV1 | undefined;
@@ -215,7 +216,7 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     const invited = await child('discussion.invite', { discussionId: discussion.discussionId,
       participant: selected.selection.kind === 'session'
         ? { kind: 'session', sessionId: selected.selection.session.sessionId }
-        : { kind: 'model', participantSlotId: selected.participantSlotId, launch: selected.selection.launch },
+        : { ...selected.selection, participantSlotId: selected.participantSlotId },
       answerPolicy: 'when_addressed' }, context);
     if (!invited.ok) return pending(invited.errorCode);
     let sessionId: string;

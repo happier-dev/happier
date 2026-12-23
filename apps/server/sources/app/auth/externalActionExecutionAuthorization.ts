@@ -8128,7 +8128,7 @@ export async function verifyExternalActionMachineRpcExecution(
             if (!slot || slot.removedAt || slot.answerPolicy !== 'when_addressed'
                 || slot.discussion.archivedAt || slot.discussion.ownerAccountId !== binding.accountId
                 || slot.discussion.creationLocalId !== derived.root.retry.creationLocalId
-                || !sameStrictJsonValue(slot.modelLaunch, derived.launch)) return null;
+                || !derived.matchesLaunch(slot.modelLaunch)) return null;
         }
         const machine = await db.machine.findUnique({ where: { id: binding.machineId }, select: {
             installationId: true, installationPublicKey: true,

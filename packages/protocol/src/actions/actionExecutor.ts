@@ -3368,11 +3368,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const profileId = typeof parsedStart.profileId === 'string' ? parsedStart.profileId : undefined;
     const discussionStart = isDiscussionInviteActionIdV1(actionId);
     const reservesWorkflowParticipant = readWorkflowDiscussionReservation(actionId, ctx.actionCaller);
+    // A saved choice names no Agent. It is resolved here, before the invitation stores its launch.
+    const authoredDiscussionChoice = discussionStart && parsedStart.agentTarget === undefined;
     const includesSessionStart = directSessionStart || !reservesWorkflowParticipant
-      && (profileId !== undefined || typeof parsedStart.crewId === 'string');
+      && (profileId !== undefined || typeof parsedStart.crewId === 'string' || authoredDiscussionChoice);
     let openedRoleOverride: { roleId: string | undefined } | undefined;
     const readStartInput = () => {
-      const selection = discussionStart
+      const selection = discussionStart && !authoredDiscussionChoice
         ? projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse(parsedStart))
         : SessionSpawnNewMachineActionInputV2Schema.parse(parsedStart);
       return openedRoleOverride ? { ...selection, ...openedRoleOverride } : selection;
@@ -3457,9 +3459,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (includesSessionStart && !carriesWorkflowSessionStart && !carriesReviewedPresetStart && !carriesReviewedCrewStart && !scopedStart) {
       const applyStartInput = (input: SessionSpawnNewActionAuthoringInputV2) => {
         if (discussionStart) {
-          const selection = projectDiscussionProfileSelectionV1(admitSessionSpawnNewActionInputV2(input));
+          if (authoredDiscussionChoice && !input.agentTarget) {
+            throw createActionExecuteFailureError(actionStartTargetUnavailableV1(ctx, 'agent_start_context', 'selection_unavailable'));
+          }
+          const admitted = admitSessionSpawnNewActionInputV2(input);
+          const selection = projectDiscussionProfileSelectionV1(admitted);
           if (profileId !== undefined) nestedStart = { kind: 'discussion', selection };
-          else preparedInput = startOperand.withInput(applyDiscussionProfileSelectionV1(
+          if (authoredDiscussionChoice) preparedInput = startOperand.withInput(projectDiscussionModelParticipantLaunchV1(admitted));
+          else if (profileId === undefined) preparedInput = startOperand.withInput(applyDiscussionProfileSelectionV1(
             SessionSpawnNewInputV2Schema.parse(parsedStart), selection));
         } else {
           if (!directSessionStart) nestedStart = { kind: 'copy' };
