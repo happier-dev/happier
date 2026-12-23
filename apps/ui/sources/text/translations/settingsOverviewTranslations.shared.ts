@@ -114,7 +114,7 @@ export const settingsOverviewTranslationsEnglish = { en: {
         securityTitle: 'Security',
         startSessionLabel: 'Start a session',
         saveRecoveryKeyTitle: 'Save your recovery key',
-        saveRecoveryKeySubtitle: 'The only way back into encrypted data if you lose every device.',
+        saveRecoveryKeySubtitle: 'Gets you back into your Account if you lose every device.',
         saveRecoveryKeyReason: 'You need it to sign in on a new device.',
         addMachineTitle: 'Add a machine',
         addMachineSubtitle: 'Connect a machine where your agents run.',

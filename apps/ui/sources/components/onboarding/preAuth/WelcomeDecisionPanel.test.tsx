@@ -125,6 +125,20 @@ it('names the Home by the address the person kept, not the one the Home advertis
     expect(JSON.stringify(published)).not.toContain('tailnet');
 });
 
+it.each([
+    ['plaintext_only', 'e2ee', () => t('welcome.welcomeTrustLinePlain')],
+    ['optional', 'plain', () => t('welcome.welcomeTrustLinePlain')],
+    ['optional', 'e2ee', () => t('welcome.welcomeTrustLine')],
+] as const)('promises end-to-end encryption only where a new Account gets it (%s, %s)', async (storagePolicy, defaultAccountMode, line) => {
+    const features = buildServerFeaturesResponse();
+    const encryption = { ...features.capabilities.encryption, storagePolicy, defaultAccountMode };
+    const { screenPromise } = renderPanel({ verifiedServerFeatures: {
+        endpointUrl: 'https://relay.example.test',
+        snapshot: { status: 'ready', features: { ...features, capabilities: { ...features.capabilities, encryption } } },
+    } });
+    expect((await screenPromise).findByTestId('welcome-trust')?.props.children).toBe(line());
+});
+
 it('explains when this build locks the Home choice', async () => {
     const screen = await renderScreen(
         <WelcomeDecisionPanel authEntryOptions={baseOptions} canChangeHome={false}

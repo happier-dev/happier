@@ -17172,7 +17172,7 @@ settingsSession: {
     accountServiceRelinkConfirmTitle: ({ accountService }: { accountService?: string }) => accountService ? `Reconnecter ${accountService} ?` : 'Reconnecter ton compte ?',
     accountServiceRelinkConfirmBody: ({ accountService }: { accountService?: string }) => `Le compte ou la clé de signature${accountService ? ` de ${accountService}` : ''} a changé. Continue uniquement si ce changement est attendu. Happier remplacera les informations de connexion fiables enregistrées pour ce Home.`,
     backup: "Sauvegarde",
-    backupDescription: "Ta clé de récupération rétablit l’accès à ce compte chiffré. Conserve-la dans un endroit sûr, comme un gestionnaire de mots de passe.",
+    backupDescription: "Ta clé de récupération rétablit l’accès à ce compte. Conserve-la dans un endroit sûr, comme un gestionnaire de mots de passe.",
     recoveryKeyRowDescription: "Rétablit l’accès si tu perds tous tes appareils.",
     notificationsSectionTitle: "Notifications",
     encryptedNotificationsOnlyTitle: "Envoyer uniquement du contenu de notification chiffré",
@@ -17989,6 +17989,7 @@ settingsSession: {
     welcomeFooterRelay: "Tu t’auto-héberges ?",
     welcomeRunYourOwnHome: "Héberger ta propre Home",
     welcomeTrustLine: "Chiffré de bout en bout · Open source · Auto-hébergeable",
+    welcomeTrustLinePlain: "Open source · Auto-hébergeable",
     welcomeFooterRelayAction: "Utilise ton propre Relay",
     // Shown in place of welcomeFooterRelay when the active server is a
     // custom (non-Happier-Cloud) relay. The action below the label is the

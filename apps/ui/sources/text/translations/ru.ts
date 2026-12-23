@@ -17159,7 +17159,7 @@ settingsSession: {
     accountServiceRelinkConfirmTitle: ({ accountService }: { accountService?: string }) => accountService ? `Повторно подключить ${accountService}?` : 'Повторно подключить свою учётную запись?',
     accountServiceRelinkConfirmBody: ({ accountService }: { accountService?: string }) => `Учётная запись или ключ подписи${accountService ? ` для ${accountService}` : ''} изменились. Продолжайте, только если вы ожидаете это изменение. Happier заменит доверенные данные входа, сохранённые для этого Home.`,
     backup: "Резервная копия",
-    backupDescription: "Ключ восстановления возвращает доступ к этому зашифрованному аккаунту. Храните его в безопасном месте, например в менеджере паролей.",
+    backupDescription: "Ключ восстановления возвращает доступ к этому аккаунту. Храните его в безопасном месте, например в менеджере паролей.",
     recoveryKeyRowDescription: "Вернёт доступ, если вы потеряете все устройства.",
     notificationsSectionTitle: "Уведомления",
     encryptedNotificationsOnlyTitle: "Отправлять только зашифрованное содержимое уведомлений",
@@ -17939,6 +17939,7 @@ settingsSession: {
     welcomeFooterRelay: "Самостоятельный хостинг?",
     welcomeRunYourOwnHome: "Запустить свою Home",
     welcomeTrustLine: "Сквозное шифрование · Открытый код · Можно разместить у себя",
+    welcomeTrustLinePlain: "Открытый код · Можно разместить у себя",
     welcomeFooterRelayAction: "Используйте свой Relay",
     // Shown in place of welcomeFooterRelay when the active server is a
     // custom (non-Happier-Cloud) relay. The action below the label is the

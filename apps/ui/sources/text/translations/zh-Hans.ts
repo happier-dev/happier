@@ -16833,7 +16833,7 @@ settingsSession: {
     accountServiceRelinkConfirmTitle: ({ accountService }: { accountService?: string }) => accountService ? `重新连接 ${accountService}？` : '重新连接你的账户？',
     accountServiceRelinkConfirmBody: ({ accountService }: { accountService?: string }) => `${accountService ? `${accountService} 的` : ''}账户或签名密钥已更改。仅在你预期此更改时继续。Happier 将替换为此 Home 保存的可信登录信息。`,
     backup: "备份",
-    backupDescription: "恢复密钥可恢复对此加密账户的访问。请将其保存在密码管理器等安全位置。",
+    backupDescription: "恢复密钥可恢复对此账户的访问。请将其保存在密码管理器等安全位置。",
     recoveryKeyRowDescription: "丢失所有设备时可恢复访问。",
     notificationsSectionTitle: "通知",
     encryptedNotificationsOnlyTitle: "仅发送加密的通知内容",
@@ -17623,6 +17623,7 @@ settingsSession: {
     welcomeFooterRelay: "自托管?",
     welcomeRunYourOwnHome: "运行你自己的 Home",
     welcomeTrustLine: "端到端加密 · 开源 · 可自托管",
+    welcomeTrustLinePlain: "开源 · 可自托管",
     welcomeFooterRelayAction: "使用自己的 Relay",
     // Shown in place of welcomeFooterRelay when the active server is a
     // custom (non-Happier-Cloud) relay. The action below the label is the

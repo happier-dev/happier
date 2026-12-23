@@ -71,7 +71,8 @@ function accountCredentials(accountId: string, localSecret = false): AuthCredent
 }
 async function prepare(options: Readonly<{ mode?: 'plain' | 'e2ee'; email?: string | null; localSecret?: boolean }> = {}) {
     const mode = options.mode ?? 'e2ee';
-    credentials = mode === 'plain' ? { token: createAccountTokenForTests('account-a') } : accountCredentials('account-a', options.localSecret);
+    credentials = mode === 'plain' && !options.localSecret
+        ? { token: createAccountTokenForTests('account-a') } : accountCredentials('account-a', options.localSecret);
     homeId = await homes.addHome({ name: 'Security Home', serverUrl: 'https://security-recovery-key.example.test', accountId: 'account-a',
         credentials, serverIdentityId, accountEncryptionMode: mode });
     homes.answer(homeId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
@@ -205,6 +206,18 @@ it('marks a plain Account recovery key as not applicable', async () => {
     const screen = await renderSecurity();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key-not-applicable')).not.toBeNull());
     expect(screen.findByTestId('settings-account-recovery-key')).toBeNull();
+});
+
+// The key made on this device signs its person back in to a plain Home too, and no password wraps it.
+it('shows the key this device holds for a plain Account without asking for the Home password', async () => {
+    await prepare({ mode: 'plain', localSecret: true });
+    modal.confirm.mockResolvedValueOnce(true);
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
+    expect(screen.findByTestId('settings-account-rotate-recovery-key')).toBeNull();
+    await screen.pressByTestIdAsync('settings-account-recovery-key');
+    await vi.waitFor(() => expect(modal.show).toHaveBeenCalledOnce());
+    expect(modal.show.mock.calls[0]?.[0]).toMatchObject({ props: { secret: expect.any(String) } });
 });
 
 it('reports unavailable recovery facts when their initial HTTP read fails', async () => {

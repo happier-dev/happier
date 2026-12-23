@@ -18769,7 +18769,7 @@ const settingsOverviewTranslations = { de: {
         securityTitle: 'Sicherheit',
         startSessionLabel: 'Session starten',
         saveRecoveryKeyTitle: 'Wiederherstellungsschlüssel speichern',
-        saveRecoveryKeySubtitle: 'Der einzige Weg zurück zu verschlüsselten Daten, wenn du alle Geräte verlierst.',
+        saveRecoveryKeySubtitle: 'Bringt dich zurück in dein Konto, wenn du alle Geräte verlierst.',
         saveRecoveryKeyReason: 'Du brauchst ihn, um dich auf einem neuen Gerät anzumelden.',
         addMachineTitle: 'Rechner hinzufügen',
         addMachineSubtitle: 'Verbinde einen Rechner, auf dem deine Agenten laufen.',

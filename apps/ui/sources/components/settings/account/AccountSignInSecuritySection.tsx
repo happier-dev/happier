@@ -20,6 +20,7 @@ import { t } from '@/text';
 
 import { ACCOUNT_SETTINGS } from './accountSettings';
 import type { AccountSecurityProjectionState } from './useAccountSecurityProjection';
+import { describeHomeRecoveryKey } from './useRecoveryKeyDisclosure';
 import { ACCOUNT_SECURITY_EMAIL_PASSWORD_CONNECT_INTENT } from './openAccountSecurityForHome';
 import { AccountRecoveryKeyItem } from './AccountRecoveryKeyItem';
 
@@ -54,6 +55,7 @@ export const AccountSignInSecuritySection = React.memo(function AccountSignInSec
     const encryptionControlsEnabled = useFeatureEnabled('encryption.accountOptOut');
     const [moreExpanded, setMoreExpanded] = React.useState(false);
     const projection = props.security.kind === 'ready' ? props.security.projection : null;
+    const recoveryKey = describeHomeRecoveryKey(projection, props.credentials);
     const rowMetrics = usePageRowMetrics();
     const emailPasswordFacts = describeEmailPassword(props.security);
     const openSecurity = React.useCallback(() => router.push(SETTINGS_ROUTES.accountSecurity), [router]);
@@ -99,9 +101,9 @@ export const AccountSignInSecuritySection = React.memo(function AccountSignInSec
                 applyProfile={props.applyProfile}
                 returnTo="/settings/account"
             />
-            {projection?.encryptionMode === 'e2ee' ? (
+            {recoveryKey.applicable ? (
                 <AccountRecoveryKeyItem
-                    recoveryEmail={projection.password.status === 'enrolled' ? projection.nativeEmail : null}
+                    recoveryEmail={recoveryKey.unlockEmail}
                     onAddPassword={addPassword}
                 />
             ) : props.security.kind === 'loading' ? (

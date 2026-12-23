@@ -16382,7 +16382,7 @@ settingsSession: {
         accountServiceRelinkConfirmTitle: ({ accountService }: { accountService?: string }) => accountService ? `Vols tornar a connectar ${accountService}?` : 'Vols tornar a connectar el teu compte?',
         accountServiceRelinkConfirmBody: ({ accountService }: { accountService?: string }) => `El compte o la clau de signatura${accountService ? ` de ${accountService}` : ''} ha canviat. Continua només si esperaves aquest canvi. Happier substituirà la informació d’inici de sessió de confiança desada per a aquest Home.`,
         backup: 'Còpia de seguretat',
-        backupDescription: "La clau de recuperació restaura l’accés a aquest compte xifrat. Desa-la en un lloc segur, com un gestor de contrasenyes.",
+        backupDescription: "La clau de recuperació restaura l’accés a aquest compte. Desa-la en un lloc segur, com un gestor de contrasenyes.",
         recoveryKeyRowDescription: "Restaura l’accés si perds tots els dispositius.",
         notificationsSectionTitle: "Notificacions",
         encryptedNotificationsOnlyTitle: "Envia només contingut de notificacions xifrat",
@@ -17177,6 +17177,7 @@ settingsSession: {
         welcomeFooterRelay: 'Autoallotjament?',
         welcomeRunYourOwnHome: "Executa la teva pròpia Home",
         welcomeTrustLine: "Xifrat d’extrem a extrem · Codi obert · Autoallotjable",
+        welcomeTrustLinePlain: "Codi obert · Autoallotjable",
         welcomeFooterRelayAction: 'Fes servir el teu propi Relay',
         // Shown in place of welcomeFooterRelay when the active server is a
         // custom (non-Happier-Cloud) relay. The action below the label is the

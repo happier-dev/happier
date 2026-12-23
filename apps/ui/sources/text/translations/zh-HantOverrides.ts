@@ -14255,7 +14255,7 @@ settingsSession: {
         accountServiceRelinkConfirmTitle: ({ accountService }: { accountService?: string }) => accountService ? `重新連接 ${accountService}？` : '重新連接你的帳號？',
         accountServiceRelinkConfirmBody: ({ accountService }: { accountService?: string }) => `${accountService ? `${accountService} 的` : ''}帳號或簽署金鑰已變更。只有在你預期此變更時才繼續。Happier 將取代為此 Home 儲存的可信登入資訊。`,
         backup: '備份',
-        backupDescription: "復原金鑰可恢復對此加密帳戶的存取。請將其保存在密碼管理員等安全位置。",
+        backupDescription: "復原金鑰可恢復對此帳戶的存取。請將其保存在密碼管理員等安全位置。",
         recoveryKeyRowDescription: "遺失所有裝置時可恢復存取。",
         notificationsSectionTitle: "通知",
         encryptedNotificationsOnlyTitle: "僅傳送加密的通知內容",
@@ -15010,6 +15010,7 @@ settingsSession: {
         welcomeFooterRelay: '自架?',
         welcomeRunYourOwnHome: "執行你自己的 Home",
         welcomeTrustLine: "端對端加密 · 開源 · 可自行託管",
+        welcomeTrustLinePlain: "開源 · 可自行託管",
         welcomeFooterRelayAction: '使用自己的 Relay',
         // Shown in place of welcomeFooterRelay when the active server is a
         // custom (non-Happier-Cloud) relay. The action below the label is the

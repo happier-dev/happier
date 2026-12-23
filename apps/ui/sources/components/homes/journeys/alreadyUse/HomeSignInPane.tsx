@@ -96,6 +96,7 @@ export function HomeSignInPane(props: Readonly<{
             retentionDisclosure: undefined,
             authEntryUnavailable: false,
             authEntryRefusal: catalog.refusal,
+            verifiedServerFeatures: catalog.verifiedServerFeatures,
         },
         place: { address, label: label === address ? undefined : label },
         showGreeting: !inSheet,

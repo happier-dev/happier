@@ -18766,7 +18766,7 @@ const settingsOverviewTranslations = { ca: {
         securityTitle: 'Seguretat',
         startSessionLabel: 'Inicia una sessió',
         saveRecoveryKeyTitle: 'Desa la teva clau de recuperació',
-        saveRecoveryKeySubtitle: 'L’única manera de tornar a les dades xifrades si perds tots els dispositius.',
+        saveRecoveryKeySubtitle: 'Et permet tornar al teu compte si perds tots els dispositius.',
         saveRecoveryKeyReason: 'La necessites per iniciar sessió en un dispositiu nou.',
         addMachineTitle: 'Afegeix una màquina',
         addMachineSubtitle: 'Connecta una màquina on s’executin els teus agents.',

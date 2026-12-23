@@ -18760,7 +18760,7 @@ const settingsOverviewTranslations = { pt: {
         securityTitle: 'Segurança',
         startSessionLabel: 'Iniciar uma sessão',
         saveRecoveryKeyTitle: 'Salve sua chave de recuperação',
-        saveRecoveryKeySubtitle: 'A única forma de voltar aos dados criptografados se você perder todos os dispositivos.',
+        saveRecoveryKeySubtitle: 'Traz você de volta à sua conta se perder todos os dispositivos.',
         saveRecoveryKeyReason: 'Você precisa dela para entrar em um novo dispositivo.',
         addMachineTitle: 'Adicionar uma máquina',
         addMachineSubtitle: 'Conecte uma máquina onde seus agentes rodam.',

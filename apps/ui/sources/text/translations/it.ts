@@ -17540,7 +17540,7 @@ settingsSession: {
     accountServiceRelinkConfirmTitle: ({ accountService }: { accountService?: string }) => accountService ? `Riconnettere ${accountService}?` : 'Riconnettere il tuo account?',
     accountServiceRelinkConfirmBody: ({ accountService }: { accountService?: string }) => `L’account o la chiave di firma${accountService ? ` di ${accountService}` : ''} è cambiato. Continua solo se ti aspettavi questa modifica. Happier sostituirà le informazioni di accesso attendibili salvate per questo Home.`,
     backup: "Copia di backup",
-    backupDescription: "La chiave di recupero ripristina l’accesso a questo account crittografato. Conservala in un luogo sicuro, come un gestore di password.",
+    backupDescription: "La chiave di recupero ripristina l’accesso a questo account. Conservala in un luogo sicuro, come un gestore di password.",
     recoveryKeyRowDescription: "Ripristina l’accesso se perdi tutti i dispositivi.",
     notificationsSectionTitle: "Notifiche",
     encryptedNotificationsOnlyTitle: "Invia solo contenuti di notifica crittografati",
@@ -18337,6 +18337,7 @@ settingsSession: {
     welcomeFooterRelay: "Hosting autonomo?",
     welcomeRunYourOwnHome: "Gestisci la tua Home",
     welcomeTrustLine: "Crittografia end-to-end · Open source · Self-hosting",
+    welcomeTrustLinePlain: "Open source · Self-hosting",
     welcomeFooterRelayAction: "Usa il tuo Relay",
     // Shown in place of welcomeFooterRelay when the active server is a
     // custom (non-Happier-Cloud) relay. The action below the label is the

@@ -17406,7 +17406,7 @@ settingsSession: {
         accountServiceRelinkConfirmTitle: ({ accountService }: { accountService?: string }) => accountService ? `${accountService} erneut verbinden?` : 'Dein Konto erneut verbinden?',
         accountServiceRelinkConfirmBody: ({ accountService }: { accountService?: string }) => `Das Konto oder der Signaturschlüssel${accountService ? ` für ${accountService}` : ''} hat sich geändert. Fahre nur fort, wenn du diese Änderung erwartest. Happier ersetzt die für dieses Home gespeicherten vertrauenswürdigen Anmeldeinformationen.`,
         backup: 'Backup',
-        backupDescription: "Dein Wiederherstellungsschlüssel stellt den Zugriff auf dieses verschlüsselte Konto wieder her. Bewahre ihn sicher auf, etwa in einem Passwortmanager.",
+        backupDescription: "Dein Wiederherstellungsschlüssel stellt den Zugriff auf dieses Konto wieder her. Bewahre ihn sicher auf, etwa in einem Passwortmanager.",
         recoveryKeyRowDescription: "Stellt den Zugriff wieder her, wenn du alle Geräte verlierst.",
         notificationsSectionTitle: "Mitteilungen",
         encryptedNotificationsOnlyTitle: "Nur verschlüsselte Mitteilungsinhalte senden",
@@ -18209,6 +18209,7 @@ settingsSession: {
         welcomeFooterRelay: 'Selbst gehostet?',
         welcomeRunYourOwnHome: "Eigene Home betreiben",
         welcomeTrustLine: "Ende-zu-Ende-verschlüsselt · Open Source · Selbst hostbar",
+        welcomeTrustLinePlain: "Open Source · Selbst hostbar",
         welcomeFooterRelayAction: 'Eigenes Relay nutzen',
         // Shown in place of welcomeFooterRelay when the active server is a
         // custom (non-Happier-Cloud) relay. The action below the label is the

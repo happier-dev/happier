@@ -17601,7 +17601,7 @@ settingsSession: {
     accountServiceRelinkConfirmTitle: ({ accountService }: { accountService?: string }) => accountService ? `${accountService} に再接続しますか？` : 'アカウントに再接続しますか？',
     accountServiceRelinkConfirmBody: ({ accountService }: { accountService?: string }) => `${accountService ? `${accountService} の` : ''}アカウントまたは署名キーが変更されました。この変更を予期している場合のみ続行してください。Happier はこの Home に保存された信頼済みのサインイン情報を置き換えます。`,
     backup: "バックアップ",
-    backupDescription: "復旧キーでこの暗号化されたアカウントへのアクセスを復元できます。パスワードマネージャーなど、安全な場所に保存してください。",
+    backupDescription: "復旧キーでこのアカウントへのアクセスを復元できます。パスワードマネージャーなど、安全な場所に保存してください。",
     recoveryKeyRowDescription: "すべてのデバイスを失ってもアクセスを復元できます。",
     notificationsSectionTitle: "通知",
     encryptedNotificationsOnlyTitle: "暗号化された通知内容のみ送信",
@@ -18397,6 +18397,7 @@ settingsSession: {
     welcomeFooterRelay: "セルフホスティング?",
     welcomeRunYourOwnHome: "自分の Home を運用する",
     welcomeTrustLine: "エンドツーエンド暗号化 · オープンソース · セルフホスト可能",
+    welcomeTrustLinePlain: "オープンソース · セルフホスト可能",
     welcomeFooterRelayAction: "自分の Relay を使う",
     // Shown in place of welcomeFooterRelay when the active server is a
     // custom (non-Happier-Cloud) relay. The action below the label is the

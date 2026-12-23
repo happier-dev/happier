@@ -2,6 +2,7 @@ import { describeHomeCertificateFailure } from '@/components/homes/add/homeClien
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import type { HomeAuthEntryRefusal } from '@/auth/entry/authEntryClient';
+import { resolveEffectiveDefaultAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import type { OrganizationPolicyField } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { getAuthProvider } from '@/auth/providers/registry';
 import { describeHomeAuthenticationAction, describeHomeAuthEntryRefusal, type HomeAuthenticationCertificate } from '@/components/account/auth/homeAuthenticationActionPresentation';
@@ -50,7 +51,7 @@ type Notice = Readonly<{
 /** Display-only payload shared by live Welcome and the opening window. */
 /** The facts about the Home a welcome is for: the focused Home's entry options, or one exact Home's catalog. */
 export type WelcomeHomeFacts = Pick<AuthEntryOptions, 'homeLabel' | 'homeName' | 'serverAvailability' | 'showAuthActions'
-    | 'authenticationActions' | 'isPersonalHome' | 'retentionDisclosure' | 'authEntryUnavailable' | 'authEntryRefusal' | 'certificateFailure'>;
+    | 'authenticationActions' | 'isPersonalHome' | 'retentionDisclosure' | 'authEntryUnavailable' | 'authEntryRefusal' | 'certificateFailure' | 'verifiedServerFeatures'>;
 
 export type WelcomeEntryViewModel = Readonly<{
     /** The one quiet line naming the Home this welcome belongs to, above its heading (a Home reached by address). */
@@ -357,7 +358,7 @@ export function projectWelcomeEntryViewModel(
                 // Direction A (owner 2026-11-19): the product's own line leads the first welcome; the door below says
                 // what starting here does ("Your key lives here" only where the key is made on this device).
                 : firstWelcomeHeading(),
-        trust: input.showGreeting && !input.terminalWaiting ? t('welcome.welcomeTrustLine') : undefined,
+        trust: input.showGreeting && !input.terminalWaiting ? welcomeTrustLine(input.options) : undefined,
         retention: retention?.kind === 'summary' ? { kind: 'summary', summary: retention.summary }
             : retention ? { kind: 'unreadable' } : undefined,
         policy: input.policy,
@@ -377,6 +378,13 @@ export function projectWelcomeEntryViewModel(
             },
         } : undefined,
     };
+}
+
+/** The product's promises, without end-to-end encryption on a Home whose new Accounts don't get it. */
+function welcomeTrustLine(options: WelcomeHomeFacts): string {
+    const encryption = options.verifiedServerFeatures?.snapshot.features.capabilities.encryption;
+    return encryption && resolveEffectiveDefaultAccountEncryptionMode(encryption.storagePolicy, encryption.defaultAccountMode) === 'plain'
+        ? t('welcome.welcomeTrustLinePlain') : t('welcome.welcomeTrustLine');
 }
 
 /**

@@ -19565,7 +19565,7 @@ const enSettingsAccount = {
     `The account or signing key${accountService ? ` for ${accountService}` : ''} changed. Continue only if you expect this change. Happier will replace the trusted sign-in information saved for this Home.`,
   backup: 'Backup',
   backupDescription:
-    'Your recovery key restores access to this encrypted account. Save it in a secure place, such as a password manager.',
+    'Your recovery key restores access to this account. Save it in a secure place, such as a password manager.',
   recoveryKeyRowDescription: 'Restores access if you lose every device.',
   notificationsSectionTitle: 'Notifications',
   encryptedNotificationsOnlyTitle: 'Only send encrypted notification content',
@@ -20455,6 +20455,7 @@ const enWelcome = {
   welcomeFooterRelay: 'Self-hosting?',
   welcomeRunYourOwnHome: "Run your own Home",
   welcomeTrustLine: "End-to-end encrypted · Open source · Self-hostable",
+  welcomeTrustLinePlain: "Open source · Self-hostable",
   welcomeFooterRelayAction: 'Use your own Relay',
   // Shown in place of welcomeFooterRelay when the active server is a
   // custom (non-Happier-Cloud) relay. The action below the label is the

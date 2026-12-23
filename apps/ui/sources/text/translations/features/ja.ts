@@ -18711,7 +18711,7 @@ const settingsOverviewTranslations = { ja: {
         securityTitle: 'セキュリティ',
         startSessionLabel: 'セッションを開始',
         saveRecoveryKeyTitle: 'リカバリーキーを保存',
-        saveRecoveryKeySubtitle: 'すべてのデバイスを失ったときに暗号化データへ戻る唯一の方法です。',
+        saveRecoveryKeySubtitle: 'すべてのデバイスを失っても、アカウントに戻れます。',
         saveRecoveryKeyReason: '新しいデバイスでサインインするときに必要です。',
         addMachineTitle: 'マシンを追加',
         addMachineSubtitle: 'エージェントを実行するマシンを接続します。',

@@ -17421,7 +17421,7 @@ settingsSession: {
     accountServiceRelinkConfirmTitle: ({ accountService }: { accountService?: string }) => accountService ? `Voltar a ligar ${accountService}?` : 'Voltar a ligar a sua conta?',
     accountServiceRelinkConfirmBody: ({ accountService }: { accountService?: string }) => `A conta ou a chave de assinatura${accountService ? ` de ${accountService}` : ''} mudou. Continue apenas se esperava esta alteração. O Happier substituirá as informações de início de sessão fidedignas guardadas para este Home.`,
     backup: "Cópia de segurança",
-    backupDescription: "Sua chave de recuperação restaura o acesso a esta conta criptografada. Guarde-a em um local seguro, como um gerenciador de senhas.",
+    backupDescription: "Sua chave de recuperação restaura o acesso a esta conta. Guarde-a em um local seguro, como um gerenciador de senhas.",
     recoveryKeyRowDescription: "Restaura o acesso se você perder todos os dispositivos.",
     notificationsSectionTitle: "Notificações",
     encryptedNotificationsOnlyTitle: "Enviar apenas conteúdo de notificação criptografado",
@@ -18218,6 +18218,7 @@ settingsSession: {
     welcomeFooterRelay: "Auto-hospedagem?",
     welcomeRunYourOwnHome: "Rode sua própria Home",
     welcomeTrustLine: "Criptografia de ponta a ponta · Código aberto · Auto-hospedável",
+    welcomeTrustLinePlain: "Código aberto · Auto-hospedável",
     welcomeFooterRelayAction: "Use seu próprio Relay",
     // Shown in place of welcomeFooterRelay when the active server is a
     // custom (non-Happier-Cloud) relay. The action below the label is the

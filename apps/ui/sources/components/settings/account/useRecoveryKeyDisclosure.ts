@@ -1,10 +1,11 @@
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/accountSecurity';
 import * as React from 'react';
 import { Platform } from 'react-native';
 
 import { useAuth } from '@/auth/context/AuthContext';
-import { isLegacyAuthCredentials, type LegacyAuthCredentials, type RecoveryKeyReminderTarget } from '@/auth/storage/tokenStorage';
+import { isLegacyAuthCredentials, type AuthCredentials, type LegacyAuthCredentials, type RecoveryKeyReminderTarget } from '@/auth/storage/tokenStorage';
 import { SecretKeyBackupModal } from '@/components/account/SecretKeyBackupModal';
 import { RecoveryKeyUnlockModal } from '@/components/account/RecoveryKeyUnlockModal';
 import { recordRecoveryKeyHandled } from '@/components/account/useRecoveryKeyReminder';
@@ -39,6 +40,20 @@ export function readFocusedHomeUnlockAddress(): PasswordUnlockAddress {
     if (getActiveServerHomeCarrier()) return null;
     const home = getActiveServerSnapshot();
     return { serverUrl: home.serverUrl, runtimeOrigin: resolveServerRuntimeOrigin(home) };
+}
+
+/**
+ * Whether this Account has a recovery key to show here, and the email whose password unlocks it. A plain
+ * Account's key only signs in: no password wraps it, so just the device that holds it can show it.
+ */
+export function describeHomeRecoveryKey(
+    projection: Pick<AccountSecurityGetResponseV1, 'encryptionMode' | 'nativeEmail' | 'password'> | null,
+    credentials: AuthCredentials | null,
+): Readonly<{ applicable: boolean; unlockEmail: string | null }> {
+    if (projection?.encryptionMode === 'e2ee') {
+        return { applicable: true, unlockEmail: projection.password.status === 'enrolled' ? projection.nativeEmail : null };
+    }
+    return { applicable: projection !== null && credentials !== null && isLegacyAuthCredentials(credentials), unlockEmail: null };
 }
 
 const HOME_SOURCE: RecoveryKeySource = Object.freeze({ kind: 'home' as const });

@@ -22,7 +22,7 @@ import { settingRendersOnHost } from '@/components/settings/catalog/settingDecla
 import { AccountEncryptionSettingsSection } from './AccountEncryptionSettingsSection';
 import { AccountSessionSecuritySection } from './AccountSessionSecuritySection';
 import { createAccountSecurityActionClient } from './accountSecurityActionClient';
-import { useRecoveryKeyDisclosure } from './useRecoveryKeyDisclosure';
+import { describeHomeRecoveryKey, useRecoveryKeyDisclosure } from './useRecoveryKeyDisclosure';
 import { useAccountContentRelink } from './useAccountContentRelink';
 import { accountSecurityProjectionScopeKey } from './accountSecurityProjectionStore';
 import { useScopedAccountSecurityProjection } from './useAccountSecurityProjection';
@@ -124,8 +124,7 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
             : null,
     );
     const projection = projectionState.kind === 'ready' ? projectionState.projection : null;
-    const recoveryEmail = projection?.password.status === 'enrolled' ? projection.nativeEmail : null;
-    const recoveryApplicable = projection?.encryptionMode === 'e2ee';
+    const { applicable: recoveryApplicable, unlockEmail: recoveryEmail } = describeHomeRecoveryKey(projection, auth.credentials);
     const targetServerId = routeServerId ?? activeServer.serverId;
     const targetKey = `${targetServerId}\u0000${routeIntent ?? ''}\u0000${verificationToken ?? ''}`;
     const [switchAttempt, setSwitchAttempt] = React.useState(0);
@@ -265,7 +264,7 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
                     onProjection={publishProjection}
                 />
             </SettingSection>
-            {/* A plaintext Account has no recovery key; its Backup section says so rather than vanishing. */}
+            {/* A plain Account signed in without a key on this device has none to show; its Backup section says so rather than vanishing. */}
             <SettingSection section={ACCOUNT_SECURITY_SETTINGS.sectionRefs.backup}>
             {recoveryApplicable ? (
                 <ItemGroup title={t('settingsAccount.backup')}>
