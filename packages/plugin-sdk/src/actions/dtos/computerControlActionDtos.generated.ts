@@ -19,6 +19,7 @@ export type ComputerControlActionInputById = {
         provider?: 'agent-desktop' | 'cua' | undefined;
         target?: ActionDtoShape_a6d56f9a5d8c9b4c;
         access?: 'see' | 'use' | undefined;
+        agentConsent?: true | undefined;
         requestedTarget?: string | undefined;
     };
     readonly "computer.permissions.openSettings": {

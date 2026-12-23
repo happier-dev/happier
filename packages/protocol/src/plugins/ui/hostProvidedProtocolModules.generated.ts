@@ -95,6 +95,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/account/settings/themeProfileFile': () => import('../../account/settings/themeProfileFile.js'),
     '@happier-dev/protocol/account/settings/themeProfileTokens': () => import('../../account/settings/themeProfileTokens.js'),
     '@happier-dev/protocol/account/settings/themeProfiles': () => import('../../account/settings/themeProfiles.js'),
+    '@happier-dev/protocol/account/settings/uiFontScalePresets': () => import('../../account/settings/uiFontScalePresets.js'),
     '@happier-dev/protocol/account/settings/usageCoachPreferencesV1': () => import('../../account/settings/usageCoachPreferencesV1.js'),
     '@happier-dev/protocol/account/settings/usagePacingPreferencesV1': () => import('../../account/settings/usagePacingPreferencesV1.js'),
     '@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1': () => import('../../account/settings/workspaceFileViewerPreferencesV1.js'),

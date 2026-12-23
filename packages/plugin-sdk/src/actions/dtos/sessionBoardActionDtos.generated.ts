@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_0d4ad5f5f974fb20, ActionDtoShape_2e34dc1a7472a43a, ActionDtoShape_63f1bd8da0241eda, ActionDtoShape_6925c0687352d3bb, ActionDtoShape_7269e4130b5c1c88, ActionDtoShape_735cd8af148c86ae, ActionDtoShape_7d54fcaa489ffd4e, ActionDtoShape_99a288e626da381d, ActionDtoShape_9eea3eaaf8b89350, ActionDtoShape_c540597e634acb20, ActionDtoShape_c68b80b3aa8cf855, ActionDtoShape_c7ef2171988037c2, ActionDtoShape_d0a4b1c8097e2a0a, ActionDtoShape_d62b66984af9a439, ActionDtoShape_fa8dd2ced0911401 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0d4ad5f5f974fb20, ActionDtoShape_0f28eca1f80158e1, ActionDtoShape_2e34dc1a7472a43a, ActionDtoShape_63f1bd8da0241eda, ActionDtoShape_6925c0687352d3bb, ActionDtoShape_735cd8af148c86ae, ActionDtoShape_7d54fcaa489ffd4e, ActionDtoShape_99a288e626da381d, ActionDtoShape_9eea3eaaf8b89350, ActionDtoShape_c540597e634acb20, ActionDtoShape_c68b80b3aa8cf855, ActionDtoShape_c7ef2171988037c2, ActionDtoShape_d0a4b1c8097e2a0a, ActionDtoShape_d62b66984af9a439, ActionDtoShape_fa8dd2ced0911401 } from './pluginActionDtoShapes.generated.js';
 
 export type SessionBoardActionInputById = {
     readonly "session.board.get": {
@@ -17,7 +17,7 @@ export type SessionBoardActionInputById = {
     readonly "session.board.item.upsert": {
         itemId: string;
         expectedItemRevision: null | string;
-        item: ActionDtoShape_7269e4130b5c1c88 | {
+        item: ActionDtoShape_0f28eca1f80158e1 | {
             v: 1;
             title: string;
             frame: 'card' | 'frameless' | 'full_bleed';

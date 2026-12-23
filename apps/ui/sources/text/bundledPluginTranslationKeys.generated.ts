@@ -1053,6 +1053,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bestEffortBeforeDurableAdmissionTitle'
     | 'plugins.channels.surface.bindingApprovalEnabledRequest'
     | 'plugins.channels.surface.bindingApprovalEnabledSession'
+    | 'plugins.channels.surface.bindingApprovalProfile'
+    | 'plugins.channels.surface.bindingApprovalProfileAccount'
+    | 'plugins.channels.surface.bindingApprovalProfileChoose'
+    | 'plugins.channels.surface.bindingApprovalProfileExternal'
+    | 'plugins.channels.surface.bindingApprovalProfileSaved'
+    | 'plugins.channels.surface.bindingApprovalProfileUnavailable'
     | 'plugins.channels.surface.bindingApprovalUnavailableRequest'
     | 'plugins.channels.surface.bindingApprovalUnavailableSession'
     | 'plugins.channels.surface.bindingAudienceDirect'
@@ -1130,6 +1136,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreatePairingChallengeTitle'
     | 'plugins.channels.surface.bindingCreatePairingClose'
     | 'plugins.channels.surface.bindingCreatePairingCompleted'
+    | 'plugins.channels.surface.bindingCreatePairingCompletedEnabled'
     | 'plugins.channels.surface.bindingCreatePairingCompletedPaused'
     | 'plugins.channels.surface.bindingCreatePairingConfirm'
     | 'plugins.channels.surface.bindingCreatePairingCopyCommand'
@@ -1160,6 +1167,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreatePairingRequiredSummary'
     | 'plugins.channels.surface.bindingCreatePairingRestartedDescription'
     | 'plugins.channels.surface.bindingCreatePairingRestartedTitle'
+    | 'plugins.channels.surface.bindingCreatePairingReview'
     | 'plugins.channels.surface.bindingCreatePairingReviewEnable'
     | 'plugins.channels.surface.bindingCreatePairingRouterGroupDescription'
     | 'plugins.channels.surface.bindingCreatePairingRouterGroupTitle'
@@ -7557,6 +7565,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bestEffortBeforeDurableAdmissionTitle",
   "plugins.channels.surface.bindingApprovalEnabledRequest",
   "plugins.channels.surface.bindingApprovalEnabledSession",
+  "plugins.channels.surface.bindingApprovalProfile",
+  "plugins.channels.surface.bindingApprovalProfileAccount",
+  "plugins.channels.surface.bindingApprovalProfileChoose",
+  "plugins.channels.surface.bindingApprovalProfileExternal",
+  "plugins.channels.surface.bindingApprovalProfileSaved",
+  "plugins.channels.surface.bindingApprovalProfileUnavailable",
   "plugins.channels.surface.bindingApprovalUnavailableRequest",
   "plugins.channels.surface.bindingApprovalUnavailableSession",
   "plugins.channels.surface.bindingAudienceDirect",
@@ -7634,6 +7648,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreatePairingChallengeTitle",
   "plugins.channels.surface.bindingCreatePairingClose",
   "plugins.channels.surface.bindingCreatePairingCompleted",
+  "plugins.channels.surface.bindingCreatePairingCompletedEnabled",
   "plugins.channels.surface.bindingCreatePairingCompletedPaused",
   "plugins.channels.surface.bindingCreatePairingConfirm",
   "plugins.channels.surface.bindingCreatePairingCopyCommand",
@@ -7664,6 +7679,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreatePairingRequiredSummary",
   "plugins.channels.surface.bindingCreatePairingRestartedDescription",
   "plugins.channels.surface.bindingCreatePairingRestartedTitle",
+  "plugins.channels.surface.bindingCreatePairingReview",
   "plugins.channels.surface.bindingCreatePairingReviewEnable",
   "plugins.channels.surface.bindingCreatePairingRouterGroupDescription",
   "plugins.channels.surface.bindingCreatePairingRouterGroupTitle",
