@@ -448,7 +448,7 @@ function collectionContractMatchesRef(
 function writerClaimQuotaRefusalMessage(dimension: string, effectiveMaximum: number): string {
     const limit = `${effectiveMaximum} ${dimension.endsWith('Rows') ? 'items' : 'bytes'}`;
     return `This plugin version can't take over your saved data: it goes over a limit of ${limit}. Nothing was deleted. `
-        + 'Go back to the earlier plugin version, or delete data you no longer need and save again.';
+        + "Go back to the earlier plugin version. If this version still opens your data, you can delete what you don't need and save again.";
 }
 
 function parseCandidatePreparationError(value: unknown): PluginError | null {

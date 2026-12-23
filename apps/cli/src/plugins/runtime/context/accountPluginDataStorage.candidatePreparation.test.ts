@@ -934,6 +934,8 @@ describe('Account Data Collection candidate preparation', () => {
             const stalled = host.readWriterClaimDiagnostics([pluginId], () => true)[pluginId]![0]!;
             // Both causes tell the person what to do next.
             expect(stalled.message).toMatch(/sav(e|ing) again/);
+            // A version that can't open the rows can't delete them either: deleting is offered only on that condition.
+            if ('dimension' in refusal.data) expect(stalled.message).toMatch(/if this version still opens your data[^.]*delete/i);
             const cause = { code: refusal.data.error, message: stalled.message };
             await expect(collection.get('task-old-layout')).rejects.toMatchObject(cause);
 
