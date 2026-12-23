@@ -6,7 +6,7 @@ import { readCurrentManagedChildMachineMetadata, refreshMachineMetadataForCurren
 
 function opaquePresetRead(row: ReturnType<typeof ManagedMachineV1Schema.parse>) {
   const { launch, resource, observation, reviewedFacts: _reviewedFacts, ...structural } = row;
-  if (!resource) throw new Error('managed_child_fixture_requires_resource');
+  if (!resource || !launch) throw new Error('managed_child_fixture_requires_resource');
   return {
     machine: { ...structural, preset: { id: 'managed-child-preset', revision: 1, contentEncryptionMode: 'plain' as const } },
     presetContent: { content: { t: 'plain' as const, v: {

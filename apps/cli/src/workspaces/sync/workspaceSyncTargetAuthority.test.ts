@@ -53,7 +53,7 @@ vi.mock('socket.io-client', () => ({ io: socketIo }));
 
 function opaquePresetRead(row: ManagedMachineV1) {
   const { launch, resource, observation, reviewedFacts: _reviewedFacts, ...structural } = row;
-  if (!resource) throw new Error('workspace_sync_fixture_requires_resource');
+  if (!resource || !launch) throw new Error('workspace_sync_fixture_requires_resource');
   return {
     machine: { ...structural, preset: { id: `preset-${row.id}`, revision: 1, contentEncryptionMode: 'plain' as const } },
     presetContent: { content: { t: 'plain' as const, v: {

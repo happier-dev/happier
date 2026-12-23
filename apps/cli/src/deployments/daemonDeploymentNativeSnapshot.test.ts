@@ -29,7 +29,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 function opaqueSnapshotRead(machine: ReturnType<typeof ManagedMachineV1Schema.parse>, mode: 'plain' | 'e2ee',
     accountId: string, accountKey: Uint8Array) {
     const { launch, resource, observation: _observation, reviewedFacts: _reviewedFacts, ...structural } = machine;
-    if (!resource) throw new Error('snapshot_fixture_requires_resource');
+    if (!resource || !launch) throw new Error('snapshot_fixture_requires_resource');
     const presetId = 'snapshot-preset';
     const randomBytes = (length: number) => new Uint8Array(length).fill(41);
     const content = { v: 1 as const, name: launch.name, launch };
