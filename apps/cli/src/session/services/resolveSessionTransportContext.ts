@@ -29,8 +29,10 @@ import type {
 import {
     openSessionEncryptionContextFromCredentials,
     readEncryptedSessionSharedMetadata,
+    readSessionOwnerMetadataViewFromOpenedContent,
     resolveSessionTransportContextFromMaterial,
     resolveSessionStoredContentEncryptionMode,
+    tryDecryptSessionOwnerMetadataView,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { type ResolveSessionIdResult, resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
 import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
@@ -44,6 +46,7 @@ export type ResolveSessionTransportContextResult<
           sessionId: string;
           rawSession: RawSessionRecord;
           accountEncryptionCurrentness: Currentness;
+          historyView?: Readonly<{ accountMode: 'plain' | 'e2ee'; ownerMetadata: Record<string, unknown> | null }>;
           ctx: null;
           mode: 'plain';
       }
@@ -52,6 +55,7 @@ export type ResolveSessionTransportContextResult<
           sessionId: string;
           rawSession: RawSessionRecord;
           accountEncryptionCurrentness: Currentness;
+          historyView?: Readonly<{ accountMode: 'plain' | 'e2ee'; ownerMetadata: Record<string, unknown> | null }>;
           ctx: SessionEncryptionContext;
           mode: 'e2ee';
       }
@@ -353,6 +357,8 @@ export async function resolveSessionTransportContext(
             ? { ...material, sessionId: resolved.sessionId, rawSession, accountEncryptionCurrentness }
             : { ...material, sessionId: resolved.sessionId };
     }
+    const accountMode = typeof accountEncryption === 'string' ? accountEncryption : accountEncryption.mode;
+    const readHistoryView = params.usage === 'transcript-read';
     const mode = resolveSessionStoredContentEncryptionMode(rawSession);
     if (mode === 'plain') {
         return {
@@ -360,6 +366,12 @@ export async function resolveSessionTransportContext(
             sessionId: resolved.sessionId,
             rawSession,
             accountEncryptionCurrentness,
+            ...(readHistoryView ? { historyView: {
+                accountMode,
+                ownerMetadata: tryDecryptSessionOwnerMetadataView({
+                    rawSession, credentials: params.credentials, accountEncryptionMode: accountMode,
+                }),
+            } } : {}),
             ctx: null,
             mode,
         };
@@ -375,6 +387,7 @@ export async function resolveSessionTransportContext(
     }).catch(error => refuseHomeRead(error, 'session_transport.recovery_history', 'Account recovery history'))) : undefined;
     let ctx: Awaited<ReturnType<typeof openSessionEncryptionContextFromCredentials>>;
     let servedSession = rawSession;
+    let ownerMetadata: Record<string, unknown> | null = null;
     try {
         ctx = await openSessionEncryptionContextFromCredentials(params.credentials, rawSession, undefined, readOnly ? history : undefined);
         if (!ctx && !readOnly && history && isOwnServedSession(rawSession) && typeof rawSession.dataEncryptionKey === 'string') {
@@ -384,6 +397,12 @@ export async function resolveSessionTransportContext(
                 servedSession = { ...rawSession, dataEncryptionKey };
                 ctx = await openSessionEncryptionContextFromCredentials(params.credentials, servedSession);
             }
+        }
+        if (ctx && readHistoryView) {
+            ownerMetadata = await readSessionOwnerMetadataViewFromOpenedContent({
+                rawSession: servedSession, credentials: params.credentials, accountEncryptionMode: accountMode,
+                ctx, ...(history ? { history } : {}),
+            });
         }
     } finally {
         history?.dispose();
@@ -402,6 +421,7 @@ export async function resolveSessionTransportContext(
         sessionId: resolved.sessionId,
         rawSession: servedSession,
         accountEncryptionCurrentness,
+        ...(readHistoryView ? { historyView: { accountMode, ownerMetadata } } : {}),
         ctx,
         mode,
     };

@@ -1,3 +1,4 @@
+import { readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import type { StoredCredentials } from '@/persistence';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/specs/session/transcript';
 import type { SessionTranscriptGetExternalShareableResultV1, SessionTranscriptGetResult } from '@happier-dev/protocol/actions';
@@ -128,6 +129,7 @@ export async function getSessionTranscript(
     };
   }
 
+  const ownerMetadata = sessionTarget.historyView?.ownerMetadata;
   if (params.projection === 'externalShareableV1') {
     try {
       // A new binding needs the committed transcript boundary, not replay of
@@ -174,6 +176,7 @@ export async function getSessionTranscript(
         rows: rawPage.messages,
         turns: snapshot.turns,
         ctx: sessionTarget.ctx,
+        rollbackRanges: readSessionRollbackRangesV1FromMetadata(ownerMetadata)?.ranges,
         callerPluginId: params.callerPluginId,
         cursorSeq,
         limit,
@@ -205,14 +208,15 @@ export async function getSessionTranscript(
     }
   }
 
-  return getSessionTranscriptWithContext(params, sessionTarget);
+  return getSessionTranscriptWithContext(params, { ...sessionTarget, ownerMetadata });
 }
 
 /** One logical paged read retains its admitted Session and crypto context. */
 export async function getSessionTranscriptWithContext(
   params: Omit<GetSessionTranscriptParams, 'idOrPrefix' | 'projection' | 'callerPluginId' | 'serverFeaturesSnapshot'>,
-  sessionTarget: SessionStoredContentCryptoContext & Readonly<{ sessionId: string }>,
+  sessionTarget: SessionStoredContentCryptoContext & Readonly<{ sessionId: string; ownerMetadata?: unknown }>,
 ): Promise<GetSessionTranscriptResult> {
+  const rollbackRanges = readSessionRollbackRangesV1FromMetadata(sessionTarget.ownerMetadata)?.ranges;
   const roles = normalizeTranscriptRoles(params.roles);
   if (roles.length === 0) {
     return {
@@ -267,6 +271,7 @@ export async function getSessionTranscriptWithContext(
       maxTextChars: maxCharsPerMessage,
       maxPayloadChars: maxRawPayloadChars,
       maxTotalPayloadBytes: 256 * 1024,
+      ...(rollbackRanges?.length ? { rollbackRanges } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
     });
     return { ok: true, sessionId: sessionTarget.sessionId, ...page };

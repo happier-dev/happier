@@ -48,6 +48,14 @@ export function buildSessionRollbackRangesV1(params: Readonly<{
   };
 }
 
+export function findSessionRollbackRange<Range extends Pick<SessionRollbackRangeV1, 'startSeqInclusive' | 'endSeqInclusive'>>(
+  seq: unknown,
+  ranges: readonly Range[],
+): Range | null {
+  if (typeof seq !== 'number') return null;
+  return ranges.find(range => seq >= range.startSeqInclusive && seq <= range.endSeqInclusive) ?? null;
+}
+
 export function readSessionRollbackRangesV1FromMetadata(metadata: unknown): SessionRollbackRangesV1 | null {
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
   const raw = (metadata as Record<string, unknown>).sessionRollbackRangesV1;

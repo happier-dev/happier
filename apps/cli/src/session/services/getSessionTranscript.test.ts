@@ -8,6 +8,14 @@ const credentials = { token: 'token', encryption: null } as const;
 const sessionId = 'c1234567890123456789012345';
 const transcriptResponse = vi.fn<() => Promise<unknown>>();
 let get: MockInstance<typeof axios.get>;
+let publishedRollback: boolean;
+
+function plainTextRow(seq: number, text: string) {
+  return {
+    id: `message-${seq}`, seq, createdAt: seq, messageRole: 'user',
+    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
+  };
+}
 
 function transcriptRequests() {
   return get.mock.calls.filter(([url]) => new URL(String(url)).pathname.endsWith('/messages'));
@@ -16,6 +24,7 @@ function transcriptRequests() {
 describe('getSessionTranscript', () => {
   beforeEach(() => {
     transcriptResponse.mockReset();
+    publishedRollback = false;
     // HTTP is the only substituted boundary; Account currentness, Session lookup,
     // envelope parsing and both transcript projectors remain real.
     get = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
@@ -23,7 +32,14 @@ describe('getSessionTranscript', () => {
       if (path === '/v1/account/encryption/currentness') {
         return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       }
-      const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain' });
+      const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain',
+        ...(publishedRollback ? { metadata: JSON.stringify({ sessionRollbackRangesV1: {
+          v: 1, updatedAt: 8, ranges: [{
+            target: { type: 'before_user_message', userMessageSeq: 3 },
+            startSeqInclusive: 3, endSeqInclusive: 5, rolledBackAt: 8,
+          }],
+        } }) } : {}),
+      });
       if (path === '/v2/sessions') return { status: 200, data: createSessionListResponseFixture([session]) };
       if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
       if (path === `/v1/sessions/${sessionId}/messages`) return { status: 200, data: await transcriptResponse() };
@@ -146,6 +162,33 @@ describe('getSessionTranscript', () => {
     expect(transcriptRequests()).toHaveLength(1);
   });
 
+  it('continues past a full page of rolled-back rows to retained conversation', async () => {
+    publishedRollback = true;
+    const { getSessionTranscript } = await import('./getSessionTranscript');
+    transcriptResponse.mockResolvedValueOnce({
+      messages: [plainTextRow(4, 'Removed reply'), plainTextRow(3, 'Removed prompt')],
+      hasMore: true, nextBeforeSeq: 3, nextAfterSeq: null,
+    }).mockResolvedValueOnce({
+      messages: [plainTextRow(2, 'Retained')], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+    });
+
+    expect(await getSessionTranscript({ credentials, idOrPrefix: sessionId, limit: 1 }))
+      .toMatchObject({ ok: true, items: [{ id: 'message-2', text: 'Retained' }], hasMore: false });
+    expect(new URL(String(transcriptRequests()[1]?.[0])).searchParams.get('beforeSeq')).toBe('3');
+  });
+
+  it('returns an empty exact result for a rolled-back message', async () => {
+    publishedRollback = true;
+    const { getSessionTranscript } = await import('./getSessionTranscript');
+    transcriptResponse.mockResolvedValueOnce({
+      messages: [plainTextRow(3, 'Removed prompt')], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+    });
+
+    expect(await getSessionTranscript({ credentials, idOrPrefix: sessionId, messageId: 'message-3' }))
+      .toMatchObject({ ok: true, items: [], hasMore: false, nextCursor: null });
+    expect(transcriptRequests()).toHaveLength(1);
+  });
+
   it('settles an absent exact message without opening any history page', async () => {
     const { getSessionTranscript } = await import('./getSessionTranscript');
     transcriptResponse.mockResolvedValue({ messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
@@ -175,7 +218,8 @@ describe('getSessionTranscript', () => {
       expect(get).not.toHaveBeenCalled();
     });
 
-  it('routes the closed external projection through publication rows and exact completed turn anchors', async () => {
+  it.each([false, true])('projects completed turns with persisted rollback %s without losing the external cursor', async rollback => {
+    publishedRollback = rollback;
     const { getSessionTranscript } = await import('./getSessionTranscript');
     const admittedUser = {
       id: 'm1', seq: 1, localId: 'local-1', sidechainId: null, messageRole: 'user', createdAt: 1,
@@ -219,10 +263,8 @@ describe('getSessionTranscript', () => {
       ok: true,
       projection: 'externalShareableV1',
       scannedThroughSeq: 3,
-      items: [
-        { kind: 'userText', seq: 1 },
-        { kind: 'assistantText', seq: 3, final: 'completed' },
-      ],
+      items: rollback ? [{ kind: 'userText', seq: 1 }]
+        : [{ kind: 'userText', seq: 1 }, { kind: 'assistantText', seq: 3, final: 'completed' }],
     });
     const pageRequest = new URL(String(transcriptRequests()[0]?.[0]));
     expect(Object.fromEntries(pageRequest.searchParams)).toMatchObject({ projection: 'externalShareableV1', afterSeq: '0', limit: '100' });

@@ -2,7 +2,7 @@ import { readMessageDisplayText } from "@happier-dev/session-core/messages";
 import type { Message } from "@happier-dev/session-core/messages";
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
-import { readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
+import { findSessionRollbackRange, readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import type { SessionRollbackMode, SessionRollbackTarget } from '@happier-dev/protocol/sessions/rollback';
 import type { TurnChangeSet } from '@happier-dev/protocol/sessions/changes/types';
 import {
@@ -98,18 +98,7 @@ export function resolveConversationRollbackSupport(params: Readonly<{
 
 export function readSessionRollbackRangesV1(metadata: Record<string, unknown> | null | undefined): readonly SessionRollbackRangeV1[] {
     const parsed = readSessionRollbackRangesV1FromMetadata(metadata);
-    const raw = parsed?.ranges ?? [];
-    if (raw.length === 0) return EMPTY_SESSION_ROLLBACK_RANGES;
-    const ranges: SessionRollbackRangeV1[] = [];
-    for (const entry of raw) {
-        if (!entry || typeof entry !== 'object') continue;
-        const startSeqInclusive = readFiniteSeq((entry as { startSeqInclusive?: unknown }).startSeqInclusive);
-        const endSeqInclusive = readFiniteSeq((entry as { endSeqInclusive?: unknown }).endSeqInclusive);
-        if (startSeqInclusive == null || endSeqInclusive == null) continue;
-        if (endSeqInclusive < startSeqInclusive) continue;
-        ranges.push({ startSeqInclusive, endSeqInclusive });
-    }
-    return ranges.length > 0 ? ranges : EMPTY_SESSION_ROLLBACK_RANGES;
+    return parsed?.ranges.length ? parsed.ranges : EMPTY_SESSION_ROLLBACK_RANGES;
 }
 
 export function isMessageRolledBack(params: Readonly<{
@@ -117,8 +106,7 @@ export function isMessageRolledBack(params: Readonly<{
     rollbackRanges: readonly SessionRollbackRangeV1[];
 }>): boolean {
     const seq = readFiniteSeq((params.message as { seq?: unknown } | null | undefined)?.seq);
-    if (seq == null) return false;
-    return params.rollbackRanges.some((range) => seq >= range.startSeqInclusive && seq <= range.endSeqInclusive);
+    return findSessionRollbackRange(seq, params.rollbackRanges) !== null;
 }
 
 export function resolveLatestActiveMessageId(params: Readonly<{

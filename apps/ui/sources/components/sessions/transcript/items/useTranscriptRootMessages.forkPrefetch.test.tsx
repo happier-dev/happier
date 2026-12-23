@@ -83,6 +83,36 @@ describe('useTranscriptRootMessages fork context prefetch timing', () => {
         });
     });
 
+    it('reopens the active conversation using the persisted rollback range', async () => {
+        const first: Message = { kind: 'agent-text', id: 'retained', seq: 3, localId: null, createdAt: 1, text: 'Retained', isThinking: false };
+        const second: Message = { ...first, id: 'rolled-back', seq: 5, text: 'Rolled back' };
+        const child = createSessionFixture({ id: 'child' });
+        storage.setState({
+            sessions: {
+                child: { ...child, metadata: { ...child.metadata!, sessionRollbackRangesV1: {
+                    v: 1, updatedAt: 8, ranges: [{
+                        startSeqInclusive: 5, endSeqInclusive: 7, rolledBackAt: 8,
+                        target: { type: 'before_user_message', userMessageSeq: 5 },
+                    }],
+                } } },
+            },
+        });
+        const source: SessionTranscriptSource = {
+            ...createTestSessionTranscriptSource({ sessionId: 'child', messages: [first, second] }),
+            kind: 'app',
+            useMetadata: () => getStorage()((state) => state.sessions.child?.metadata ?? null),
+        };
+        let ids: readonly string[] | undefined;
+        function Reopened() {
+            ids = useTranscriptRootMessages('child').messageIdsOldestFirst;
+            return null;
+        }
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => { tree = renderer.create(wrapWithSessionTranscriptSource(React.createElement(Reopened), source)); });
+        await act(async () => { tree?.unmount(); });
+        expect(ids).toEqual(['retained']);
+    });
+
     it('reads a snapshot source without borrowing the viewer store fork context', async () => {
         const message: Message = { kind: 'agent-text', id: 'shared-child', localId: null, createdAt: 1, text: 'Shared', isThinking: false };
         const source = createTestSessionTranscriptSource({ sessionId: 'child', messages: [message] });

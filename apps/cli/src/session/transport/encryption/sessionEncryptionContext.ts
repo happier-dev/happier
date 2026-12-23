@@ -558,6 +558,31 @@ function readOpenedSessionMetadataViews(
   return { shared, base, ownerEnvelope, rawOwnerMetadata, ownerMetadata };
 }
 
+async function completeSessionOwnerMetadataView(params: SessionPresentationContentInput & Readonly<{
+  history?: ResourceDataKeyHistory;
+  includeRawOwnerMetadata?: boolean;
+}>, views: ReturnType<typeof readOpenedSessionMetadataViews>) {
+  let { rawOwnerMetadata, ownerMetadata } = views;
+  if (!rawOwnerMetadata && params.history && (views.base.kind === 'owner' || params.includeRawOwnerMetadata)
+    && ownsSealedOwnerMetadata(params) && views.ownerEnvelope) {
+    const predecessorHistory = await params.history.read();
+    if (predecessorHistory) {
+      rawOwnerMetadata = openParsedSessionOwnerMetadata({ ...params, predecessorHistory }, views.ownerEnvelope, true)?.ownerMetadata ?? null;
+      if (views.base.kind === 'owner') ownerMetadata = projectSessionOwnerViewOnto(views.base.sharedMetadata, rawOwnerMetadata);
+    }
+  }
+  return { ownerMetadata, rawOwnerMetadata };
+}
+
+/** A transcript already holds its Session key. Reuse it to project the owner view. */
+export async function readSessionOwnerMetadataViewFromOpenedContent(params: SessionPresentationContentInput & Readonly<{
+  ctx: SessionEncryptionContext;
+  history?: ResourceDataKeyHistory;
+}>): Promise<Record<string, unknown> | null> {
+  const views = readOpenedSessionMetadataViews(params, { ctx: params.ctx });
+  return (await completeSessionOwnerMetadataView(params, views)).ownerMetadata;
+}
+
 /**
  * One Session as a read that may meet content written before a recovery-key replacement opens it: the key through
  * the served opener and owner metadata from current custody, each reading the operation's history only when current
@@ -589,16 +614,7 @@ export async function openSessionForRead(params: SessionPresentationContentInput
     ? await openSessionEncryptionResolution(params.credentials, params.rawSession, undefined, params.history).catch(readRelinkAsUnopenableRow)
     : undefined;
   const views = readOpenedSessionMetadataViews(params, resolved, params.includeRawOwnerMetadata);
-  let { rawOwnerMetadata, ownerMetadata } = views;
-  const { history } = params;
-  if (!rawOwnerMetadata && history && (views.base.kind === 'owner' || params.includeRawOwnerMetadata)
-    && ownsSealedOwnerMetadata(params)) {
-    const predecessorHistory = await history.read();
-    if (predecessorHistory && views.ownerEnvelope) {
-      rawOwnerMetadata = openParsedSessionOwnerMetadata({ ...params, predecessorHistory }, views.ownerEnvelope, true)?.ownerMetadata ?? null;
-      if (views.base.kind === 'owner') ownerMetadata = projectSessionOwnerViewOnto(views.base.sharedMetadata, rawOwnerMetadata);
-    }
-  }
+  const { rawOwnerMetadata, ownerMetadata } = await completeSessionOwnerMetadataView(params, views);
   const crypto: SessionStoredContentCryptoContext | null = mode === 'plain' ? { mode, ctx: null }
     : mode === 'e2ee' && resolved?.ctx ? { mode, ctx: resolved.ctx } : null;
   return { crypto, keyCustody: resolved?.ctx ? resolved.custody : null, metadata: views.shared.metadata, ownerMetadata, rawOwnerMetadata,

@@ -3,7 +3,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 
 import { measureHappierReplayDialogLineChars } from '@happier-dev/agents';
-import { readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
+import { findSessionRollbackRange, readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { findTranscriptEncryptedMessageByLocalId } from '@/api/session/transcriptMessageLookup';
@@ -45,11 +45,6 @@ function readSegmentRollbackRanges(
   return ranges
     .filter((range) => appliedNoLaterThan === null || range.rolledBackAt <= appliedNoLaterThan)
     .map((range) => ({ startSeqInclusive: range.startSeqInclusive, endSeqInclusive: range.endSeqInclusive }));
-}
-
-function findContainingRange(seq: unknown, ranges: readonly SeqRange[]): SeqRange | null {
-  if (typeof seq !== 'number') return null;
-  return ranges.find((range) => seq >= range.startSeqInclusive && seq <= range.endSeqInclusive) ?? null;
 }
 
 /** A rolling synopsis covers the whole Session prefix through its decoded last sequence. */
@@ -524,7 +519,7 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
       const segmentRollbackRanges = rollbackRangesBySegment.get(segment) ?? [];
       const slice = decryptTranscriptReplaySlice({
         rows: withinDepartureBound(page.messages as readonly RawTranscriptRow[])
-          .filter((row) => findContainingRange(row.seq, segmentRollbackRanges) === null),
+          .filter((row) => findSessionRollbackRange(row.seq, segmentRollbackRanges) === null),
         crypto: ctx,
         maxTextChars: params.maxTextChars,
         maxDialogItems: pageSize,
@@ -644,7 +639,7 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
       if (isAuthenticationError(error)) throw error;
       return null;
     });
-    const pinnedRolledBackRange = findContainingRange(
+    const pinnedRolledBackRange = findSessionRollbackRange(
       (pinnedPage?.messages[0] as RawTranscriptRow | undefined)?.seq,
       startingRollbackRanges,
     );

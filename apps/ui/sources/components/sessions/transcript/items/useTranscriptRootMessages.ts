@@ -10,6 +10,7 @@ import { sync } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { collapseVoiceContinuationRuns } from '@/voice/transcript/collapseVoiceContinuationRuns';
+import { isMessageRolledBack, readSessionRollbackRangesV1 } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 
 export function useTranscriptRootMessages(sessionId: string, options?: Readonly<{ liveText?: boolean }>) {
     const source = useSessionTranscriptSource();
@@ -20,6 +21,11 @@ export function useTranscriptRootMessages(sessionId: string, options?: Readonly<
     const { isLoaded } = source.history.useState();
     const childMessagesById = source.useMessagesById({ textUpdates: options?.liveText === true });
     const forkedTranscriptEnabled = fork != null;
+    const storedRollbackRanges = source.useMetadata()?.sessionRollbackRangesV1;
+    const rollbackRanges = React.useMemo(
+        () => readSessionRollbackRangesV1({ sessionRollbackRangesV1: storedRollbackRanges }),
+        [storedRollbackRanges],
+    );
 
     const forkContextNeedsPrefetch = React.useMemo(() => {
         if (!fork) return false;
@@ -63,10 +69,15 @@ export function useTranscriptRootMessages(sessionId: string, options?: Readonly<
     // A run of Voice continuation notes is one event line; a text update that collapses nothing new keeps the list's identity.
     const collapsedIdsRef = React.useRef<readonly string[] | undefined>(undefined);
     const messageIdsOldestFirst = React.useMemo(() => {
-        const collapsed = retainShallow(collapsedIdsRef.current, collapseVoiceContinuationRuns(sourceMessageIdsOldestFirst, messagesById));
+        const activeIds = rollbackRanges.length === 0
+            ? sourceMessageIdsOldestFirst
+            : sourceMessageIdsOldestFirst.filter(id =>
+                forkAwareMessageDescriptors?.metadataByMessageId[id]?.isReadOnlyContext
+                || !isMessageRolledBack({ message: messagesById[id], rollbackRanges }));
+        const collapsed = retainShallow(collapsedIdsRef.current, collapseVoiceContinuationRuns(activeIds, messagesById));
         collapsedIdsRef.current = collapsed;
         return collapsed as string[];
-    }, [sourceMessageIdsOldestFirst, messagesById]);
+    }, [sourceMessageIdsOldestFirst, messagesById, forkAwareMessageDescriptors, rollbackRanges]);
 
     React.useEffect(() => {
         if (source.kind !== 'app') return;

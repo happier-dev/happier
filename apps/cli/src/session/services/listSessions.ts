@@ -160,6 +160,7 @@ async function loadLastMessagePreview(params: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
   crypto: SessionStoredContentCryptoContext;
+  ownerMetadata: unknown;
   resolveAuthorizationHeaders?: ListSessionsParams['resolveAuthorizationHeaders'];
   signal?: AbortSignal;
 }>): Promise<ListSessionsLastMessagePreview | undefined> {
@@ -172,7 +173,7 @@ async function loadLastMessagePreview(params: Readonly<{
       sessionListPreview: true,
       roles: ['user', 'assistant'],
       maxCharsPerMessage: SESSION_LIST_PREVIEW_TEXT_LIMIT,
-    }, { sessionId: params.sessionId, ...params.crypto });
+    }, { sessionId: params.sessionId, ...params.crypto, ownerMetadata: params.ownerMetadata });
     if (!res.ok) return undefined;
     return toLastMessagePreview(res.items[0]);
   } catch {
@@ -549,12 +550,14 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
 
     if (includePreviews) {
       sessions = await mapWithConcurrency(sessions, LIST_SESSION_PREVIEW_CONCURRENCY, async (session) => {
-        const crypto = displayedRowById.get(session.id)?.previewCrypto;
+        const displayed = displayedRowById.get(session.id);
+        const crypto = displayed?.previewCrypto;
         if (!crypto) return session;
         const preview = await loadLastMessagePreview({
           credentials: params.credentials,
           sessionId: session.id,
           crypto,
+          ownerMetadata: displayed.views.ownerMetadata,
           resolveAuthorizationHeaders: params.resolveAuthorizationHeaders,
           signal: params.signal,
         });

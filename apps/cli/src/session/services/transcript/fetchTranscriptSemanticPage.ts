@@ -2,6 +2,7 @@ import { logger } from '@/ui/logger';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { createSessionTranscriptStoredContentUnavailableError } from '@/api/session/sessionTranscriptStoredContentUnavailable';
+import { findSessionRollbackRange, type SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import { openSessionMessageContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 
 import { createTranscriptHistoryNormalizationSequenceState } from './transcriptHistoryRows';
@@ -161,6 +162,7 @@ export async function fetchTranscriptSemanticPage(params: Readonly<{
   maxTextChars?: number | null;
   maxPayloadChars?: number | null;
   maxTotalPayloadBytes?: number;
+  rollbackRanges?: readonly SessionRollbackRangeV1[];
   fetchPage?: FetchTranscriptRawPage;
   signal?: AbortSignal;
 }>): Promise<FetchTranscriptSemanticPageResult> {
@@ -223,6 +225,7 @@ export async function fetchTranscriptSemanticPage(params: Readonly<{
       const row = page.messages[index]!;
       rawRowsScanned += 1;
       const rowSeq = typeof row.seq === 'number' && Number.isFinite(row.seq) ? Math.floor(row.seq) : null;
+      if (params.rollbackRanges && findSessionRollbackRange(rowSeq, params.rollbackRanges)) continue;
       const extracted = extractSemanticTranscriptItemFromDecryptedPayload({
         decrypted: openSessionMessageContent({ ...params.contentContext, content: row.content }),
         row,

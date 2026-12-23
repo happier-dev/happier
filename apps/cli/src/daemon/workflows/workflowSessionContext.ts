@@ -150,7 +150,7 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
             roles: ['user', 'assistant'], maxCharsPerMessage: null,
             ...(params.signal ? { signal: params.signal } : {}),
             ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-          }, target);
+          }, { ...target, ownerMetadata: metadata });
           if (!page.ok) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
           for (const item of page.items) {
             if (item.role !== 'user' && item.role !== 'assistant') continue;

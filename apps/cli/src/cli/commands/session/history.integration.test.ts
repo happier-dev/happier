@@ -497,11 +497,12 @@ describe('happier session history (plaintext integration)', () => {
   let envScope = createEnvKeyScope(envKeys);
   let server: Server | null = null;
   let happyHomeDir = '';
+  const sessionId = 'sess_integration_history_plain_123';
+  let publishedRollback = false;
 
   beforeEach(async () => {
     happyHomeDir = await createTempDir('happier-cli-session-history-plain-');
 
-    const sessionId = 'sess_integration_history_plain_123';
     const metadataPlaintext = JSON.stringify({
       path: '/tmp/happier-session-control-integration',
       flavor: 'claude',
@@ -559,7 +560,17 @@ describe('happier session history (plaintext integration)', () => {
         res.setHeader('content-type', 'application/json');
         res.end(
           JSON.stringify({
-            session: sessionRow,
+            session: publishedRollback ? {
+              ...sessionRow,
+              metadata: JSON.stringify({
+                ...JSON.parse(metadataPlaintext),
+                sessionRollbackRangesV1: {
+                  v: 1, updatedAt: 1700000001500,
+                  ranges: [{ startSeqInclusive: 4, endSeqInclusive: 4, rolledBackAt: 1700000001500,
+                    target: { type: 'before_user_message', userMessageSeq: 4 } }],
+                },
+              }),
+            } : sessionRow,
           }),
         );
         return;
@@ -653,6 +664,23 @@ describe('happier session history (plaintext integration)', () => {
 
     const { reloadConfiguration } = await import('@/configuration');
     reloadConfiguration();
+  });
+
+  it('shows the retained conversation when reopening after rollback', async () => {
+    publishedRollback = true;
+    const { handleSessionCommand } = await import('./index');
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['history', sessionId, '--limit', '10', '--json'], {
+        readCredentialsFn: async () => ({ token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } }),
+      });
+      const result = output.json();
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      expect(result.data?.messages?.map((message: { text?: string }) => message.text)).toEqual(['hello']);
+    } finally {
+      publishedRollback = false;
+      output.restore();
+    }
   });
 
   it('returns compact history for plaintext sessions', async () => {
