@@ -31,7 +31,7 @@ export async function readCloudGrowthLearningTemplate(input: unknown, workflow: 
     const source = parseWorkflowDefinitionRefV1(target.data.workflow);
     if (source?.kind !== 'plugin') return null;
     const { pluginId, localId } = source.contribution;
-    if (pluginId === SOCIAL_PLUGIN_ID && target.data.gscProperty === undefined) {
+    if (pluginId === SOCIAL_PLUGIN_ID && target.data.gscProperty === undefined && target.data.conversionGoal === undefined) {
         const { creatorWorkflows, SOCIAL_WEEKLY_LEARNING } = await import('@happier-dev/plugins-social/scheduled-posts');
         return localId === SOCIAL_WEEKLY_LEARNING
             ? { kind: 'social' as const, target: target.data, workflow: creatorWorkflows[SOCIAL_WEEKLY_LEARNING] } : null;
@@ -63,11 +63,27 @@ export const CloudGrowthLearningOccurrenceSchema = z.strictObject({
     accepted: WorkflowAcceptedCloudSnapshotV1Schema, blockId: z.string().min(1),
 });
 
+/** Reads the goal's counts from the Home's own Analytics, as the Account that set the schedule. */
+async function conversionTrend(goal: { environmentId: string; event: string }, accountId: string,
+    env: NodeJS.ProcessEnv, signal: AbortSignal) {
+    const [{ createHostedAnalyticsService }, { getOrCreateServerIdentityId }] = await Promise.all([
+        import('@/app/deployments/hostedAnalyticsService'), import('@/app/serverIdentity/serverIdentity'),
+    ]);
+    const analytics = createHostedAnalyticsService(env);
+    const serverId = await getOrCreateServerIdentityId(env);
+    return { event: goal.event, async readTrend(window: { since: number; until: number; bucketMs: number; event: string }) {
+        const { body } = await analytics.queryHostedAnalytics(accountId, { authenticationAuthority: 'account_automation' },
+            'trend', { serverId, environmentId: goal.environmentId, ...window }, signal);
+        if (!body.ok) throw new PluginError({ code: body.code });
+        return 'result' in body ? body.result : undefined;
+    } };
+}
+
 export async function executeCloudGrowthLearning(input: Readonly<{
     occurrence: z.infer<typeof CloudGrowthLearningOccurrenceSchema>;
-    requesterAccountId: string; invokedAtMs: number; signal: AbortSignal;
+    requesterAccountId: string; invokedAtMs: number; env: NodeJS.ProcessEnv; signal: AbortSignal;
 }>): Promise<CloudWorkflowTemplateOutput> {
-    const { occurrence: { kind, target, accepted, blockId }, requesterAccountId, invokedAtMs, signal } = input;
+    const { occurrence: { kind, target, accepted, blockId }, requesterAccountId, invokedAtMs, env, signal } = input;
     const { createHostedGrowthStore } = await import('./growthStore');
     const store = createHostedGrowthStore(requesterAccountId);
     signal.throwIfAborted();
@@ -93,7 +109,8 @@ export async function executeCloudGrowthLearning(input: Readonly<{
     if (target.siteId === null) throw new Error('Admitted deploy learning has no site');
     const { readCloudDeployLearningDocument } = await import('@happier-dev/plugins-seo/hosted');
     const document = await readCloudDeployLearningDocument({ siteId: target.siteId, gscProperty: target.gscProperty,
-        invokedAtMs, signal, history: {
+        invokedAtMs, signal, conversions: target.conversionGoal && await conversionTrend(target.conversionGoal, requesterAccountId, env, signal),
+        history: {
             listSiteRows: (siteId, rowKind, page) => store.listSiteRows(siteId, rowKind, page),
             async countSiteRows(siteId, rowKind, idPrefix) {
                 const count = await store.countPlacedSiteRows(siteId, rowKind, idPrefix);

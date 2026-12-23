@@ -44,16 +44,13 @@ function compareLab(runs: readonly Lab[], beforeId: string, afterId: string) {
 type Conversions = Readonly<{ status: 'measured'; event: string; before: number; after: number }>
     | Readonly<{ status: 'unavailable'; code: string }>;
 
+type ConversionTrendReader = (window: { since: number; until: number; bucketMs: number; event: string }) => Promise<unknown>;
+
 /** Compares how often the site's goal happened in the 14 days before and after each deploy. */
-function deployConversionReader(site: Site, { services, signal }: PluginInvocationContext) {
-    const { serverId, environmentId, conversionGoalEvent: event } = site;
-    if (!environmentId || !event) return undefined;
+function deployConversionReader(event: string, readTrend: ConversionTrendReader, signal: AbortSignal) {
     const count = async (since: number, until: number) => {
-        const read = await services.actions.execute('deployments.environments.analytics.query', {
-            operation: 'trend', input: { serverId, environmentId, since, until, bucketMs: until - since, event },
-        }, { signal });
-        if (isPluginActionApprovalRequestCreated(read)) throw new PluginError({ code: 'approval_required' });
-        const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.safeParse(read.result);
+        const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.safeParse(
+            await readTrend({ since, until, bucketMs: until - since, event }));
         if (!parsed.success) throw new PluginError({ code: 'analytics_result_unavailable' });
         return parsed.data.totalEvents;
     };
@@ -67,6 +64,18 @@ function deployConversionReader(site: Site, { services, signal }: PluginInvocati
             return { status: 'unavailable', code: error.code };
         }
     };
+}
+
+function siteConversionReader(site: Site, { services, signal }: PluginInvocationContext) {
+    const { serverId, environmentId, conversionGoalEvent } = site;
+    if (!environmentId || !conversionGoalEvent) return undefined;
+    return deployConversionReader(conversionGoalEvent, async window => {
+        const read = await services.actions.execute('deployments.environments.analytics.query', {
+            operation: 'trend', input: { serverId, environmentId, ...window },
+        }, { signal });
+        if (isPluginActionApprovalRequestCreated(read)) throw new PluginError({ code: 'approval_required' });
+        return read.result;
+    }, signal);
 }
 
 type LearningResult = { status: 'no_eligible_deploys' }
@@ -104,7 +113,7 @@ export async function learnDeployImpact(
     const readSearch = connectedAccount && deployEvidence.some(({ changed }) => changed.urls.length > 0)
         ? await readDeploySearchEvidence(site, db, connectedAccount, context) : undefined;
     const report = await renderDeployLearningDocument({ lab, deployEvidence, readSearch, signal,
-        readConversions: deployConversionReader(site, context),
+        readConversions: siteConversionReader(site, context),
         title: 'Deploy impact · ' + site.displayName });
     const result = await context.services.actions.execute('artifact.create', {
         header: { kind: 'markdown', title: report.title }, body: report.markdown,
@@ -150,7 +159,7 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, r
         changed.previousId && changed.urls.length ? readConversions?.(deploy.observedAt) : undefined));
 
     const lines = ['# Deploy impact', '', 'The comparisons below show observed differences.'
-        + (readConversions ? '' : ' Analytics conversion evidence is unavailable in this run.')];
+        + (readConversions ? '' : ' Site conversions are not part of this report, because no Analytics goal was set for it.')];
     let changedPages = 0;
     let searchComparisons = 0;
     let labComparisons = 0;
@@ -202,8 +211,9 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, r
 export async function readCloudDeployLearningDocument(input: Readonly<{
     siteId: string; gscProperty?: string; invokedAtMs: number; signal: AbortSignal;
     history: Parameters<typeof openCloudDiff>[2];
+    conversions?: Readonly<{ event: string; readTrend: ConversionTrendReader }>;
 }>) {
-    const { siteId, gscProperty, invokedAtMs, signal, history } = input;
+    const { siteId, gscProperty, invokedAtMs, signal, history, conversions } = input;
     const crawls = await cloudCrawlHeaders(history, siteId, signal);
     const eligible = crawls.filter(({ row }) =>
         row.state === 'succeeded' && Boolean(row.deployment_id) && row.deployment_observed_at !== null
@@ -250,5 +260,6 @@ export async function readCloudDeployLearningDocument(input: Readonly<{
             ? readCloudDeploySearchEvidence(history, { id: siteId, gscProperty, bingProperty: null }, signal) : undefined,
     ]);
     const lab = labHistory.flatMap(row => row.deployId === null ? [] : [{ ...row, deployId: row.deployId }]);
-    return renderDeployLearningDocument({ lab, deployEvidence, readSearch, signal, title: 'Deploy impact' });
+    return renderDeployLearningDocument({ lab, deployEvidence, readSearch, signal, title: 'Deploy impact',
+        readConversions: conversions && deployConversionReader(conversions.event, conversions.readTrend, signal) });
 }

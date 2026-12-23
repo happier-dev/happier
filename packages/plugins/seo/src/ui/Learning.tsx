@@ -189,7 +189,7 @@ export function SeoSiteLearning({ site, machineName, connectedAccount }: Readonl
   machineName: string;
   connectedAccount: NonNullable<Parameters<typeof learnDeployImpact>[0]['connectedAccount']> | null;
 }>) {
-  const { id: siteId, latestLearningArtifactId, workspaceTarget, gscProperty } = site;
+  const { id: siteId, latestLearningArtifactId, workspaceTarget, gscProperty, environmentId, conversionGoalEvent } = site;
   const host = usePluginHostApi();
   const [manualResult, setManualResult] = useState<SeoLearningResult>({ kind: 'none' });
   const [schedulesRead, retrySchedules] = useSeoRead(
@@ -223,12 +223,16 @@ export function SeoSiteLearning({ site, machineName, connectedAccount }: Readonl
     ? addSchedule.execution : updateSchedule.execution.status === 'error' || updateSchedule.execution.status === 'outcomeUnknown'
       ? updateSchedule.execution : null;
 
+  const workflow = HOSTED_DEPLOY_LEARNING_WORKFLOW;
+  const conversionGoal = environmentId && conversionGoalEvent ? { environmentId, event: conversionGoalEvent } : undefined;
+  // The Home cannot read the private Site settings, so its schedule carries what the report needs from them.
+  const cloudGrowth = { jobKind: 'workflow_template' as const, workflow, siteId, ...(gscProperty ? { gscProperty } : {}),
+    ...(conversionGoal ? { conversionGoal } : {}) };
+
   async function enableSchedule() {
     if (!cadence) return;
-    const workflow = HOSTED_DEPLOY_LEARNING_WORKFLOW;
     const saved = await addSchedule.execute({
-      workflow, ...(workspaceTarget ? { project: workspaceTarget } : {}), inputs: { siteId },
-      cloudGrowth: { jobKind: 'workflow_template', workflow, siteId, ...(gscProperty ? { gscProperty } : {}) },
+      workflow, ...(workspaceTarget ? { project: workspaceTarget } : {}), inputs: { siteId }, cloudGrowth,
       trigger: { kind: 'schedule', enabled: true, schedule: cadence === 'biweekly'
         ? { kind: 'interval', everyMs: 14 * 86_400_000, scheduleExpr: null, timezone: null }
         : { kind: 'cron', scheduleExpr: '0 0 1 * *', everyMs: null, timezone: 'UTC' } },
@@ -243,7 +247,7 @@ export function SeoSiteLearning({ site, machineName, connectedAccount }: Readonl
   async function setScheduleEnabled(enabled: boolean) {
     if (!savedSchedule) return;
     const saved = await updateSchedule.execute({ automationId: savedSchedule.automationId, expectedRevision: savedSchedule.revision,
-      patch: { enabled } });
+      patch: { enabled, ...(enabled ? { cloudGrowth } : {}) } });
     if (saved.status === 'success') retrySchedules();
   }
   const [planRead] = useSeoRead(
@@ -299,6 +303,8 @@ export function SeoSiteLearning({ site, machineName, connectedAccount }: Readonl
                 onPress={() => setCadence('monthly')} disabled={pendingSchedule} />
               <Button title="Enable deploy reviews" onPress={enableSchedule} disabled={!cadence} busy={pendingSchedule} />
             </Stack> : <Button title="Schedule deploy reviews" variant="secondary" onPress={() => setChoosingCadence(true)} /> : null}
+          {conversionGoal && (savedSchedule || choosingCadence) ? <Text variant="meta" tone="secondary"
+            value="To count conversions, your Home can read this Site's Analytics environment and goal event. If you change the goal, turn deploy reviews off and on." /> : null}
           {schedulesRead.kind === 'failed' ? <ErrorState title={schedulesRead.message} details={schedulesRead.code} onRetry={retrySchedules} /> : null}
           {schedules && !savedSchedule && placementRead.kind === 'failed'
             ? <ErrorState title={placementRead.message} details={placementRead.code} onRetry={retryPlacement} /> : null}

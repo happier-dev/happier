@@ -319,6 +319,10 @@ export const AutomationCloudGrowthLearningTargetSchema = lazyZodSchema(() => z.s
   siteId: z.nullable(z.string().check(z.minLength(1))),
   campaign: z.optional(z.string().check(z.trim(), z.minLength(1))),
   gscProperty: z.optional(z.string().check(z.minLength(1))),
+  /** The Site's Analytics goal. The Home cannot read it from the private Site settings. */
+  conversionGoal: z.optional(z.strictObject({
+    environmentId: z.string().check(z.minLength(1)), event: z.string().check(z.minLength(1)),
+  })),
 }));
 export const AutomationCloudGrowthTargetSchema = lazyZodSchema(() => z.discriminatedUnion('jobKind', [
   AutomationCloudSocialTargetSchema, AutomationCloudGscTargetSchema, AutomationCloudSeoCrawlTargetSchema,

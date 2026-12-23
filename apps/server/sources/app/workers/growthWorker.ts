@@ -147,7 +147,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 const { executeCloudGrowthLearning } = await import('@/app/growth/verifiedCloudGrowthJobs');
                 const identity = { runId: claim.runId, workerId, attempt: claim.attempt };
                 const result = await executeCloudGrowthLearning({ occurrence: claim.occurrence,
-                    requesterAccountId: claim.requesterAccountId, invokedAtMs: claim.causeScheduledFor, signal })
+                    requesterAccountId: claim.requesterAccountId, invokedAtMs: claim.causeScheduledFor, env, signal })
                     .then(output => ({ ok: true as const, output }), error => growthFailure(error, signal));
                 if (signal.aborted) return;
                 await settleCloudAutomationRun(result.ok

@@ -270,7 +270,7 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
             ...(entries.length ? entries : ['No eligible publications in this window.']), '', '## Takeaways', '',
             `Provider metrics were available for ${observedMetrics} of ${entries.length} eligible publications.`,
             effects.readSiteVisits ? `Site visits were measured for ${measuredVisits} of ${entries.length} eligible publications.`
-                : 'Site attribution is unavailable in this run.'].join('\n'),
+                : 'Site visits are not part of reports written by your Home. Open a post to see them.'].join('\n'),
         posts: entries.length,
     };
 }

@@ -532,6 +532,24 @@ describe('Growth worker SQLite execution', () => {
             });
             expect(await site.store.writeSiteRows(site.siteId, 1, evidence)).toEqual({ ok: true });
         }
+        const conversionGoal = site && template.mode === 'plain'
+            ? { environmentId: await analyticsEnvironment(owner.id), event: 'signup' } : undefined;
+        const reportEnv = conversionGoal
+            ? { ...env, HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: 'http://clickhouse.test:8123' } : env;
+        const trendReads: number[] = [];
+        if (conversionGoal) {
+            const deployedAt = now.getTime() - 21 * 86_400_000;
+            // Stands in for the analytics database's HTTP answer.
+            vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+                const url = new URL(input instanceof Request ? input.url : input);
+                expect(url.hostname).toBe('clickhouse.test');
+                const since = url.searchParams.get('param_since');
+                if (since === null) return new Response('');
+                trendReads.push(Number(since));
+                return new Response(JSON.stringify({ bucket: 0, isTotal: 1, actors: 0,
+                    events: Number(since) < deployedAt ? 3 : 11 }));
+            });
+        }
         await withAuthenticatedTestApp(app => { automationRoutes(app); artifactsRoutes(app); }, async app => {
             await worker.stop();
             const scheduledAt = now.getTime() + 60_000;
@@ -548,7 +566,7 @@ describe('Growth worker SQLite execution', () => {
                     method: 'POST', url: '/v3/automations', headers: ownerHeaders,
                     payload: {
                         automationId, name: template.localId, enabled, assignments: [], workflowDefinitionId: workflow,
-                        cloudGrowth: { jobKind: 'workflow_template', siteId: site?.siteId ?? null, workflow },
+                        cloudGrowth: { jobKind: 'workflow_template', siteId: site?.siteId ?? null, workflow, conversionGoal },
                         triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
                             schedule: { kind: 'once', scheduledAt } } }],
                         executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: workflowContent },
@@ -668,7 +686,7 @@ describe('Growth worker SQLite execution', () => {
                     expect(stopped.json()).toMatchObject({ run: { id: toCancel.id, state: 'cancelled' }, resultEnvelope: null });
                     expect((await readStorage({ operation: 'get', runId: toCancel.id }, otherHeaders)).statusCode).toBe(404);
                 }
-                worker = execution.startGrowthWorker({ env });
+                worker = execution.startGrowthWorker({ env: reportEnv });
                 expect(await waitSeoRun(run.id)).toMatchObject({ state: 'succeeded' });
             } finally {
                 vi.useRealTimers();
@@ -728,6 +746,9 @@ describe('Growth worker SQLite execution', () => {
             if (site) {
                 const saved = await openBody(body);
                 expect(saved).toMatchObject({ body: expect.stringContaining('Lab vitals LCP 2000 → 1600') });
+                expect(saved).toMatchObject({ body: expect.stringContaining(conversionGoal
+                    ? 'Site conversions, 14 days before and after: signup 3 → 11.' : 'no Analytics goal was set') });
+                expect(trendReads).toHaveLength(conversionGoal ? 2 : 0);
                 expect(saved).toMatchObject({ body: expect.stringContaining('https://synthetic.example/sparse') });
                 expect(saved).not.toMatchObject({ body: expect.stringContaining('https://synthetic.example/unchanged') });
                 expect(result).toMatchObject({ changedPages: 2, insufficientSample: false });

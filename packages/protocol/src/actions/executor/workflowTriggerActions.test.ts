@@ -355,6 +355,7 @@ it('keeps Cloud Social placement on the Automation while authoring from a Machin
 it('keeps Cloud Learning schedules separate from Machine Workflows, rejects conflicting Sites and reopens the admitted Site for legacy inputs', async () => {
   const f = fixture();
   const automation = f.deps.automations;
+  const reconcile = vi.fn(automation.reconcile);
   const workflow = 'plugin:happier.seo/seo-deploy-impact-learning';
   let machineOffline = false;
   const actions = createWorkflowTriggerActions({
@@ -368,7 +369,7 @@ it('keeps Cloud Learning schedules separate from Machine Workflows, rejects conf
       if (resolved) return resolved;
       throw new Error('Unexpected Workflow source');
     },
-    automations: { ...automation, async create(input, ...args) {
+    automations: { ...automation, reconcile, async create(input, ...args) {
       const saved = await automation.create(input, ...args);
       if (input.cloudGrowth?.jobKind !== 'workflow_template') return saved;
       const siteId = input.cloudGrowth.siteId;
@@ -416,6 +417,16 @@ it('keeps Cloud Learning schedules separate from Machine Workflows, rejects conf
     patch: { enabled: true } }, caller);
   expect(resumed.set).toMatchObject({ automationId: first.set.automationId, enabled: true, placements: [],
     triggers: [expect.objectContaining({ id: first.triggerId })] });
+
+  machineOffline = false;
+  const third = await add('third-site', project);
+  reconcile.mockClear();
+  const cloudGrowth = { jobKind: 'workflow_template' as const, workflow, siteId: 'third-site',
+    conversionGoal: { environmentId: 'site-environment', event: 'signup' } };
+  const retargeted = await actions.update({ automationId: third.set.automationId, expectedRevision: third.set.revision,
+    patch: { enabled: true, cloudGrowth } }, caller);
+  expect(retargeted.set).toMatchObject({ enabled: true, placements: [], context: { inputs: { siteId: 'third-site' } } });
+  expect(reconcile.mock.calls[0]?.[1]).toMatchObject({ enabled: true, cloudGrowth, assignments: [] });
 });
 
 it('preserves the typed placement refusal before saving a hosted trigger with a content-reading child', async () => {

@@ -1415,7 +1415,7 @@ describe('the site surface', () => {
 describe('the Growth v2 tabs on the mounted site page', () => {
   it('saves one Cloud deploy review for the selected site only after choosing a cadence', async () => {
     const boundary = handlers(false, []);
-    const site = SITES[0]!;
+    const site = { ...SITES[0]!, conversionGoalEvent: 'signup' };
     const project = { machineId: site.homeMachineId, directory: '/workspace/fathom' };
     const workflow = 'plugin:happier.seo/seo-deploy-impact-learning';
     const automationId = 'c4a23ed2-290c-4c8f-b7e8-0e91b6f5c2a8';
@@ -1458,14 +1458,15 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     await mounted.getByRole('switch', { name: 'Deploy impact learning', state: { checked: true } });
     expect(addCalls()).toEqual([[expect.objectContaining({ input: expect.objectContaining({
       workflow, project, inputs: { siteId: site.id },
-      cloudGrowth: { jobKind: 'workflow_template', workflow, siteId: site.id, gscProperty: site.gscProperty },
+      cloudGrowth: { jobKind: 'workflow_template', workflow, siteId: site.id, gscProperty: site.gscProperty,
+        conversionGoal: { environmentId: site.environmentId, event: 'signup' } },
       trigger,
     }) })]]);
   });
 
-  it('pauses only the selected site’s Cloud deploy review while its History Machine sleeps', async () => {
+  it('pauses only the selected site’s Cloud deploy review while its History Machine sleeps and turns it on with the current goal', async () => {
     const boundary = handlers(true, []);
-    const site = SITES[0]!;
+    const site = { ...SITES[0]!, conversionGoalEvent: 'purchase' };
     const workflow = 'plugin:happier.seo/seo-deploy-impact-learning';
     const selected = {
       automationId: '768abae4-cab3-4f4f-920c-c091f0179e29', revision: 3,
@@ -1486,11 +1487,13 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         case 'workflow.run.list':
           return json({ runs: [] });
         case 'workflow.trigger.update':
-          expect(call.input).toEqual({ automationId: selected.automationId, expectedRevision: selected.revision,
-            patch: { enabled: false } });
-          current = { ...selected, revision: selected.revision + 1, enabled: false };
+          current = { ...current, revision: current.revision + 1,
+            enabled: (call.input as { patch: { enabled: boolean } }).patch.enabled };
           return json({ set: current });
         default:
+          if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.sitesList) {
+            return json({ items: [site, ...SITES.slice(1)], nextCursor: null });
+          }
           return boundary.executeAction(call);
       }
     });
@@ -1500,8 +1503,16 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     const enabled = await mounted.getByRole('switch', { name: 'Deploy impact learning', state: { checked: true } });
     expect(writeCalls()).toHaveLength(0);
     await act(async () => mounted!.kit.press(enabled));
-    await mounted.getByRole('switch', { name: 'Deploy impact learning', state: { checked: false } });
-    expect(writeCalls()).toHaveLength(1);
+    const disabled = await mounted.getByRole('switch', { name: 'Deploy impact learning', state: { checked: false } });
+    expect(mounted.text()).toContain('If you change the goal, turn deploy reviews off and on.');
+    await act(async () => mounted!.kit.press(disabled));
+    await mounted.getByRole('switch', { name: 'Deploy impact learning', state: { checked: true } });
+    expect(writeCalls().map(([call]) => call.input)).toEqual([
+      { automationId: selected.automationId, expectedRevision: selected.revision, patch: { enabled: false } },
+      { automationId: selected.automationId, expectedRevision: selected.revision + 1, patch: { enabled: true,
+        cloudGrowth: { jobKind: 'workflow_template', workflow, siteId: site.id, gscProperty: site.gscProperty,
+          conversionGoal: { environmentId: site.environmentId, event: 'purchase' } } } },
+    ]);
   });
 
   it.each([
