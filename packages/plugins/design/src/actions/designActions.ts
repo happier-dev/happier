@@ -531,7 +531,9 @@ export function createDesignSnapshotArtifact(context: PluginAccountActionContext
         return context.services.actions.execute('artifact.create', { artifactId, header, uploadHandle }, options).then(completed);
     }
     return context.services.actions.execute('artifact.create', { ...(id ? { artifactId: id } : {}), header, body: snapshot },
-        { signal: context.signal }).then(completed);
+        { signal: context.signal }).then(result => completed(result,
+        // Approving this request creates the design itself, so a second call would create a second one.
+        'The request to create this design is waiting for approval. Approving it saves the design, so do not send it again.'));
 }
 
 const workCreation = { title: z.string().min(1), projectKey: z.optional(designId), projectSourceId: z.optional(designId) };
