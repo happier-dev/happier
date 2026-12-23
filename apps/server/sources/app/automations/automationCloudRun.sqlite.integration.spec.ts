@@ -14,19 +14,18 @@ import { inTx } from '@/storage/inTx';
 import { deleteArtifact, updateArtifactTx } from '@/app/artifacts/artifactWriteService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
-import { encryptString } from '@/modules/encrypt';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { WorkflowRunListResultV1Schema, type WorkflowRunListRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/registerHostedDataViewRoutes';
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
+import { readRemoteMcpTestResponse, remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
 import { auth } from '@/app/auth/auth';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
-import { MCP_PROTOCOL_VERSION_2026_07_28 } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 import { runAutomationScheduleWorkerPass } from './automationScheduleWorker';
 import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudAutomationRun, startCloudAutomationRun,
@@ -769,10 +768,9 @@ describe('Cloud Automation occurrence', () => {
         expect(claim).toMatchObject({ runId: run.id, requesterAccountId: account.id,
             jobKind: 'data_view_run', dataViewId: view.id, dataViewRevision: view.revision });
         expect(await startCloudAutomationRun({ runId: run.id, workerId, attempt: claim!.attempt })).toBe(true);
-        const projection = { values: [{ date: '2026-12-01', value: 42 }] };
-        const projectionCiphertext = encryptString(
-            ['storage', 'dataViews', account.id, view.id, 'result'], JSON.stringify(projection),
-        );
+        const projection = { totalEvents: 42, uniqueActors: null, buckets: [] };
+        const projectionCiphertext = sealHostedDataViewRunProjection({ accountId: account.id, viewId: view.id },
+            { sourceKind: 'analytics_view', projection });
         expect(await settleCloudAutomationRun({ runId: run.id, workerId, attempt: claim!.attempt,
             outcome: { kind: 'succeeded' }, projection: { ciphertext: projectionCiphertext, rowCount: 1 } })).toBe(true);
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: {
@@ -819,35 +817,32 @@ describe('Cloud Automation occurrence', () => {
                 method: 'GET', url: `/v3/data-views/hosted/runs/${run.id}/result`,
                 headers: { authorization: `Bearer ${token}` },
             });
-            const mcpRead = (token: string) => app.inject({
-                method: 'POST', url: '/mcp',
-                headers: { authorization: `Bearer ${token}`, 'mcp-protocol-version': MCP_PROTOCOL_VERSION_2026_07_28 },
-                payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
-                    name: 'data_views_hosted_result_read', arguments: { runId: run.id },
-                } },
-            });
+            const mcpRead = async (token: string) => {
+                const response = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp',
+                    headers: { authorization: `Bearer ${token}` },
+                    payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+                        name: 'data_views_hosted_result_read', arguments: { runId: run.id },
+                    } },
+                }));
+                expect(response.statusCode, response.body).toBe(200);
+                const { result } = readRemoteMcpTestResponse(response) as {
+                    result: { isError?: boolean; content: Array<{ text: string }> } };
+                return { isError: result.isError ?? false, value: JSON.parse(result.content[0]!.text) as unknown };
+            };
             for (const token of [full, scoped]) {
                 const direct = await read(token);
                 expect(direct.statusCode, direct.body).toBe(200);
                 expect(direct.json().projection).toEqual(projection);
                 const tool = await mcpRead(token);
-                expect(tool.statusCode, tool.body).toBe(200);
-                expect(tool.json(), tool.body).toHaveProperty('result.content');
-                expect(JSON.parse(tool.json().result.content[0].text)).toMatchObject({ ok: true, projection });
+                expect(tool.value).toMatchObject({ ok: true, projection });
             }
             const refusedScope = await read(unrelated);
             expect(refusedScope.statusCode).toBe(403);
             expect(refusedScope.json()).toMatchObject({ error: 'credential_scope_denied' });
-            const refusedToolScope = await mcpRead(unrelated);
-            expect(refusedToolScope.json(), refusedToolScope.body).toHaveProperty('result.isError', true);
-            expect(JSON.parse(refusedToolScope.json().result.content[0].text))
-                .toMatchObject({ errorCode: 'credential_scope_denied' });
-            const refusedAccount = await mcpRead(stranger);
-            expect(refusedAccount.json().result.isError).toBe(true);
-            expect(JSON.parse(refusedAccount.json().result.content[0].text))
-                .toMatchObject({ errorCode: 'data_view_result_not_found' });
+            expect(await mcpRead(unrelated)).toMatchObject({ isError: true, value: { errorCode: 'credential_scope_denied' } });
+            expect(await mcpRead(stranger)).toMatchObject({ isError: true, value: { errorCode: 'data_view_result_not_found' } });
             const present = await auth.createToken(account.id, undefined, {
-                signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+                signIn: 'new', kind: 'account', authority: 'present_user',
             });
             const withdrawn = await app.inject({ method: 'POST', url: '/v3/data-views/hosted/remove',
                 headers: { authorization: `Bearer ${present}` }, payload: { viewArtifactId: artifact.id } });
