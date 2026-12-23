@@ -36,8 +36,11 @@ function workflowSessionStartupRefusalError(
   // Target placement supplies a redacted, user-facing explanation for this refusal.
   const targetCliRefusal = launch?.code === 'agent_cli_target_unavailable'
     && launch.failureCause?.actionCause?.phase === 'session.target.prepare' ? launch : undefined;
-  const actionFailureCause = targetCliRefusal?.failureCause?.actionCause
-    ?? ('failureCause' in refusal ? refusal.failureCause : undefined) ?? providerCause?.actionCause;
+  if (targetCliRefusal) {
+    return new WorkflowSessionCompositionError(code, targetCliRefusal.message, undefined, undefined, undefined,
+      targetCliRefusal.failureCause?.actionCause);
+  }
+  const actionFailureCause = ('failureCause' in refusal ? refusal.failureCause : undefined) ?? providerCause?.actionCause;
   if (actionFailureCause && !launch && !('providerError' in refusal && refusal.providerError)) {
     return new WorkflowSessionCompositionError(code, code, undefined, undefined, undefined, actionFailureCause);
   }
@@ -46,7 +49,7 @@ function workflowSessionStartupRefusalError(
   const runtimeIssueV1 = projectSessionRuntimeIssueMetadataV1({ v: 1, scope: 'primary_session', status: 'failed',
     code, source: failureCause.failureReason === 'usage_limit' ? 'usage_limit' : 'unknown', occurredAt, failureCause,
     ...('agentId' in refusal && refusal.agentId ? { agentId: refusal.agentId } : {}) });
-  return new WorkflowSessionCompositionError(code, targetCliRefusal?.message ?? code, undefined, undefined, runtimeIssueV1, actionFailureCause);
+  return new WorkflowSessionCompositionError(code, code, undefined, undefined, runtimeIssueV1, actionFailureCause);
 }
 
 /** Both live observation and cold recovery consume the original operation's typed result. */
