@@ -795,6 +795,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   const selectTerminalAssistantFromHistory = (
     messages: readonly unknown[],
     source: 'inventory' | 'prompt-response',
+    executionSucceeded = false,
   ): TerminalAssistantCandidate | null => {
     const candidatesById = new Map<string, TerminalAssistantCandidate>();
     for (const message of messages) {
@@ -839,7 +840,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       ? candidates.filter(candidate => candidate.providerError !== null || canOpenCodeAssistantFinishSettleExecution(candidate.finish, dialect))
       : candidates;
     if (!latest || latest !== effectiveCandidates.at(-1)) return null;
-    if (effectiveCandidates.length === 1) return latest;
+    // One V2 execution can answer more than once; its recorded success settles on the last answer.
+    if (effectiveCandidates.length === 1 || executionSucceeded) return latest;
     return effectiveCandidates.filter(candidate => candidate.providerError === null).length === 1 ? latest : null;
   };
 
@@ -1035,7 +1037,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
     const executionFailed = idle?.outcome === 'failed';
     const executionSucceeded = idle?.outcome === 'succeeded';
-    const terminalAssistant = executionFailed ? null : selectTerminalAssistantFromHistory(currentTurnAssistantMessages, 'inventory');
+    const terminalAssistant = executionFailed ? null : selectTerminalAssistantFromHistory(
+      currentTurnAssistantMessages, 'inventory', executionSucceeded,
+    );
     if (!executionFailed && !terminalAssistant) {
       return { ...EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT, ...(executionSucceeded ? { executionSucceeded: true } : {}) };
     }

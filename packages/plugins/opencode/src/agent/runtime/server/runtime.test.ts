@@ -6979,6 +6979,26 @@ describe('createOpenCodeServerRuntime', () => {
     expect(vi.mocked(client.sessionMessages).mock.calls.length - historyReadsBeforeIdle).toBe(1);
   });
 
+  it('completes a succeeded execution that answered before and after a background child reported', async () => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client, harness, dialect: 'v2' });
+    beginTestHostTurn(runtime);
+    const { providerUserMessageId } = await runtime.sendTurnPrompt('ask the checker');
+    client.setMessages(normalizeOpenCodeV2Messages([
+      { id: providerUserMessageId, type: 'user', text: 'ask the checker', time: { created: 10 } },
+      { id: 'launched', type: 'assistant', finish: 'stop',
+        content: [{ type: 'text', text: 'The checker is running.' }], time: { created: 11, completed: 12 } },
+      { id: 'child-report', type: 'synthetic', metadata: { source: 'subagent', state: 'error' }, time: { created: 13 } },
+      { id: 'answered', type: 'assistant', finish: 'stop',
+        content: [{ type: 'text', text: 'The checker failed.' }], time: { created: 14, completed: 15 } },
+      { id: 'execution-idle', type: 'idle', outcome: 'succeeded', time: { created: 16 } },
+    ], 'ses-1'));
+    await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.succeeded', { sessionID: 'ses-1' }));
+    expect(runtimeEvents.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-failed'))
+      .toEqual([expect.objectContaining({ kind: 'turn-complete' })]);
+  });
+
   it.each(['status', 'history'])('waits for a fresh idle when OpenCode starts again during settlement %s', async (phase) => {
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();
