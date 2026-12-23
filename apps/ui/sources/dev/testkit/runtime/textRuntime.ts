@@ -1,4 +1,5 @@
 import { SUPPORTED_LANGUAGE_CODES, SUPPORTED_LANGUAGES, getLanguageEnglishName, getLanguageNativeName } from '@/text/_all';
+import { resolveSupportedLanguageFromTag } from '@/text/preferredLanguage';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
 export type TextModuleRuntimeOptions = Readonly<{
@@ -44,6 +45,7 @@ export function createTextModuleRuntime(options: TextModuleRuntimeOptions = {}) 
         tLoose: translateLoose,
         getPreferredLanguage,
         usePreferredLanguage,
+        resolveSupportedLanguageFromTag,
         hasTranslation,
         getTranslationValue: options.getTranslationValue ?? ((key: string) => hasTranslation(key) ? translate(key) : undefined),
         // The language catalog is static data, not a boundary: surfaces that list languages read the real one.
