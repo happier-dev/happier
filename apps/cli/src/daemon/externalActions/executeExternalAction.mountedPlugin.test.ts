@@ -324,7 +324,7 @@ describe('external Action mounted plugin admission', () => {
           requestId: envelope.requestId, admittedMachineRole: 'manage',
           deploymentReadAdmission: projectDeploymentReadAdmissionV1('action.invoke', publicInput),
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(signedRequest) } },
-        credentials, purpose: { kind: 'external_action' },
+        credentials: { token: credentials.token }, purpose: { kind: 'external_action' },
         invocation: { caller: { ...caller, occurrenceId: mountedBinding.occurrenceId, sourceCustody: mountedBinding.sourceCustody },
           surface: 'ui', authority: 'account_automation', selectedActionInput: { ...selection, carrier: received } },
         installationPublicKey: key.publicKey, randomBytes: tweetnacl.randomBytes,

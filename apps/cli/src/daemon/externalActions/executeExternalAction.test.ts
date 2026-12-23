@@ -3090,7 +3090,7 @@ describe('executeExternalAction', () => {
     const placement = { folderId: 'leads', tagIds: ['inbound'] };
     const publicPlacement = { sectionId: placement.folderId, tagIds: placement.tagIds };
     const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.spawn_new'] },
-      targets: { sessions: ['existing-only'], machines: [] },
+      targets: { sessions: ['existing-only'], machines: ['machine-1'] },
       create: { machineId: 'machine-1', agentTargetKey: buildBackendTargetKeyV2(agentTarget), directory: 'managed' as const, placement } };
     const binding = { serverIdentityId: 'srv_test', accountId: principal.accountId,
       credentialId: '00000000-0000-4000-8000-000000000001', actionId: 'session.spawn_new',
