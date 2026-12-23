@@ -304,8 +304,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
             : {}),
           localActionContext: {
             ...localActionContext,
-            // The admitting host already decided this one Start, by an Ask where its profile wants one.
-            ...(isStart ? { bypassApprovals: true } : {}),
+            // The admitting host already decided this one call, by an Ask where its profile wants one.
+            bypassApprovals: true,
             // Private requester ports stay on this in-process dispatch only.
             ...(opts?.reviewVerification ? { reviewVerification: opts.reviewVerification } : {}),
             ...(opts?.reviewedChildActionContext ? { reviewedChildActionContext: opts.reviewedChildActionContext } : {}),

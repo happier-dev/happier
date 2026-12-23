@@ -22,6 +22,7 @@ import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '../widgetA
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); resetInMemoryAccountSettingsContextForTests(); });
 
 const PROFILE_ID = 'asks-before-starts';
+const RUN = { runId: 'run-1', callId: 'call-1', sidechainId: 'call-1' };
 const request = { intent: 'agent', instructions: 'Explain the captured comparison',
     backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
     permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response' } as const;
@@ -39,28 +40,40 @@ async function openRunHost(accountSettings: Parameters<typeof accountSettingsPar
     const features = registerAccountHomeHttp(app, { accountId, serverId: 'srv_run_start', settings: accountSettingsParse({}) });
     const artifacts = registerPlainArtifactRoutes(app, accountId);
     const profile = { kind: 'approval-profile.v1' as const, profile: { name: 'Asks before Starts', actions: {
-        'execution.run.start': { approvalRequiredSurfaces: ['mcp' as const] } } } };
+        'execution.run.start': { approvalRequiredSurfaces: ['mcp' as const] },
+        'execution.run.send': { approvalRequiredSurfaces: ['mcp' as const] },
+        'execution.run.stop': { approvalRequiredSurfaces: ['mcp' as const] } } } };
     artifacts.seed(PROFILE_ID, encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(profile)),
         encodePlainArtifactStoredContent({ body: JSON.stringify(profile) }));
     const restoreHttp = installAxiosFastifyAdapter({ app, origin: base });
     vi.stubGlobal('fetch', async () => new Response(JSON.stringify(features), { status: 200, headers: { 'content-type': 'application/json' } }));
     const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' });
-    const starts = vi.fn().mockResolvedValue({ runId: 'run-1', callId: 'call-1', sidechainId: 'call-1' });
+    const starts = vi.fn().mockResolvedValue(RUN);
+    const sends = vi.fn().mockResolvedValue({ ok: true });
+    const stops = vi.fn().mockResolvedValue({ ok: true });
     let manager: ExecutionRunHostBridge | undefined;
     const registration = registerExecutionRunRpcHandlers(rpc, { sessionId: null, machineId, serverId, serverUrl: base, cwd: '/repo',
         parentProvider: 'daemon.executionRuns', runtimeAccountId: accountId, sendAcp: async () => {},
         actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse(accountSettings), credentials }),
-        onManagerCreated: created => { manager = created; vi.spyOn(created, 'start').mockImplementation(starts); } });
+        onManagerCreated: created => {
+            manager = created;
+            vi.spyOn(created, 'start').mockImplementation(starts);
+            vi.spyOn(created, 'send').mockImplementation(sends);
+            vi.spyOn(created, 'stop').mockImplementation(stops);
+            vi.spyOn(created, 'getForRequest').mockResolvedValue({ ...request, ...RUN, sessionId: null,
+                depth: 0, backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude', status: 'running', startedAtMs: 1 });
+        } });
     const capabilities = createCapabilitiesService({ capabilities: [executionRunsCapability],
         checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
         buildContext: async () => { throw new Error('No capability probes during start'); } });
     const executor = () => createCliActionExecutorFromCredentials({ credentials, serverId, serverApiUrl: base, machineId,
         machineActionDirectTargetTransport: { machineId, invoke: async (method, input, options) => {
             if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) return capabilities.describe();
-            if (method !== SESSION_RPC_METHODS.EXECUTION_RUN_START) throw new Error(`Unexpected Machine method ${method}`);
+            if (method !== SESSION_RPC_METHODS.EXECUTION_RUN_START && method !== SESSION_RPC_METHODS.EXECUTION_RUN_SEND
+                && method !== SESSION_RPC_METHODS.EXECUTION_RUN_STOP) throw new Error(`Unexpected Machine method ${method}`);
             return rpc.invokeLocal(method, input, options);
         } } });
-    return { rpc, starts, run: <T>(work: (execute: ReturnType<typeof executor>['execute']) => Promise<T>) =>
+    return { rpc, starts, sends, stops, run: <T>(work: (execute: ReturnType<typeof executor>['execute']) => Promise<T>) =>
         runWithServerHttpBaseUrl(base, () => { const { execute } = executor(); return work(execute); }),
     close: async () => { registration.dispose(); await manager?.dispose(); restoreHttp(); await app.close(); } };
 }
@@ -83,6 +96,25 @@ it.each<readonly [string, Partial<ActionExecutorContext>]>([
         expect(home.starts).toHaveBeenCalledTimes(1);
         // The Run keeps the profile, which goes on deciding everything the Run itself does.
         expect(home.starts.mock.calls[0]![0]).toMatchObject({ approvalProfileId: caller.approvalProfileId });
+    } finally { await home.close(); }
+});
+
+it.each([
+    { does: 'delivers a message to', actionId: 'execution.run.send', input: { message: 'Go on' }, call: 'sends' },
+    { does: 'stops', actionId: 'execution.run.stop', input: {}, call: 'stops' },
+] as const)('$does a running Run once its Ask is allowed', async ({ actionId, input, call }) => {
+    const home = await openRunHost();
+    try {
+        const asked = await home.run(execute => execute(actionId, { sessionId: null, runId: RUN.runId, ...input }, {
+            surface: 'mcp', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'run-call', approvalProfileId: PROFILE_ID }));
+        expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } });
+        expect(home[call]).not.toHaveBeenCalled();
+        const { artifactId } = (asked as { result: { artifactId: string } }).result;
+        const decided = await home.run(execute => execute('approval.request.decide', { artifactId, decision: 'approve' },
+            { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'run-call-decision' }));
+        expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed' } });
+        expect(home[call]).toHaveBeenCalledTimes(1);
+        expect(home[call].mock.calls[0]).toEqual(expect.arrayContaining([RUN.runId]));
     } finally { await home.close(); }
 });
 
