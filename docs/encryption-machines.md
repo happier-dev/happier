@@ -1366,6 +1366,13 @@ without an installation key requires re-pairing.
   yields `no_trusted_machine_online`. An armed Workflow also carries its
   separately authenticated Run box over the same bootstrap.
   Happier-operated infrastructure requires Restricted access.
+  Without a Machine online, the Home itself sets up a cloud computer. For a plain
+  Account it pins the guest's installation keys during bootstrap and issues an
+  ordinary Machine sign-in of that Account, bound to the enrolled Machine and
+  revoked when the computer is deleted. A plain Account has no signing key, so a
+  Restricted choice is refused with `no_trusted_machine_online` before anything is
+  created. For an encrypted Account the Home never issues that sign-in: it needs the
+  arming grant the person's own device signed.
   Unavailable or concealed Machines stay absent. The projection confers no
   installation or key-transfer authority.
 - In unreleased 0.3 source, the existing Machine census and exact-row projection
