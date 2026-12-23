@@ -22,10 +22,12 @@ export function resolveHomeAdmissionFailureCopy(
 ): HomeAdmissionFailureCopy {
     switch (verdict.kind) {
         case 'auth_failed':
+            if (verdict.code === 'account_mode_downgrade_unverified') {
+                return { title: t('server.homes.accountModeDowngradeUnverifiedTitle'),
+                    reason: t('server.homes.accountModeDowngradeUnverifiedDescription'), diagnosticCode: verdict.code };
+            }
             return { title: t('server.homes.signInAgainTitle', { name: names.home }),
-                reason: verdict.code === 'account_mode_downgrade_unverified'
-                    ? t('server.homes.accountModeDowngradeUnverifiedDescription')
-                    : t('server.homes.signInAgainDescription'), diagnosticCode: verdict.code };
+                reason: t('server.homes.signInAgainDescription'), diagnosticCode: verdict.code };
         case 'update_required': {
             const requirement = verdict.requirement;
             const component = 'component' in requirement ? requirement.component : 'client';

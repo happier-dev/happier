@@ -12236,7 +12236,8 @@ const enServer = {
       `Sign in again to use ${name}`,
     signInAgainDescription:
       'This device is signed out of this Home, so its sessions and machines can’t load here.',
-    accountModeDowngradeUnverifiedDescription: 'This account is now Plain on its Home, but this device still has its encryption keys. If you’ve already set up a sign-in method for this account, use it to sign in again.',
+    accountModeDowngradeUnverifiedTitle: 'This account isn’t encrypted on this Home',
+    accountModeDowngradeUnverifiedDescription: 'This device still has encryption keys for it. If that’s expected, continue: the keys stay here for older encrypted history. If you expected encryption, stop here.',
     unavailableTitle: ({ name }: { name: string }) => `Can’t reach ${name}`,
     unavailableDescription:
       'This Home didn’t answer. Check that it’s running and reachable from this device.',

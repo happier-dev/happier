@@ -4,6 +4,10 @@ import { StyleSheet } from 'react-native-unistyles';
 import { router } from 'expo-router';
 import { resolveHref } from 'expo-router/build/link/href';
 
+import { useAuth } from '@/auth/context/AuthContext';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { Modal } from '@/modal';
+import { persistAccountE2eeMaterialCustody } from '@/sync/ops/account/accountE2eeMaterialCustody';
 import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
 import { useAppUpdateStatus } from '@/updates/useAppUpdateStatus';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -291,6 +295,9 @@ function renderHomeAdmissionRecovery(props: Readonly<{
         label: t('sidebarFooter.homeUnreachableUseAnother'), onPress: () => { presentHomesChooserSheet(); } };
     switch (verdict.kind) {
         case 'auth_failed': {
+            if (verdict.code === 'account_mode_downgrade_unverified') {
+                return presentInStartup(<HomeAccountNotEncryptedCard target={target} copy={copy} secondaryAction={useAnother} />);
+            }
             return presentInStartup(<SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy}
                 action={props.summary.action === 'restore' ? {
                     testID: 'home-admission-restore', label: t('server.homes.signIn'),
@@ -327,6 +334,30 @@ function renderHomeAdmissionRecovery(props: Readonly<{
             // Asking this Home again can't help; another Home can.
             return presentInStartup(<SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy} action={useAnother} />);
     }
+}
+
+/** The person's own answer; the Home's report alone never moves this device's keys to history. */
+function HomeAccountNotEncryptedCard({ target, copy, secondaryAction }: Readonly<{
+    target: HomeAdmissionSnapshot['target'];
+    copy: Pick<React.ComponentProps<typeof SurfaceStateCard>, 'title' | 'reason' | 'diagnosticCode'>;
+    secondaryAction: React.ComponentProps<typeof SurfaceStateCard>['secondaryAction'];
+}>) {
+    const auth = useAuth();
+    const keepKeys = async (): Promise<void> => {
+        try {
+            const credentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
+            // Saving the credential reconnects its Home.
+            const kept = credentials !== null && await persistAccountE2eeMaterialCustody({
+                credentials, custody: 'historical', captured: { target }, persistCredentials: auth.loginWithCredentials,
+            });
+            if (!kept) throw new Error('Account encryption key custody was not saved');
+        } catch {
+            await Modal.alertAsync(t('common.error'), t('settingsAccount.keepEncryptionKeyFailed'));
+        }
+    };
+    return <SurfaceStateCard kind="warning" size="page" testID="home-unreachable" {...copy}
+        action={{ testID: 'home-admission-keep-keys', label: t('settingsAccount.keepEncryptionKeyAction'), invitation: true, onPress: keepKeys }}
+        secondaryAction={secondaryAction} />;
 }
 
 function HomeAdmissionClientUpdateCard({ diagnosticCode }: Readonly<{ diagnosticCode: string }>) {

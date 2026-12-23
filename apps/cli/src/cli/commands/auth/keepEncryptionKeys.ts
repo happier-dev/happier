@@ -9,7 +9,7 @@ import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 
 /**
  * The person's one local confirmation that moves this computer's active keys
- * to history after the Account was switched to unencrypted elsewhere. A Home's
+ * to history when the Home reports the Account as unencrypted. A Home's
  * report alone never does this; removing keys stays a separate decision.
  */
 export async function handleAuthKeepEncryptionKeys(argv: string[] = [], signal?: AbortSignal): Promise<void> {
@@ -33,8 +33,8 @@ export async function handleAuthKeepEncryptionKeys(argv: string[] = [], signal?:
   } catch (error) {
     if (!isAccountModeDowngradeUnverifiedError(error)) throw error;
   }
-  console.log(warn('This Account was switched to unencrypted on another device'));
-  console.log(gray('  This computer still holds its encryption keys. If no one on your account made this change, answer no.'));
+  console.log(warn('This Account isn\'t encrypted on its Home'));
+  console.log(gray('  This computer still holds encryption keys for it. If you expected encryption, answer no.'));
   const keep = await promptConfirmYesNo('Keep this computer\'s keys for your older encrypted history and continue unencrypted?',
     { default: 'no', ...(signal ? { signal } : {}) });
   if (!keep) {

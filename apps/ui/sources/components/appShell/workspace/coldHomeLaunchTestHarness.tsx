@@ -47,6 +47,8 @@ await import('@/components/sessions/shell/SessionDestinationBody');
 type RefusalFixture = Readonly<{
     title: string;
     tokenOnly?: true;
+    /** The saved Account key still counts as current, as 0.2 left it on every device. */
+    activeKey?: true;
     respond?: () => Response;
     retire?: 'clear' | 'replace';
     signsOut?: true;
@@ -61,7 +63,7 @@ type RefusalFixture = Readonly<{
         selected?: true;
     }>;
     code: string;
-    action: 'retry' | 'restore' | 'update' | 'none';
+    action: 'retry' | 'restore' | 'update' | 'keep-keys' | 'none';
     status?: number;
     guidanceUrl?: string;
 }>;
@@ -157,7 +159,8 @@ export async function expectColdHomeLaunch(
                 machineKey: Buffer.alloc(32, 7).toString('base64') }, custody: 'historical' as const }
         : { token: isRefusedKey || connection === 'refused-key-login-off' || connection === 'refused-no-address'
                 ? createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'recovery-key-device' }) : token,
-            secret: Buffer.alloc(32, 7).toString('base64url'), custody: 'historical' as const };
+            secret: Buffer.alloc(32, 7).toString('base64url'),
+            ...(typeof connection === 'object' && connection.activeKey ? {} : { custody: 'historical' as const }) };
     const target = destination === 'home' ? { kind: 'home' as const, params: {} }
         : { kind: 'session' as const, params: { id: 'uncached-session' } };
     // This Home offers no sign-in with a recovery key, so a refused one can't be renewed.
@@ -583,8 +586,23 @@ export async function expectColdHomeLaunch(
                     expect(screen.getTextContent()).toContain(code);
                     expect(retry()).toBeNull();
                 }
-                for (const action of ['restore', 'update'] as const) {
+                for (const action of ['restore', 'update', 'keep-keys'] as const) {
                     expect(Boolean(screen.findHostByTestId(`home-admission-${action}`))).toBe(connection.action === action);
+                }
+                if (connection.action === 'keep-keys') {
+                    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+                    const stored = () => TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: restore.serverId });
+                    expect(await stored()).not.toHaveProperty('custody');
+                    await pressTestInstanceAsync(screen.findHostByTestId('home-admission-keep-keys'));
+                    await vi.waitFor(() => expect(isAppliedActiveServerRuntimeAvailable()).toBe(true));
+                    await paint();
+                    expect(screen.findHostByTestId('home-unreachable')).toBeNull();
+                    expect(await stored()).toMatchObject({ ...credentials, custody: 'historical' });
+                    // The answer is kept: the next launch opens without asking.
+                    await screen.update(<App boot={false} key="relaunched" />);
+                    await paint();
+                    expect(screen.findHostByTestId('home-admission-keep-keys')).toBeNull();
+                    return;
                 }
                 if (connection.guidanceUrl) {
                     expect(getCurrentAuth()?.isAuthenticated).toBe(true);

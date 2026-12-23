@@ -19,14 +19,15 @@ import type { CapturedAccountSettingsRequest } from '@/sync/api/account/accountS
 export async function persistAccountE2eeMaterialCustody(params: Readonly<{
     credentials: AuthCredentials;
     custody: 'active' | 'historical';
-    captured: CapturedAccountSettingsRequest;
+    /** Before the Account opens nothing runs under the credential yet, so only its Home is known. */
+    captured: Pick<CapturedAccountSettingsRequest, 'target'> & Partial<Pick<CapturedAccountSettingsRequest, 'prepareCredentialAdoption'>>;
     persistCredentials: AuthContextType['loginWithCredentials'];
 }>): Promise<boolean> {
     const { credentials, captured } = params;
     if (!holdsAccountE2eeMaterial(credentials)) return false;
     if (readAccountE2eeCustody(credentials) === params.custody) return true;
     const next = withAccountE2eeCustody(credentials, params.custody);
-    captured.prepareCredentialAdoption(next);
+    captured.prepareCredentialAdoption?.(next);
     const result = await params.persistCredentials(next, {
         target: { serverUrl: captured.target.serverUrl, serverId: captured.target.serverId },
         expectedCredentials: credentials,

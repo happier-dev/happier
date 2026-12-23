@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { it } from 'vitest';
 
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 
 import { expectColdHomeLaunch } from './coldHomeLaunchTestHarness';
@@ -40,6 +40,9 @@ it.each([
     { title: 'replaced-account-key', respond: () => Response.json(createAccountEncryptionCurrentnessFixtureForCredentials({
         token: createAccountTokenForTests('cold-replaced-account-key-home'), secret: Buffer.alloc(32, 8).toString('base64url') })),
         code: 'encryption-material-unavailable', action: 'none' },
+    // 0.2 left keys beside every Account, also one that was never encrypted: the person answers once.
+    { title: 'account-not-encrypted', activeKey: true, respond: () => Response.json(createPlainAccountEncryptionCurrentnessFixture()),
+        code: 'account_mode_downgrade_unverified', action: 'keep-keys' },
 ] as const)('shows the owner’s $title verdict and permitted action', async fixture => {
     await expectColdHomeLaunch('home', fixture);
 });
