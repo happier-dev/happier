@@ -139,6 +139,7 @@ function buildSpawnSemanticFingerprint(options: SpawnSessionOptions): Json {
     codexBackendMode,
     resume,
     pendingFirstInputHash: pendingFirstInput ? sha256Hex(stableJsonStringify(pendingFirstInput)) : null,
+    initialTitle: options.existingSessionId ? null : normalizeNonEmptyString(options.initialTitle),
     initialTranscriptAfterSeq,
     initialGoal: options.initialGoal === undefined ? null : toStableJson(options.initialGoal, new WeakSet()),
     attachMetadataIdentityPolicy: normalizeNonEmptyString(options.attachMetadataIdentityPolicy),

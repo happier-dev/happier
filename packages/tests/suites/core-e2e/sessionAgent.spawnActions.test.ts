@@ -286,8 +286,9 @@ describe('core e2e: session-agent spawn actions', () => {
         connectedServices,
         connectedServicesUpdatedAt: 1700000000003,
         mcpSelection,
+        initialTitle: 'Inherited child',
         pendingFirstInput: {
-          text: 'TITLE: Inherited child\nUse inherited parent context.',
+          text: 'Use inherited parent context.',
           localId: expect.stringMatching(/^spawn-first:/),
         },
       }));
@@ -328,8 +329,9 @@ describe('core e2e: session-agent spawn actions', () => {
         sessionConfigOptionOverrides: richConfig,
         connectedServices,
         mcpSelection,
+        initialTitle: 'Rich child',
         pendingFirstInput: {
-          text: 'TITLE: Rich child\nUse explicit rich options.',
+          text: 'Use explicit rich options.',
           localId: expect.stringMatching(/^spawn-first:/),
         },
       }));

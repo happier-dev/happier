@@ -319,7 +319,9 @@ describe('daemon control server: /spawn-session', () => {
 
   it('resolves spawn nonce to a canonical session id when the tracked session is ready', async () => {
     const registry = createDaemonSpawnAttemptRegistry({ ttlMs: 60_000 });
-    registry.rememberAccepted({ spawnNonce: 'nonce-1', result: { type: 'success', sessionId: 'sess-ready' } });
+    registry.rememberAccepted({ spawnNonce: 'nonce-1', result: {
+      type: 'success', sessionIdStatus: 'pending', initialTitleAccepted: true,
+    } });
     registry.settle('nonce-1', { type: 'success', sessionId: 'sess-ready' });
     const app = createDaemonControlApp({
       getChildren: () => [
@@ -353,6 +355,7 @@ describe('daemon control server: /spawn-session', () => {
         success: true,
         status: 'success',
         sessionId: 'sess-ready',
+        initialTitleAccepted: true,
       });
     } finally {
       await app.close();

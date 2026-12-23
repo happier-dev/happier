@@ -1568,6 +1568,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         token: 'token-daemon',
         codexBackendMode: 'acp',
         spawnNonce: 'spawn-nonce-fast-ack',
+        initialTitle: 'A title before the first turn',
         pendingFirstInput: {
           text: 'Promote this first prompt once.',
           localId: 'spawn-first:fast-ack',
@@ -1591,6 +1592,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         runnerAcceptance: 'newly_accepted',
         spawnNonce: 'spawn-nonce-fast-ack',
         sessionIdStatus: 'pending',
+        initialTitleAccepted: true,
       });
       expect(claimRunner).toHaveBeenCalledTimes(1);
       expect(sessionRegistryCapture.writeSessionMarker).toHaveBeenCalledTimes(1);
@@ -1607,6 +1609,8 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       }));
       expect(sessionRegistryCapture.writeSessionMarker.mock.calls[0]?.[0]?.respawn)
         .not.toHaveProperty('pendingFirstInput');
+      expect(sessionRegistryCapture.writeSessionMarker.mock.calls[0]?.[0]?.respawn)
+        .not.toHaveProperty('initialTitle');
 
       const duplicateResult = await spawnSession(spawnOptions);
       expect(duplicateResult).toEqual({
@@ -1618,6 +1622,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       expect(sessionRegistryCapture.writeSessionMarker).toHaveBeenCalledTimes(1);
       const launchedChildEnv = (spawnHappyCLI.mock.calls[0]?.[1] as { env?: NodeJS.ProcessEnv } | undefined)?.env;
       expect(readPendingFirstInputFromEnv(launchedChildEnv)).toEqual(spawnOptions.pendingFirstInput);
+      expect(JSON.parse(launchedChildEnv?.HAPPIER_DAEMON_INITIAL_TITLE_V1_JSON ?? 'null')).toBe(spawnOptions.initialTitle);
 
       const childExitError = {
         type: 'error' as const,

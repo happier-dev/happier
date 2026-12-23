@@ -63,6 +63,24 @@ describe('pending first input handoff', () => {
     }
   });
 
+  it('applies the explicit launch title before dispatching only the prompt body', async () => {
+    const env = {
+      HAPPIER_DAEMON_INITIAL_TITLE_V1_JSON: JSON.stringify('A  multiline\ntitle'),
+      [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv({
+        text: 'TITLE: Different title\nDo the work',
+        localId: 'spawn-first:title',
+      }),
+    };
+    const enqueueSessionUserMessage = vi.fn(async () => {});
+    const committer = createPendingFirstInputCommitter(env);
+    const metadata = { path: '/repo', host: 'runner' } as Metadata;
+
+    expect(committer.prepareNewSessionMetadata(metadata).summary?.text).toBe('A  multiline\ntitle');
+    expect(env.HAPPIER_DAEMON_INITIAL_TITLE_V1_JSON).toBeUndefined();
+    await committer.commit({ enqueueSessionUserMessage });
+    expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'Do the work' }));
+  });
+
   it('preserves input text and metadata on an existing Session', async () => {
     const input = { text: 'TITLE: Leave this intact', localId: 'spawn-first:attach' };
     const env = { [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv(input) };

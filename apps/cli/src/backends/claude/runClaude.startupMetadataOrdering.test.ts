@@ -691,10 +691,11 @@ describe('runClaude startup metadata ordering', () => {
             return { id: 'session-start', metadataVersion: currentMetadataVersion };
         });
         vi.stubEnv('HAPPIER_DAEMON_PENDING_FIRST_INPUT', JSON.stringify({
-            text: 'TITLE: Claude startup\nCommit this first turn before launch.',
+            text: 'Commit this first turn before launch.',
             localId: 'spawn-first:claude-direct',
             meta: { model: 'opus' },
         }));
+        vi.stubEnv('HAPPIER_DAEMON_INITIAL_TITLE_V1_JSON', JSON.stringify('Claude startup'));
         initializeRuntimeOverridesSynchronizerMock.mockImplementationOnce(async (params: RuntimeOverridesSynchronizerParams) => {
             lastRuntimeOverridesSynchronizerParams = params;
             return createRuntimeOverridesSynchronizer({
@@ -711,6 +712,7 @@ describe('runClaude startup metadata ordering', () => {
         });
         const startProvider = vi.fn();
         vi.mocked(loop).mockImplementationOnce(async (params) => {
+            expect(process.env.HAPPIER_DAEMON_INITIAL_TITLE_V1_JSON).toBeUndefined();
             const { Session } = await import('./session');
             await params.onSessionReady?.(new Session({
                 client: params.session,

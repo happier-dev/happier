@@ -467,12 +467,11 @@ describe('happier session create (integration)', () => {
       expect(parsed.data?.session?.title).toBe('My Title');
       expect(parsed.data?.session?.active).toBe(true);
       expect(parsed.data?.session?.encryption?.type).toBe('dataKey');
-      // The explicit title rides with the first input so the runner seeds it before the first turn.
       expectSpawnFirstInput(observedSpawnBody, {
         kind: 'builtInAgent',
         agentId: DEFAULT_CATALOG_AGENT_ID,
-      }, 'TITLE: My Title\nPlan the refactor');
-      expect(observedSpawnBody).toEqual(expect.objectContaining({ permissionMode: 'yolo' }));
+      }, 'Plan the refactor');
+      expect(observedSpawnBody).toEqual(expect.objectContaining({ initialTitle: 'My Title', permissionMode: 'yolo' }));
       expect(callerSessionGetAttempts).toBeGreaterThan(0);
       expect(observedInitialMessageRpc).toBe(false);
     } finally {
@@ -594,11 +593,11 @@ describe('happier session create (integration)', () => {
       const parsed = output.json();
       expect(parsed.ok).toBe(true);
       expect(parsed.kind).toBe('session_create');
-      // The explicit title rides with the first input so the runner seeds it before the first turn.
       expectSpawnFirstInput(observedSpawnBody, {
         kind: 'builtInAgent',
         agentId: DEFAULT_CATALOG_AGENT_ID,
-      }, 'TITLE: My Title\nPlan the refactor');
+      }, 'Plan the refactor');
+      expect(observedSpawnBody).toEqual(expect.objectContaining({ initialTitle: 'My Title' }));
       expect(observedInitialMessageRpc).toBe(false);
     } finally {
       output.restore();

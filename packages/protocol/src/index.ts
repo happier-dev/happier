@@ -2064,7 +2064,7 @@ export {
   createProviderSessionInfoV1Schema,
 } from './sessionMetadata/providerSessionInfoV1.js';
 
-export { createFirstMessageTitleMetadataUpdater, hasSessionTitleInMetadata, readFirstMessageTitle } from './sessionMetadata/sessionTitle.js';
+export { createFirstMessageTitleMetadataUpdater, createSessionTitleMetadataUpdater, hasSessionTitleInMetadata, readFirstMessageTitle } from './sessionMetadata/sessionTitle.js';
 
 export {
   WINDOWS_REMOTE_SESSION_LAUNCH_MODES,

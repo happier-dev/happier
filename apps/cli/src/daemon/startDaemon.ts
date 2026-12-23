@@ -252,6 +252,7 @@ import {
   writeSessionMarker,
 } from './sessionRegistry';
 import {
+  HAPPIER_DAEMON_INITIAL_TITLE_ENV_KEY,
   HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY,
   serializePendingFirstInputForEnv,
 } from './spawn/pendingFirstInput';
@@ -3020,6 +3021,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           pid: number;
           spawnNonce?: string;
           fallbackSessionId?: string;
+          initialTitleAccepted?: true;
         }>): Extract<SpawnSessionResult, { type: 'success' }> => {
           const trackedSessionId = resolveCanonicalTrackedSessionId(params.pid);
           const fallbackSessionId = typeof params.fallbackSessionId === 'string' ? params.fallbackSessionId.trim() : '';
@@ -3030,6 +3032,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             runnerAcceptance: 'newly_accepted',
             ...(sessionId ? { sessionId } : { sessionIdStatus: 'pending' as const }),
             ...(spawnNonce ? { spawnNonce } : {}),
+            ...(params.initialTitleAccepted ? { initialTitleAccepted: params.initialTitleAccepted } : {}),
           };
         };
         const resolveTrackedSpawnByNonce = async (spawnNonce: string): Promise<SpawnSessionResult | null> => {
@@ -3459,6 +3462,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 modelUpdatedAt,
                 initialTranscriptAfterSeq,
                 initialGoal,
+                initialTitle,
                 pendingFirstInput,
                 experimentalCodexAcp,
                 codexBackendMode,
@@ -3467,6 +3471,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               } = normalizedOptions;
               const normalizedResume = typeof resume === 'string' ? resume.trim() : '';
               const normalizedExistingSessionId = typeof existingSessionId === 'string' ? existingSessionId.trim() : '';
+              const freshInitialTitle = normalizedExistingSessionId ? undefined : initialTitle;
               const canonicalCodexBackendMode = resolveCanonicalCodexBackendMode({
                 codexBackendMode,
                 experimentalCodexAcp,
@@ -4067,6 +4072,9 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               ...(pendingFirstInput
                 ? { [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv(pendingFirstInput) }
                 : {}),
+              ...(freshInitialTitle
+                ? { [HAPPIER_DAEMON_INITIAL_TITLE_ENV_KEY]: JSON.stringify(freshInitialTitle) }
+                : {}),
               ...(initialGoal
                 ? { [HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY]: serializeDaemonInitialGoalForEnv(initialGoal) }
                 : {}),
@@ -4188,6 +4196,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 pid: webhookCompletion.getCurrentPid(),
                 spawnNonce: trackedSpawnOptions.spawnNonce,
                 fallbackSessionId: normalizedExistingSessionId,
+                ...(freshInitialTitle ? { initialTitleAccepted: true } : {}),
               });
               daemonSpawnAttemptRegistry.rememberAccepted({
                 spawnNonce: trackedSpawnOptions.spawnNonce,

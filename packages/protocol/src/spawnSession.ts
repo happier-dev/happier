@@ -398,6 +398,8 @@ export type SpawnSessionResult =
       sessionIdStatus?: 'available' | 'pending';
       /** Daemon acknowledgement that this request carried first-input custody into its spawn owner. */
       pendingFirstInputAccepted?: boolean;
+      /** The daemon accepted the explicit title as part of creating this Session. */
+      initialTitleAccepted?: true;
     }
   | { type: 'requestToApproveDirectoryCreation'; directory: string }
   | { type: 'error'; errorCode: SpawnSessionErrorCode; errorMessage: string; errorDetail?: SpawnSessionErrorDetail };

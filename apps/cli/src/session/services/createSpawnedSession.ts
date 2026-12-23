@@ -5,7 +5,7 @@ import type {
   SessionMcpSelectionV1,
   SessionSpawnSourceContextV1,
 } from '@happier-dev/protocol';
-import { readFirstMessageTitle } from '@happier-dev/protocol';
+import { createFirstMessageTitleMetadataUpdater, createSessionTitleMetadataUpdater } from '@happier-dev/protocol';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { createPendingFirstInput } from '@/daemon/spawn/pendingFirstInput';
@@ -144,18 +144,6 @@ export type CreateSpawnedSessionParams = Readonly<{
   /** Tracked-operation cooperative cancellation; never kills a spawned process. */
   signal?: AbortSignal;
 }>;
-
-/**
- * An explicit title travels with the first message as its `TITLE:` directive, so the runner seeds it
- * into the new Session's metadata before the first turn's prompt is built. Applying it only after the
- * spawn (below) races that first turn: the prompt can still ask the agent to name an already-named
- * session, and the agent's change_title call is then refused (session_title_updates_disabled).
- */
-export function withFirstMessageTitle(title: string | undefined, text: string): string {
-  const oneLine = typeof title === 'string' ? title.replace(/\s+/g, ' ').trim() : '';
-  if (!oneLine || readFirstMessageTitle(text)) return text;
-  return `TITLE: ${oneLine}\n${text}`;
-}
 
 const DEFAULT_SPAWNED_SESSION_FETCH_TIMEOUT_MS = 10_000;
 const DEFAULT_SPAWNED_SESSION_FETCH_POLL_INTERVAL_MS = 200;
@@ -335,6 +323,7 @@ export function replaySeedSourceRecipeConflicts(
 async function createReplaySeededSpawnedSession(args: Readonly<{
   params: CreateSpawnedSessionParams;
   replaySeededCreation: ReplaySeededSessionCreationV1;
+  initialTitle: string | null;
   spawnRequestInput: Readonly<Record<string, unknown>>;
   dispatchSpawnRequest: (request: SpawnDaemonSessionRequest) => Promise<unknown>;
 }>): Promise<Readonly<{ created: true; sessionId: string; session: SessionSummary }>> {
@@ -355,17 +344,18 @@ async function createReplaySeededSpawnedSession(args: Readonly<{
       metadata: replaySeededCreation.metadata,
     });
 
+  const metadata = {
+    tag,
+    path: params.directory,
+    host: os.hostname(),
+    flavor: replaySeededCreation.agentId,
+    ...replaySeededCreation.metadata,
+    ...connectedServiceChildLaunch.metadata,
+  };
   const created = await getOrCreateSessionByTag({
     credentials: params.credentials,
     tag,
-    metadata: {
-      tag,
-      path: params.directory,
-      host: os.hostname(),
-      flavor: replaySeededCreation.agentId,
-      ...replaySeededCreation.metadata,
-      ...connectedServiceChildLaunch.metadata,
-    },
+    metadata: args.initialTitle ? createSessionTitleMetadataUpdater({ title: args.initialTitle })(metadata) : metadata,
     agentState: null,
   });
 
@@ -456,23 +446,6 @@ async function createReplaySeededSpawnedSession(args: Readonly<{
     );
   }
 
-  // The row is already known and its tag was written at creation, so the
-  // visibility round trip and the tag post-update are both unnecessary. An
-  // explicitly supplied title still has to be applied.
-  const normalizedTitle = typeof params.title === 'string' ? params.title.trim() : '';
-  if (normalizedTitle) {
-    await updateSessionMetadataWithRetry({
-      token: params.credentials.token,
-      credentials: params.credentials,
-      sessionId,
-      rawSession: created.session,
-      updater: (metadata) => ({
-        ...metadata,
-        summary: { text: normalizedTitle, updatedAt: Date.now() },
-      }),
-    });
-  }
-
   return {
     created: true,
     sessionId,
@@ -548,6 +521,7 @@ export async function createSpawnedSession(
         }
       }
       : resolveDaemonSpawnSessionByNonce);
+  const initialTitle = readNonBlankString(params.title);
   const spawnRequestInput = {
     directory: params.directory,
     spawnNonce,
@@ -574,11 +548,11 @@ export async function createSpawnedSession(
       ? { pendingFirstInput: params.pendingFirstInput }
       : typeof params.initialMessage === 'string' && params.initialMessage.trim().length > 0
         ? { pendingFirstInput: createPendingFirstInput({
-            // A replay-seeded child attaches to an existing row, where the runner reads no directive.
-            text: params.replaySeededCreation ? params.initialMessage : withFirstMessageTitle(params.title, params.initialMessage),
+            text: params.initialMessage,
             spawnNonce,
           }) }
         : {}),
+    ...(initialTitle && !params.replaySeededCreation ? { initialTitle } : {}),
     ...(params.profileId ? { profileId: params.profileId } : {}),
     ...(params.environmentVariables ? { environmentVariables: params.environmentVariables } : {}),
     ...(params.connectedServices ? { connectedServices: params.connectedServices } : {}),
@@ -606,6 +580,7 @@ export async function createSpawnedSession(
     return await createReplaySeededSpawnedSession({
       params,
       replaySeededCreation: params.replaySeededCreation,
+      initialTitle,
       spawnRequestInput,
       dispatchSpawnRequest,
     });
@@ -636,7 +611,12 @@ export async function createSpawnedSession(
   }
   const settledSpawn = await awaitSpawnedSessionId({
     result: acceptedWithoutSessionId
-      ? { type: 'success', sessionIdStatus: 'pending', spawnNonce }
+      ? {
+        type: 'success',
+        sessionIdStatus: 'pending',
+        spawnNonce,
+        ...(spawnResponseRecord?.initialTitleAccepted === true ? { initialTitleAccepted: true } : {}),
+      }
       : spawnResponse,
     resolveSpawnSessionByNonce: resolveSpawnSessionByNonce,
     ...(params.signal ? { signal: params.signal } : {}),
@@ -715,40 +695,41 @@ export async function createSpawnedSession(
     }
   }
 
-  const normalizedTitle = typeof params.title === 'string' ? params.title.trim() : '';
-  const normalizedTag = typeof params.tag === 'string' ? params.tag.trim() : '';
-  if (normalizedTitle || normalizedTag) {
-    await updateSessionMetadataWithRetry({
+  const legacyTitle = settledSpawn.initialTitleAccepted ? null : initialTitle;
+  const normalizedTag = readNonBlankString(params.tag);
+  if (legacyTitle || normalizedTag) {
+    // On recovery, the daemon may have restarted after launch and lost its
+    // admission result. Preserve any title already authored on that Session.
+    const updateTitle = legacyTitle
+      ? params.resumeOnly
+        ? createFirstMessageTitleMetadataUpdater(legacyTitle)
+        : createSessionTitleMetadataUpdater({ title: legacyTitle })
+      : null;
+    const update = await updateSessionMetadataWithRetry({
       token: params.credentials.token,
       credentials: params.credentials,
       sessionId,
       rawSession,
-      updater: (metadata) => ({
-        ...metadata,
-        ...(normalizedTag ? { tag: normalizedTag } : {}),
-        ...(normalizedTitle
-          ? {
-              summary: {
-                text: normalizedTitle,
-                updatedAt: Date.now(),
-              },
-            }
-          : {}),
-      }),
+      updater: (metadata) => {
+        const titled = updateTitle ? updateTitle(metadata) : metadata;
+        return normalizedTag ? { ...titled, tag: normalizedTag } : titled;
+      },
     });
 
-    rawSession = await waitForSpawnedSessionVisibility({
-      token: params.credentials.token,
-      sessionId,
-      timeoutMs: fetchTimeoutMs,
-      pollIntervalMs,
-      ...(params.signal ? { signal: params.signal } : {}),
-    });
-    if (!rawSession) {
-      const error = new Error(`Timed out waiting for spawned session ${sessionId} after metadata update`);
-      (error as { code?: string }).code = 'timeout';
-      (error as { details?: unknown }).details = { sessionId, timeoutMs: fetchTimeoutMs, stage: 'metadata_update' };
-      throw error;
+    if (update.version !== rawSession.metadataVersion) {
+      rawSession = await waitForSpawnedSessionVisibility({
+        token: params.credentials.token,
+        sessionId,
+        timeoutMs: fetchTimeoutMs,
+        pollIntervalMs,
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+      if (!rawSession) {
+        const error = new Error(`Timed out waiting for spawned session ${sessionId} after metadata update`);
+        (error as { code?: string }).code = 'timeout';
+        (error as { details?: unknown }).details = { sessionId, timeoutMs: fetchTimeoutMs, stage: 'metadata_update' };
+        throw error;
+      }
     }
   }
 

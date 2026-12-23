@@ -1,27 +1,8 @@
-import { resolveCodingPromptSessionTitleInstructionModeV1 } from '@happier-dev/protocol';
+import { createSessionTitleMetadataUpdater, resolveCodingPromptSessionTitleInstructionModeV1 } from '@happier-dev/protocol';
 import { resolveSessionCodingPromptSettings } from '@/agent/prompting/coding/resolveSessionCodingPromptSettings';
 import type { Credentials } from '@/persistence';
 
 import { updateSessionMetadataForTarget } from './updateSessionMetadataForTarget';
-
-export function createSessionTitleMetadataUpdater(params: Readonly<{
-  title: string;
-  updatedAt?: number;
-}>): <TMetadata extends Record<string, unknown>>(metadata: TMetadata) => TMetadata & Readonly<{
-  summary: {
-    text: string;
-    updatedAt: number;
-  };
-}> {
-  const updatedAt = params.updatedAt ?? Date.now();
-  return <TMetadata extends Record<string, unknown>>(metadata: TMetadata) => ({
-    ...metadata,
-    summary: {
-      text: params.title,
-      updatedAt,
-    },
-  });
-}
 
 export async function setSessionTitle(params: Readonly<{
   credentials: Credentials;

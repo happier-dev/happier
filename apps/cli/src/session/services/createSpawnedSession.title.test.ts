@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFirstMessageTitle } from '@happier-dev/protocol';
 
 import type { Credentials } from '@/persistence';
 
@@ -10,7 +9,7 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
   spawnDaemonSession,
 }));
 
-import { createSpawnedSession, withFirstMessageTitle } from './createSpawnedSession';
+import { createSpawnedSession } from './createSpawnedSession';
 
 describe('createSpawnedSession explicit title', () => {
   const credentials: Credentials = {
@@ -22,30 +21,24 @@ describe('createSpawnedSession explicit title', () => {
     spawnDaemonSession.mockReset();
   });
 
-  it('sends the title with the first message so the runner seeds it before the first turn', async () => {
+  it.each([
+    { title: '  A  title\nwith two lines  ', initialMessage: 'Please answer the request.\nSecond line.' },
+    { title: 'Chosen title', initialMessage: 'TITLE: Prompt title\nPlease answer the request.' },
+    { title: 'Title without a prompt', initialMessage: undefined },
+  ])('passes the chosen title separately from startup input', async ({ title, initialMessage }) => {
     spawnDaemonSession.mockRejectedValue(new Error('stop after capturing the spawn request'));
 
     await expect(createSpawnedSession({
       credentials,
       directory: '/repo',
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-      title: 'Amy request 58',
-      initialMessage: 'Please answer the request.\nSecond line.',
+      title,
+      initialMessage,
       spawnNonce: 'title-first-turn',
-    })).rejects.toThrow();
+    })).rejects.toThrow('stop after capturing the spawn request');
 
     const request = spawnDaemonSession.mock.calls[0]?.[0];
-    expect(request.pendingFirstInput.text).toBe('TITLE: Amy request 58\nPlease answer the request.\nSecond line.');
-    expect(readFirstMessageTitle(request.pendingFirstInput.text)).toEqual({
-      title: 'Amy request 58',
-      body: 'Please answer the request.\nSecond line.',
-    });
-  });
-
-  it('leaves the message alone without a title, and never overrides the caller’s own directive', () => {
-    expect(withFirstMessageTitle(undefined, 'hello')).toBe('hello');
-    expect(withFirstMessageTitle('  ', 'hello')).toBe('hello');
-    expect(withFirstMessageTitle('Mine', 'TITLE: Theirs\nhello')).toBe('TITLE: Theirs\nhello');
-    expect(withFirstMessageTitle('Two\nlines', 'hello')).toBe('TITLE: Two lines\nhello');
+    expect(request.initialTitle).toBe(title.trim());
+    expect(request.pendingFirstInput?.text).toBe(initialMessage);
   });
 });

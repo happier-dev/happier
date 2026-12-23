@@ -147,6 +147,26 @@ describe('createSpawnedSession — Replay-seeded creation', () => {
     expect(creation.metadata).not.toHaveProperty('sessionMediaContinuityV1');
   });
 
+  it('writes an explicit title on the replay row before attaching its runner', async () => {
+    getOrCreateSessionByTag.mockImplementationOnce(async ({ metadata }) => ({
+      session: rawSession(metadata), created: true,
+    }));
+    spawnDaemonSession.mockResolvedValue({ success: true, sessionId: 'sess_child' });
+
+    const result = await createSpawnedSession(replaySeededParams({
+      title: 'Child  title',
+      initialMessage: 'First prompt for the child',
+    }));
+
+    expect(result.session.title).toBe('Child  title');
+    expect(spawnDaemonSession.mock.calls[0]?.[0]).toMatchObject({
+      existingSessionId: 'sess_child',
+      pendingFirstInput: { text: 'First prompt for the child' },
+    });
+    expect(spawnDaemonSession.mock.calls[0]?.[0]).not.toHaveProperty('initialTitle');
+    expect(updateSessionMetadataWithRetry).not.toHaveBeenCalled();
+  });
+
   it('settles the orphaned row exactly once when the launch is rejected', async () => {
     getOrCreateSessionByTag.mockResolvedValue({ session: rawSession(CANONICAL_METADATA), created: true });
     spawnDaemonSession.mockResolvedValue({

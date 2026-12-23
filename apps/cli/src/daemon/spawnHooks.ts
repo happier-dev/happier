@@ -23,6 +23,7 @@ export function buildTrackedSpawnOptions(params: Readonly<{
     initialTranscriptAfterSeq: _initialTranscriptAfterSeq,
     executionAuthorization: _executionAuthorization,
     initialGoal: _initialGoal,
+    initialTitle: _initialTitle,
     ...trackedOptions
   } = params.options;
   return {

@@ -29,6 +29,7 @@ function asNonEmptyStringTuple<T extends string>(values: readonly T[]): [T, ...T
 }
 
 export const SpawnSessionPermissionModeSchema = lazySchema(() => z.enum(asNonEmptyStringTuple(PERMISSION_MODES)));
+export const SpawnInitialTitleSchema = lazySchema(() => z.string().trim().min(1));
 const SpawnBackendTargetSchema = lazySchema(() => z.union([
   z.object({
     kind: z.literal('builtInAgent'),
@@ -49,6 +50,7 @@ const SpawnDaemonSessionRequestCompatSchema = lazySchema(() => z.object({
   spawnNonce: z.string().trim().min(1).optional(),
   accountSettingsVersionHint: z.number().int().min(0).optional(),
   pendingFirstInput: PendingFirstInputV1Schema.optional(),
+  initialTitle: SpawnInitialTitleSchema.optional(),
   sessionId: z.string().trim().min(1).optional(),
   existingSessionId: z.string().trim().min(1).optional(),
   initialTranscriptAfterSeq: z.number().int().min(0).optional(),
@@ -128,6 +130,7 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'spawnNonce',
   'accountSettingsVersionHint',
   'pendingFirstInput',
+  'initialTitle',
   'sessionId',
   'resume',
   'codexBackendMode',
