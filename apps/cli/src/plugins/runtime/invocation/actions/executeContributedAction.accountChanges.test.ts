@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { invokeHostReviewedChildV1, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import type { JsonValue } from '@happier-dev/protocol';
 import { pluginActionDeclarationChangesAccountForInput } from '@happier-dev/protocol/plugins/actions/readOnly';
-import type { PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import { PluginActionContributionV2Schema, type PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import type { PluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
 import { PLUGIN_MANIFEST as channels } from '../../../../../../../packages/plugins/channels/src/manifest.js';
@@ -85,7 +85,7 @@ describe('which of our own plugin Actions say so', () => {
   const changes = (manifest: PluginManifest, id: string, input: unknown = {}) => {
     const action = manifest.contributes?.actions?.find(entry => entry.id === id);
     if (!action) throw new Error(`Expected Action ${id}`);
-    return pluginActionDeclarationChangesAccountForInput(action, input);
+    return pluginActionDeclarationChangesAccountForInput(PluginActionContributionV2Schema.parse(action), input);
   };
 
   it.each([
