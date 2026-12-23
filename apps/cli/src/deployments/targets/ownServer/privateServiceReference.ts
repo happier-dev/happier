@@ -21,7 +21,7 @@ import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from './paths'
 import { privateServiceForwardAcquisitionError } from '../../deploymentFailure';
 
 type ResolveInput = Parameters<NonNullable<OwnServerDeploymentRuntimeAcquisition['secrets']['resolveNonSecret']>>[0];
-const unavailable = (): never => { throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: 'reference_unavailable', error: 'reference_unavailable' }), { failureCause: projectActionFailureCauseV1({ code: 'service_export_unavailable' }, 'deployment.reference.resolve') }); };
+const unavailable = (): never => { throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: 'reference_unavailable', error: 'reference_unavailable' }), { failureCause: projectActionFailureCauseV1({ code: 'service_export_unavailable' }, 'deployment.reference.resolve', { allowUnknownErrorCode: true }) }); };
 
 export type PrivateServiceReferenceResolutionMemo = Readonly<{
     machines: WeakMap<object, Map<string, Promise<Awaited<ReturnType<typeof ApiClient.getRequesterMachine>>>>>;

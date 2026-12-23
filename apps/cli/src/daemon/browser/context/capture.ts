@@ -396,7 +396,8 @@ export function createBrowserContextCaptureService(input: Readonly<{
           ...unavailableSummary(request, 'browserDomSnapshotSummary', capture),
           failure: capture.failure ?? {
             errorCode: capture.reason === 'capture_failed' ? 'browser_context_capture_failed' : 'runtime_action_disabled',
-            failureCause: projectActionFailureCauseV1({ code: capture.reason }, 'browser.context.selected_element.capture'),
+            failureCause: projectActionFailureCauseV1({ code: capture.reason }, 'browser.context.selected_element.capture',
+              { allowUnknownErrorCode: true }),
             retryable: false,
           },
         };

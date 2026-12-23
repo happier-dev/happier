@@ -62,6 +62,12 @@ describe('browser context routes', () => {
     catch (error) { thrown = error; }
     expect(normalizeActionExecutorThrownError(thrown)).toMatchObject({ errorCode: 'browser_capture_unavailable', details: { retryable: true }, failureCause });
   });
+  it('names why the browser could not capture when it gives only a reason', async () => {
+    const source = { ...fakeSource(), captureSelectedElement: async () => ({ ok: false as const, reason: 'adapter_unavailable' as const }) };
+    const thrown: unknown = await routes(source).dispatch('browser.context.captureSelectedElement', validInput).catch((error: unknown) => error);
+    expect(normalizeActionExecutorThrownError(thrown)).toMatchObject({ errorCode: 'runtime_action_disabled',
+      failureCause: { phase: 'browser.context.selected_element.capture', errorCode: 'adapter_unavailable' } });
+  });
   it('refuses host-only annotation start and cancel instead of reporting a daemon no-op success', async () => {
     const route = routes();
     for (const actionId of ['browser.context.annotation.start', 'browser.context.annotation.cancel'] as const) {
