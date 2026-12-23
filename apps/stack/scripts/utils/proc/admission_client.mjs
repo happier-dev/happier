@@ -804,7 +804,11 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
                   }
                   if (decision?.kind === 'slot-release' && releaseAddress && payload && !payloadSettled) {
                     releaseAddress = undefined;
-                    void closeSlot(socket);
+                    // The bundle has finished; its producer serves on. The broker records
+                    // this as a finished run so its peak sizes the next bundle.
+                    const completed = JSON.stringify({ kind: 'slot-completed', status: 0 }) + '\n';
+                    void Promise.all([...slotConnections].filter(peer => peer !== socket)
+                      .map(peer => new Promise(done => peer.write(completed, () => done())))).then(() => closeSlot(socket));
                     return;
                   }
                   if (decision?.kind !== 'slot-stalled' || decision.slotId !== admittedDuration?.slotId

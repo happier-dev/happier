@@ -262,6 +262,31 @@ test('admitted callbacks preserve their result and failure, and refusal never ru
     assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).activeCount, 0);
   });
 
+test('a source bundle that releases its slot records its peak as a finished run', { skip: process.platform !== 'linux' }, async t => {
+  // windows2-linux 2026-12-23: 0 of 27 source-bundle rows carried an exit
+  // status, so their 16-18 GiB peaks never corrected the 12 GiB booking.
+  const fixture = await restartFixture(t);
+  const peakBytes = 17 * 1024 ** 3;
+  const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
+    oldLockPath: join(fixture.root, 'old-admission.lock'),
+    sampleResources: async () => ({ availableMemoryKiB: 64 * 1024 ** 2, totalMemoryKiB: 64 * 1024 ** 2 }),
+    readSlotMemoryPeakBytes: () => peakBytes });
+  await broker.start();
+  t.after(() => broker.close());
+  const rowsPath = join(fixture.native.admissionRoot, 'completed-slot-memory.jsonl');
+  const bundleRows = async () => (await readFile(rowsPath, 'utf8').catch(() => '')).split('\n').filter(Boolean)
+    .map(line => JSON.parse(line)).filter(row => row.className === 'source-bundle');
+  await admissionClient.runAdmittedTask({ root: fixture.native.admissionRoot, className: 'source-bundle', floorKiB: 1024,
+    machine: 'fixture', env: buildNativeAdmissionFixtureEnv(), repoDir: fixture.root }, async env => {
+    await admissionClient.releaseSourceBuildAdmission(env);
+    // The producer keeps serving after its bundle; the row exists before it exits.
+    for (let tries = 0; tries < 200 && !(await bundleRows()).length; tries++) await new Promise(done => setTimeout(done, 10));
+    const [row] = await bundleRows();
+    assert.equal(row?.exitCode, 0, 'the released bundle is a finished measurement');
+    assert.equal(row.cgroupMemoryPeakBytes, peakBytes);
+  });
+});
+
 test('a finite checkout and an exact phase contend for the same worker filesystem',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await restartFixture(t);
