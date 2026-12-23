@@ -8051,6 +8051,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             newDividerA11y: "新訊息",
             workedFor: ({ duration }: { duration: string }) => `用時 ${duration}`,
             stoppedAfter: ({ duration }: { duration: string }) => `停止前用時 ${duration}`,
+            cutOff: "由於工作階段意外停止，這則回答中途斷了。",
           },
           transcriptLines: {
             screenChanged: "螢幕已切換",

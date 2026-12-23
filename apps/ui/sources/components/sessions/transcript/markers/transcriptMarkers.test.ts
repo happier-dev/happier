@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Message, TranscriptAccountActor } from '@happier-dev/session-core/messages';
 import { CURRENT_UI_CONTEXT_READ_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 import type { TranscriptRowShellItem } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
@@ -467,6 +468,32 @@ describe('transcript markers', () => {
     expect(marked.filter((row) => row.kind === 'transcript-marker').map((row) => row.kind === 'transcript-marker' ? row.marker : null))
       .toEqual([{ type: 'turn-end', outcome: 'stopped', durationMs: 6_000, joinsChanges: false },
         { type: 'turn-end', outcome: 'worked', durationMs: 9_000, joinsChanges: false }]);
+  });
+
+  it('says an answer was cut off after its last row, even without its prompt loaded, and never in the middle of it', () => {
+    const lastRuntimeIssue = { v: 1, scope: 'primary_session', status: 'failed', code: SESSION_HOST_LOST_TURN_ISSUE_CODE,
+      source: 'stream_error', occurredAt: 500 } as const;
+    // The host died within a second and left no end; Home knows the prompt and the one added while it worked.
+    const turnEnds = projectTranscriptTurnEnds([
+      { turnId: 'turn-1', status: 'failed', startedAt: 0, updatedAt: 500, terminalAt: 500, lastRuntimeIssue,
+        transcriptAnchors: { startUserMessageSeq: 1, userMessageSeqs: [1, 3] } },
+      { turnId: 'turn-2', status: 'in_progress', startedAt: 10_000, updatedAt: 10_000, transcriptAnchors: { startSeqInclusive: 7 } },
+    ]);
+    const place = (messages: readonly Message[], loaded?: readonly [number, number]) => {
+      const { rows, getMessageById } = rowsFor(messages);
+      return shape(insertTranscriptMarkers({ items: rows, sessionId: 's1', getMessageById, viewerScope: null, newDividerAfterSeq: null, turnEnds,
+        ...(loaded ? { isSeqRangeLoaded: (from: number, to: number) => from >= loaded[0] && to <= loaded[1] } : {}) }));
+    };
+    const cutOff = 'transcript-marker:turn-end:turn-1';
+    expect(place([user(1), agent(2), user(3), agent(4), agent(5)])).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', cutOff]);
+    // The next prompt can be in history before its turn starts.
+    expect(place([user(1), agent(2), user(3), agent(4), user(6)])).toEqual(['m1', 'm2', 'm3', 'm4', cutOff, 'm6']);
+    expect(place([agent(4), agent(5), user(7), agent(8)])).toEqual(['m4', 'm5', cutOff, 'm7', 'm8']);
+    expect(place([user(7), agent(8)])).toEqual(['m7', 'm8']);
+    // A page of older history ends mid-answer until the rows after it are loaded.
+    expect(place([user(1), agent(2), user(3), agent(4)], [1, 4])).toEqual(['m1', 'm2', 'm3', 'm4']);
+    expect(place([user(1), agent(2), user(3), agent(4), agent(9)], [1, 4])).toEqual(['m1', 'm2', 'm3', 'm4', 'm9']);
+    expect(place([user(3), agent(4), agent(5), user(7)], [3, 7])).toEqual(['m3', 'm4', 'm5', cutOff, 'm7']);
   });
 
   it('draws no New when nothing read precedes it, and leaves rows untouched when nothing is placed', () => {

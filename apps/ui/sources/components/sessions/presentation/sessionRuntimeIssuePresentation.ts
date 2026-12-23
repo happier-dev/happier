@@ -11,6 +11,7 @@ import {
     isAgentIsolationLaunchMaterialFailureCode,
     type SessionRuntimeIssueV1,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import {
     ProviderBrokerAdmissionFailureCodeV1Schema,
     type ProviderBrokerAdmissionFailureCodeV1,
@@ -555,6 +556,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ? t(MODEL_TRANSITION_FAILURE_WITHOUT_RESTART[modelTransition]) : null;
     const transitionTitle = modelTransition && !withoutRestart ? t('session.modelTransitionFailure.title') : null;
     const localized = cursorBillingCause ?? withoutRestart ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+        : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
         : presentSessionContinuationFailure(issue)?.message ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined));
     const inputRefusal = issue?.inputRejected && !localized && !transcriptCopy && !isUsageLimitedRuntimeIssue(issue)
         ? t('session.runtimeFailure.inputRejected') : null;

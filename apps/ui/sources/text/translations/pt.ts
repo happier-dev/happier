@@ -9727,6 +9727,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       newDividerA11y: "Novas mensagens",
       workedFor: ({ duration }: { duration: string }) => `Trabalhou por ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `Parou após ${duration}`,
+      cutOff: "Esta resposta foi cortada porque a sessão parou inesperadamente.",
     },
     transcriptLines: {
       screenChanged: "Ecrã alterado",

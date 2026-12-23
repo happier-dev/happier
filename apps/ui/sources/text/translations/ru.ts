@@ -10172,6 +10172,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       newDividerA11y: "Новые сообщения",
       workedFor: ({ duration }: { duration: string }) => `Работал ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `Остановлено через ${duration}`,
+      cutOff: "Этот ответ оборвался, потому что сессия неожиданно остановилась.",
     },
     transcriptLines: {
       screenChanged: "Экран сменился",

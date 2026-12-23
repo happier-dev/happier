@@ -1,6 +1,8 @@
 import type { Message, TranscriptAccountActor } from '@happier-dev/session-core/messages';
 import { readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 import type { TranscriptMarker } from '@/components/sessions/chatListItems';
@@ -23,6 +25,8 @@ export type TranscriptTurnEndFact = Readonly<{
   /** Where the next turn starts; rows between this turn's end anchor and it (its error, late tool rows) are still this turn's. */
   nextTurnStartSeq: number | null;
   outcome: 'worked' | 'stopped';
+  /** The turn's host died mid-answer; `endSeq` is then its last prompt, the latest row known to be its own. */
+  cutOff?: SessionRuntimeIssueV1;
   durationMs: number;
   endedAtMs: number;
 }>;
@@ -36,7 +40,7 @@ export type TranscriptMarkerInputs = Readonly<{
   /** The Session's last row when this surface was opened, so "unread at the open" is the rows in between. */
   newDividerThroughSeq?: number | null;
   viewerScope: ServerAccountScope | null;
-  /** Settled turns, empty while "Show turn duration" is off. */
+  /** Settled turns; only cut-off ones while "Show turn duration" is off. */
   turnEnds: readonly TranscriptTurnEndFact[];
   /** An exact applied record that the reducer omitted from the rows. */
   latestNonRenderableSeq?: number | null;
@@ -79,7 +83,9 @@ export function projectTranscriptTurnEnds(
     if (!Number.isFinite(durationMs) || durationMs < 0) continue;
     const anchors = turn.transcriptAnchors;
     const finalAssistantSeq = readSeq(anchors?.finalAssistantMessageSeq);
-    const endSeq = readSeq(anchors?.endSeqInclusive) ?? finalAssistantSeq;
+    const cutOff = turn.lastRuntimeIssue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? turn.lastRuntimeIssue : null;
+    const endSeq = readSeq(anchors?.endSeqInclusive) ?? finalAssistantSeq
+      ?? (cutOff ? readSeq(anchors?.userMessageSeqs?.at(-1)) ?? startSeq : null);
     const firstPromptSeq = anchors?.startUserMessageSeq;
     const otherPromptSeqs = anchors?.userMessageSeqs ?? [];
     const promptSeqs = firstPromptSeq !== undefined ? [firstPromptSeq, ...otherPromptSeqs]
@@ -93,6 +99,7 @@ export function projectTranscriptTurnEnds(
       promptSeqs,
       nextTurnStartSeq: null,
       outcome,
+      ...(cutOff ? { cutOff } : {}),
       durationMs,
       endedAtMs: turn.terminalAt,
     };
@@ -165,6 +172,8 @@ function lastBlockStartingAtOrBefore(blocks: readonly SeqBlock[], seq: number): 
  *   turn's last row is the last one before the next prompt or the next turn's start: its error row and any
  *   tool rows recorded after its end anchor still belong to it. The end anchor must be represented
  *   by a row, a group member, or loaded coverage for an absorbed row.
+ * - A turn whose host died says so after its last row, in place of the duration line. Its end was never recorded,
+ *   so in a page of older history it waits until the row after the turn is loaded too.
  * - "Screen changed" where the agent's reads of one person's screen name another screen than the read before:
  *   above the prompt that asked from there, or above the read itself when the screen moved mid-turn.
  *
@@ -271,6 +280,17 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
   }
 
   for (const fact of turnEnds) {
+    const until = fact.nextTurnStartSeq ?? Number.POSITIVE_INFINITY;
+    if (fact.cutOff && fact.endSeq !== null) {
+      let last = lastBlockStartingAtOrBefore(blocks, fact.endSeq);
+      while (blocks[last + 1] && !blocks[last + 1]!.prompt && blocks[last + 1]!.minSeq < until) last += 1;
+      const row = blocks[last];
+      const following = blocks[last + 1];
+      if (!row || row.maxSeq < fact.endSeq) continue;
+      if (isSeqRangeLoaded?.(row.minSeq, row.minSeq) && !(following && isSeqRangeLoaded(row.minSeq, following.minSeq))) continue;
+      place(after, row.last, markerItem(`transcript-marker:turn-end:${fact.turnId}`, { type: 'turn-cut-off', issue: fact.cutOff }, row.minSeq));
+      continue;
+    }
     if (!hasClosingLine(fact)) continue;
     let closingSeq = fact.endSeq;
     let blockIndex = lastBlockStartingAtOrBefore(blocks, closingSeq);
@@ -305,7 +325,6 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
       }, closingSeq));
       continue;
     }
-    const until = fact.nextTurnStartSeq ?? Number.POSITIVE_INFINITY;
     for (let next = blocks[blockIndex + 1]; next; next = blocks[blockIndex + 1]) {
       if (next.prompt || next.minSeq >= until || !fitsWindow(next.minSeq)) break;
       blockIndex += 1;

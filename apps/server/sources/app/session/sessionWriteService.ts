@@ -64,7 +64,7 @@ import { projectSessionFollowCandidatesFromRows, readSessionFollowCandidatesInTx
 import { SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT, agentEventLocalIdAttentionImpact, buildAgentEventLocalId, type SessionMessageAttentionImpact } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { AccountEncryptionMigrateSessionsDirectiveSchema, type AccountEncryptionMigrateSessionsDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@happier-dev/protocol/sessions/control/contract';
-import { ExactSessionTurnEndMutationV1Schema, SessionTurnMutationActionV1Schema, SessionTurnMutationV1Schema, type SessionTurnMutationActionV1, type SessionTurnMutationDecisionV1, type SessionTurnMutationReceiptV1, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { ExactSessionTurnEndMutationV1Schema, SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnMutationActionV1Schema, SessionTurnMutationV1Schema, type SessionTurnMutationActionV1, type SessionTurnMutationDecisionV1, type SessionTurnMutationReceiptV1, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { sanitizeSessionRuntimeIssueV1, type PrimaryTurnStatusV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { parseSessionRuntimeActivityProjectionFields, sessionRuntimeScheduledWakesEqual, SessionRuntimeActivitySnapshotSchema, SessionRuntimeScheduledWakeSchema, type SessionRuntimeScheduledWakeOutcome, type SessionRuntimeActivityState, type SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
@@ -3636,6 +3636,28 @@ function mergeTranscriptAnchorsJson(
     return JSON.stringify(merged);
 }
 
+/**
+ * A host records its turn's prompts when it ends the turn. A host that died never did, so the turn takes
+ * the prompts it had accepted. Where the answer ended stays unknown.
+ */
+async function withAcceptedPromptAnchors(tx: Tx, mutation: SessionTurnMutationV1): Promise<SessionTurnMutationV1> {
+    if (mutation.action !== "fail" || mutation.issue.code !== SESSION_HOST_LOST_TURN_ISSUE_CODE) return mutation;
+    const prompts = await tx.sessionMessage.findMany({
+        where: {
+            sessionId: mutation.sessionId, acceptedTurnId: mutation.turnId,
+            targetExecutionRunId: null, sidechainId: null, messageRole: "user",
+        },
+        select: { seq: true },
+        orderBy: { seq: "asc" },
+    });
+    if (!prompts[0]) return mutation;
+    return {
+        v: mutation.v, sessionId: mutation.sessionId, mutationId: mutation.mutationId, observedAt: mutation.observedAt,
+        action: "append_transcript_anchors", turnId: mutation.turnId,
+        transcriptAnchors: { startUserMessageSeq: prompts[0].seq, userMessageSeqs: prompts.map(({ seq }) => seq) },
+    };
+}
+
 class InvalidSessionTurnCompletionAnchorError extends Error {}
 
 async function assertValidFinalAssistantAnchor(params: Readonly<{
@@ -4202,7 +4224,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         const { updatesRollbackFacet } = transition;
         const observedAt = toObservedAtBigInt(params.turnMutation.observedAt);
         const transcriptAnchorsJson = currentTurn
-            ? mergeTranscriptAnchorsJson(currentTurn.transcriptAnchorsJson, params.turnMutation)
+            ? mergeTranscriptAnchorsJson(currentTurn.transcriptAnchorsJson, await withAcceptedPromptAnchors(tx, params.turnMutation))
             : buildTranscriptAnchorsJson(params.turnMutation);
         const transcriptAnchorProjection = deriveSessionTurnTranscriptAnchorProjection(
             transcriptAnchorsJson ?? currentTurn?.transcriptAnchorsJson,

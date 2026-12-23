@@ -9850,6 +9850,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       newDividerA11y: "Nuovi messaggi",
       workedFor: ({ duration }: { duration: string }) => `Ha lavorato per ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `Interrotto dopo ${duration}`,
+      cutOff: "Questa risposta è stata interrotta perché la sessione si è fermata in modo imprevisto.",
     },
     transcriptLines: {
       screenChanged: "Schermata cambiata",

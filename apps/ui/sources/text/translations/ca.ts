@@ -9014,6 +9014,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           newDividerA11y: "Missatges nous",
           workedFor: ({ duration }: { duration: string }) => `Ha treballat ${duration}`,
           stoppedAfter: ({ duration }: { duration: string }) => `Aturat després de ${duration}`,
+          cutOff: "Aquesta resposta s’ha tallat perquè la sessió s’ha aturat inesperadament.",
         },
         transcriptLines: {
           screenChanged: "Pantalla canviada",

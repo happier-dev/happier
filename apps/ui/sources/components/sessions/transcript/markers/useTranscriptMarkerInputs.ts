@@ -181,7 +181,7 @@ function useOpenedFacts(
   return captured?.sessionId === session.id ? captured : null;
 }
 
-/** The transcript markers' inputs: the opened read cursor and, while "Show turn duration" is on, settled turn ends. */
+/** The transcript markers' inputs: the opened read cursor, cut-off answers and, while "Show turn duration" is on, settled turn ends. */
 export function useTranscriptMarkerInputs(
   session: Session,
   hasTranscriptRows: boolean,
@@ -199,9 +199,10 @@ export function useTranscriptMarkerInputs(
   const opened = useOpenedFacts(session, settledTurnEnds, hasTranscriptRows, appTranscript);
   const lateSettled = opened?.lateSettled ?? null;
   const turnEnds = React.useMemo(() => {
-    if (!showTurnDuration || !settledTurnEnds) return NO_TURN_ENDS;
-    if (!lateSettled) return settledTurnEnds;
-    const settledHere = settledTurnEnds.filter((fact) => !lateSettled.has(fact.turnId));
+    if (!settledTurnEnds) return NO_TURN_ENDS;
+    if (showTurnDuration && !lateSettled) return settledTurnEnds;
+    // A cut-off answer is a failure to tell, not a duration: no preference or late arrival holds it back.
+    const settledHere = settledTurnEnds.filter((fact) => fact.cutOff || (showTurnDuration && !lateSettled?.has(fact.turnId)));
     return settledHere.length === 0 ? NO_TURN_ENDS : settledHere;
   }, [lateSettled, settledTurnEnds, showTurnDuration]);
   const trackAbsorbedEnd = appTranscript && turnEnds.length > 0;

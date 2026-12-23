@@ -10367,6 +10367,7 @@ const enSession = {
     newDividerA11y: "New messages",
     workedFor: ({ duration }: { duration: string }) => `Worked for ${duration}`,
     stoppedAfter: ({ duration }: { duration: string }) => `Stopped after ${duration}`,
+    cutOff: "This answer was cut off because the session stopped unexpectedly.",
   },
   transcriptLines: {
     screenChanged: "Screen changed",

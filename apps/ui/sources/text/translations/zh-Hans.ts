@@ -9311,6 +9311,7 @@ export const zhHans: TranslationStructure = {
       newDividerA11y: "新消息",
       workedFor: ({ duration }: { duration: string }) => `用时 ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `停止前用时 ${duration}`,
+      cutOff: "由于会话意外停止，这条回答中途断了。",
     },
     transcriptLines: {
       screenChanged: "屏幕已切换",

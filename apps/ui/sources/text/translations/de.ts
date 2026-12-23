@@ -9656,6 +9656,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           newDividerA11y: "Neue Nachrichten",
           workedFor: ({ duration }: { duration: string }) => `Gearbeitet: ${duration}`,
           stoppedAfter: ({ duration }: { duration: string }) => `Gestoppt nach ${duration}`,
+          cutOff: "Diese Antwort wurde abgeschnitten, weil die Sitzung unerwartet beendet wurde.",
         },
         transcriptLines: {
           screenChanged: "Bildschirm gewechselt",

@@ -6,6 +6,8 @@ import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/
 import type { SessionTranscriptGetExternalShareableResultV1, SessionTranscriptGetResult } from '@happier-dev/protocol/actions';
 
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
+import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
+import { insertCutOffAnswerItems } from './transcript/cutOffAnswerItems';
 import { fetchTranscriptSemanticPage } from './transcript/fetchTranscriptSemanticPage';
 import { projectExternalShareableTranscriptPage } from './transcript/projectExternalShareableTranscriptPage';
 import type { TranscriptDirection, TranscriptScope } from './transcript/semanticTranscriptItem';
@@ -334,7 +336,32 @@ export async function getSessionTranscriptWithContext(
       ...(params.signal ? { signal: params.signal } : {}),
     });
     if (historyBudget) historyBudget.rowsRemaining -= page.diagnostics.rawRowsScanned;
-    return { ok: true, sessionId: sessionTarget.sessionId, ...page };
+    // Forward reads follow new rows as they arrive; only a read back through history joins the Turns.
+    const readsHistory = params.includeEvents === true && params.messageId === undefined
+      && normalizeDirection(params.direction) === 'before' && page.items.length > 0;
+    const turns = readsHistory
+      ? (await fetchSessionTurnsProjection({
+        token: params.credentials.token,
+        sessionId: sessionTarget.sessionId,
+        ...(params.resolveAuthorizationHeaders
+          ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
+          : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+      }).catch(() => {
+        // The conversation is what was asked for; without its Turns it only lacks this notice.
+        params.signal?.throwIfAborted();
+        return null;
+      }))?.turns ?? []
+      : [];
+    return {
+      ok: true,
+      sessionId: sessionTarget.sessionId,
+      ...page,
+      items: insertCutOffAnswerItems({
+        items: page.items, turns, includeRaw,
+        ...(params.cursor ? { pageEndSeqExclusive: Number(params.cursor) } : {}),
+      }),
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error ?? '');
     if (message === 'invalid_cursor') {

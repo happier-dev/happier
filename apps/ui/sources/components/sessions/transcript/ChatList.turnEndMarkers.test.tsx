@@ -63,10 +63,12 @@ const { useHydrateSessionForRoute } =
 const { useSessionViewShellSession } =
   await import('../shell/sessionViewStableSession');
 const { ChatList } = await import('./ChatList');
+const { registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
 const { AppSessionTranscriptSourceProvider } =
   await import('./source/appSessionTranscriptSource');
 
 const sessionId = 'turn-end-session';
+const { SESSION_HOST_LOST_TURN_ISSUE_CODE } = await import('@happier-dev/protocol/sessions/turns/sessionTurnMutationV1');
 const T0 = 1_760_000_000_000;
 // Two settled turns: the first finished after 1m 12s, the second was stopped after 40s. The person had read up
 // to the first reply (seq 2) when they opened the Session.
@@ -101,6 +103,20 @@ const projection = SessionTurnsProjectionV1Schema.parse(
     ],
   }),
 );
+
+// The second turn's host died mid-answer: its Machine reported the end, and Home knows only the prompt it answered.
+const cutOffProjection = SessionTurnsProjectionV1Schema.parse({
+  ...projection,
+  turns: projection.turns.map((turn) => turn.turnId === 'turn-b' ? {
+    ...turn,
+    status: 'failed',
+    lastRuntimeIssue: {
+      v: 1, scope: 'primary_session', status: 'failed', code: SESSION_HOST_LOST_TURN_ISSUE_CODE,
+      source: 'stream_error', occurredAt: T0 + 140_000,
+    },
+    transcriptAnchors: { startUserMessageSeq: 3, userMessageSeqs: [3] },
+  } : turn),
+});
 
 function wireSession(id: string): V2SessionRecord {
   return SessionCurrentProjectionRecordV1Schema.parse({
@@ -198,14 +214,19 @@ afterEach(standardCleanup);
 
 describe('Session open → settled turns and read cursor → transcript markers', () => {
   it.each([
-    { showTurnDuration: true, turnsAtOpen: true },
+    { showTurnDuration: true, turnsAtOpen: true, cutOff: false },
     // Never chosen: the Account default draws the lines.
-    { showTurnDuration: undefined, turnsAtOpen: true },
-    { showTurnDuration: false, turnsAtOpen: true },
-    { showTurnDuration: true, turnsAtOpen: false },
+    { showTurnDuration: undefined, turnsAtOpen: true, cutOff: false },
+    { showTurnDuration: false, turnsAtOpen: true, cutOff: false },
+    { showTurnDuration: true, turnsAtOpen: false, cutOff: false },
+    // A cut-off answer is said whatever the duration preference, and even when turn facts arrive late.
+    { showTurnDuration: true, turnsAtOpen: true, cutOff: true },
+    { showTurnDuration: false, turnsAtOpen: true, cutOff: true },
+    { showTurnDuration: true, turnsAtOpen: false, cutOff: true },
   ])(
-    'places New at the opened read cursor and each settled turn line (show duration: $showTurnDuration, turns at open: $turnsAtOpen)',
-    async ({ showTurnDuration, turnsAtOpen }) => {
+    'places New at the opened read cursor and each settled turn line (show duration: $showTurnDuration, turns at open: $turnsAtOpen, answer cut off: $cutOff)',
+    async ({ showTurnDuration, turnsAtOpen, cutOff }) => {
+      const turns = cutOff ? cutOffProjection : projection;
       resetChatListHarness({ platformOs: 'web' });
       const locks = installWebLockManagerMock();
       let connection:
@@ -250,7 +271,7 @@ describe('Session open → settled turns and read cursor → transcript markers'
           if (path === '/v2/sessions/metadata-upgrades')
             return Response.json({ sessionIds: [] });
           if (path === `/v1/sessions/${sessionId}/turns`)
-            return Response.json(projection);
+            return Response.json(turns);
           if (path === `/v1/sessions/${sessionId}/messages`)
             return Response.json({
               messages,
@@ -263,6 +284,16 @@ describe('Session open → settled turns and read cursor → transcript markers'
       });
       await sync.refreshSessions({ awaitSessionListHydration: true });
       const serverId = connection.home.id;
+      const submitted: string[] = [];
+      // The mounted input is the UI boundary; the recovery's own submission path stays real.
+      onTestFinished(registerSessionComposerPresentationTarget({ serverId, sessionId }, {
+        readRevision: () => 0,
+        replace: () => 1,
+        submitDraft: async (options) => {
+          submitted.push(options?.inputTextOverride ?? '');
+          return { ok: true, result: {} };
+        },
+      }));
       function OpenTranscript() {
         useHydrateSessionForRoute(sessionId, 'UI-TRANSCRIPT.open', {
           serverId,
@@ -302,9 +333,7 @@ describe('Session open → settled turns and read cursor → transcript markers'
         if (showTurnDuration !== undefined) storage.getState().applySettingsLocal({ transcriptShowTurnDuration: showTurnDuration });
       });
       await flushHookEffects({ cycles: 40 });
-      expect(storage.getState().sessions[sessionId]?.sessionTurns).toEqual(
-        projection,
-      );
+      expect(storage.getState().sessions[sessionId]?.sessionTurns).toEqual(turns);
 
       const rows = rowShape(
         chatListHarnessState.legendListProps?.data as
@@ -321,6 +350,16 @@ describe('Session open → settled turns and read cursor → transcript markers'
       expect(newIndex).toBeLessThan(at(4));
       const turnA = rows.indexOf('marker:transcript-marker:turn-end:turn-a');
       const turnB = rows.indexOf('marker:transcript-marker:turn-end:turn-b');
+      if (cutOff) {
+        // Under the half answer: why it ended, and the same way to send again as any failed turn.
+        expect(turnB).toBeGreaterThan(at(4));
+        expect(turnA > -1).toBe(showTurnDuration && turnsAtOpen);
+        expect(screen.findAllHostsByTestId('transcript-turn-duration')).toHaveLength(showTurnDuration && turnsAtOpen ? 1 : 0);
+        expect(screen.getTextContent()).toContain('session.transcriptTurnEnd.cutOff');
+        await screen.pressByTestIdAsync('transcript-turn-failure-retry');
+        expect(submitted).toEqual(['Also keep image attachments in the draft.']);
+        return;
+      }
       if (showTurnDuration !== false && turnsAtOpen) {
         // Each line closes its own turn, ahead of the next turn's prompt.
         expect(turnA).toBeGreaterThan(at(2));

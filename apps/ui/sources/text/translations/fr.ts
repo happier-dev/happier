@@ -9461,6 +9461,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       newDividerA11y: "Nouveaux messages",
       workedFor: ({ duration }: { duration: string }) => `A travaillé ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `Arrêté après ${duration}`,
+      cutOff: "Cette réponse a été coupée, car la session s’est arrêtée de façon inattendue.",
     },
     transcriptLines: {
       screenChanged: "Changement d’écran",

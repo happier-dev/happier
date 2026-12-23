@@ -8,6 +8,11 @@ import { createPresentUserSessionAccessAuthentication } from "@/app/session/acce
 import * as lifecycleAdmission from "@/app/automations/automationSessionLifecycleAdmission";
 import { applySessionTurnMutation, createSessionMessage, updateSessionAgentState, updateSessionMetadataEnvelopeTuple, updateSessionRuntimeActivityProjection } from "./sessionWriteService";
 import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { enqueuePendingMessage, materializeNextPendingMessage, resolveAcceptedPendingDelivery } from './pending/pendingMessageService';
+import { parseStoredSessionTurn } from './turns/parseSessionTurnState';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { decodeBase64 } from 'privacy-kit';
 import { setAccountSessionFollow } from './follow/accountFollowService';
 import { sourceKeyForSessionFollowSourceV1 } from './follow/sessionFollowSourceIdentity';
 import { parsePersistedPersonalFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
@@ -41,7 +46,8 @@ describe("Host-stamped SessionTurn facts (SQLite integration)", () => {
     const authentication = createPresentUserSessionAccessAuthentication();
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-turn-facts-", initAuth: false });
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-turn-facts-", initAuth: false,
+            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" } });
     }, 120_000);
     afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
     afterAll(async () => { if (harness) await harness.close(); });
@@ -340,6 +346,47 @@ describe("Host-stamped SessionTurn facts (SQLite integration)", () => {
                 .toMatchObject({ initiator, workDepth: 29, workflowInvocationJson: stored.workflowInvocationJson });
         },
     );
+
+    it('keeps which prompts a turn was answering when its host dies before it can say so', async () => {
+        const suffix = randomUUID();
+        const account = await db.account.create({ data: { publicKey: suffix, encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: { id: `machine-${suffix}`, installationId: suffix, accountId: account.id,
+            metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: suffix, metadata: '{}', encryptionMode: 'plain',
+            active: true, lastActiveAt: new Date() } });
+        await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: session.id, data: 'encrypted' } });
+        const actor = { actorUserId: account.id, sessionId: session.id };
+        const publisherAuthority = { accountId: account.id, machineId: machine.id, sessionId: session.id, committedFence: session.lastActiveAt };
+        const turnId = `cut-off-${suffix}`;
+        const send = async (localId: string, kind: 'newTurn' | 'followUp') => {
+            expect(await enqueuePendingMessage({ ...actor, authentication, localId, requestedAction: { v: 1, kind: 'enqueue' },
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId } } } })).toMatchObject({ ok: true });
+            const materialized = await materializeNextPendingMessage({ ...actor, publisherAuthority, deliveryState: 'provider',
+                deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
+            expect(materialized).toMatchObject({ ok: true, didMaterialize: true });
+            if (kind === 'newTurn') expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: {
+                v: 1, sessionId: session.id, turnId, action: 'begin', mutationId: `begin-${suffix}`, observedAt: 100, startingInputId: localId,
+            } })).toMatchObject({ ok: true, didApply: true });
+            expect(await resolveAcceptedPendingDelivery({ ...actor, localId, publisherAuthority, acceptedTurn: { kind, turnId } }))
+                .toMatchObject({ ok: true, didResolve: true });
+            return (await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } })).seq;
+        };
+        const asked = await send(`asked-${suffix}`, 'newTurn');
+        const added = await send(`added-${suffix}`, 'followUp');
+
+        // The host is gone: only its Machine's daemon can end the turn, and it knows nothing about the transcript.
+        expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: {
+            v: 1, sessionId: session.id, turnId, action: 'fail', mutationId: `host-lost-${suffix}`, observedAt: 200,
+            issue: { v: 1, scope: 'primary_session', status: 'failed', code: SESSION_HOST_LOST_TURN_ISSUE_CODE, source: 'stream_error', occurredAt: 200 },
+        } })).toMatchObject({ ok: true, didApply: true });
+
+        const turn = parseStoredSessionTurn(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: session.id, turnId } } }));
+        expect(turn).toMatchObject({ status: 'failed', lastRuntimeIssue: { code: SESSION_HOST_LOST_TURN_ISSUE_CODE },
+            transcriptAnchors: { startUserMessageSeq: asked, userMessageSeqs: [asked, added] } });
+        // Where the answer ended stays unknown, so nothing can mistake the cut-off answer for a finished one.
+        expect(turn?.transcriptAnchors?.endSeqInclusive).toBeUndefined();
+    });
 
     it.each(['begin', 'complete'] as const)('keeps a failed turn terminal after newer matching native %s evidence while allowing a new turn', async action => {
         const suffix = randomUUID();

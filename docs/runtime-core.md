@@ -2613,7 +2613,9 @@ evidence. See [machine processes](cli-architecture.md#machine-processes-03-devel
 
 The daemon stages a confirmed unexpected host loss as an exact Turn failure with
 the `session_host_lost` runtime issue. Follow can deliver that failed outcome from
-the retained Turn. A deliberate Stop settles an active Turn as cancelled through
+the retained Turn. The Home gives that Turn the prompts it had accepted, because the
+host could not record them; where the answer ended stays unknown. The App transcript
+and `happier session history` say below the answer that it was cut off. A deliberate Stop settles an active Turn as cancelled through
 the existing Stop path. Outstanding questions retain their own lifecycle.
 
 Startup reattaches live runners through the existing Session markers. Dead-runner

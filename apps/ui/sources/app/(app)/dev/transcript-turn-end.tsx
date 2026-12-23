@@ -5,6 +5,6 @@ import { TranscriptTurnEndSpecimen } from '@/components/dev/transcriptTurnEnd/Tr
 
 /** Dev-only: the real chat transcript with the "New" divider and turn-end duration lines over a local history. */
 export default function TranscriptTurnEndDevScreen(): React.ReactElement {
-  const params = useLocalSearchParams<{ stopped?: string }>();
-  return <TranscriptTurnEndSpecimen stopped={params.stopped === '1'} />;
+  const params = useLocalSearchParams<{ stopped?: string; cutOff?: string }>();
+  return <TranscriptTurnEndSpecimen stopped={params.stopped === '1'} cutOff={params.cutOff === '1'} />;
 }

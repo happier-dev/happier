@@ -9621,6 +9621,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       newDividerA11y: "Mensajes nuevos",
       workedFor: ({ duration }: { duration: string }) => `Trabajó ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `Se detuvo tras ${duration}`,
+      cutOff: "Esta respuesta se cortó porque la sesión se detuvo inesperadamente.",
     },
     transcriptLines: {
       screenChanged: "Cambio de pantalla",

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { Message } from '@happier-dev/session-core/messages';
 
@@ -19,8 +20,9 @@ const T0 = 1_763_546_280_000;
  * The real session transcript (ChatList over a local read-only history) in the ideas-1118-shell scene 2 states:
  * a turn that changed nothing ("Worked for 2m 05s" alone), the "New" divider at the read cursor, and a turn whose
  * line sits above its changes card ("Worked for 1m 12s"). `?stopped=1` ends the second turn cancelled, with no changes card, so its line is the last row.
+ * `?cutOff=1` ends it with its Session's process: a half answer and the notice below it.
  */
-function createMessages(withChanges: boolean): readonly Message[] {
+function createMessages(withChanges: boolean, cutOff: boolean): readonly Message[] {
   const persistedId = (id: string) => `devturnend${id}`;
   const user = (seq: number, text: string): Message => ({
     kind: 'user-text',
@@ -121,7 +123,9 @@ function createMessages(withChanges: boolean): readonly Message[] {
     ),
     agent(
       4,
-      'Done. Drafts survive a reload and an account switch, image attachments included. Each draft lives with its session in the device-local store, so nothing new is sent to the server.',
+      cutOff
+        ? 'I’ll add the attachments to the stored draft first. The composer keeps them next to the text, so the draft'
+        : 'Done. Drafts survive a reload and an account switch, image attachments included. Each draft lives with its session in the device-local store, so nothing new is sent to the server.',
     ),
     ...(withChanges ? [diff] : []),
   ];
@@ -143,9 +147,9 @@ function publishToSessionStore(messages: readonly Message[]) {
 }
 
 export function TranscriptTurnEndSpecimen(
-  props: Readonly<{ stopped: boolean }>,
+  props: Readonly<{ stopped: boolean; cutOff: boolean }>,
 ) {
-  const [messages] = React.useState(() => createMessages(!props.stopped));
+  const [messages] = React.useState(() => createMessages(!props.stopped && !props.cutOff, props.cutOff));
   const [session] = React.useState(() =>
     createSessionFixture({
       id: SESSION_ID,
@@ -175,15 +179,20 @@ export function TranscriptTurnEndSpecimen(
           {
             turnId: 'turn-2',
             initiator: 'user',
-            status: props.stopped ? 'cancelled' : 'completed',
+            status: props.cutOff ? 'failed' : props.stopped ? 'cancelled' : 'completed',
             startedAt: T0 + 180_000,
             updatedAt: T0 + 180_000 + (props.stopped ? 40_000 : 72_000),
             terminalAt: T0 + 180_000 + (props.stopped ? 40_000 : 72_000),
-            transcriptAnchors: {
+            // A lost host leaves its Turn's prompts, never where the answer ended.
+            transcriptAnchors: props.cutOff ? { startUserMessageSeq: 3, userMessageSeqs: [3] } : {
               startSeqInclusive: 3,
               endSeqInclusive: 5,
               finalAssistantMessageSeq: 4,
             },
+            ...(props.cutOff ? { lastRuntimeIssue: {
+              v: 1, scope: 'primary_session', status: 'failed', code: SESSION_HOST_LOST_TURN_ISSUE_CODE,
+              source: 'stream_error', occurredAt: T0 + 252_000,
+            } } : {}),
           },
         ],
       }),

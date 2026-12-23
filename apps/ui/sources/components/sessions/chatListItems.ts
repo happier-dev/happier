@@ -8,6 +8,7 @@ import type { TranscriptWorkflowRunStarts } from '@/sync/store/latestWorkerUpdat
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import { projectPendingTranscriptItems } from '@/components/sessions/transcript/items/projectPendingTranscriptItems';
 import type { PendingMessagesPresentationByRecipient } from '@/components/sessions/pending/pendingMessageVisualState';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type {
     ExternalSessionOperationProgressV1,
     ExternalSessionOperationSharedPresentationV1,
@@ -28,7 +29,9 @@ export type TranscriptMarker =
     | Readonly<{ type: 'screen-changed'; from: string; to: string }>
     | Readonly<{ type: 'machine-ready'; operationId: string; firstTurnLocalId: string; machineName: string; durationMs: number }>
     /** `joinsChanges`: the line sits directly above its turn's changes card, as one turn-end block. */
-    | Readonly<{ type: 'turn-end'; outcome: 'worked' | 'stopped'; durationMs: number; joinsChanges: boolean }>;
+    | Readonly<{ type: 'turn-end'; outcome: 'worked' | 'stopped'; durationMs: number; joinsChanges: boolean }>
+    /** The turn's host died mid-answer and could write nothing itself. */
+    | Readonly<{ type: 'turn-cut-off'; issue: SessionRuntimeIssueV1 }>;
 
 export type ChatListItem =
     | {

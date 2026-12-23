@@ -9461,6 +9461,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       newDividerA11y: "Nowe wiadomości",
       workedFor: ({ duration }: { duration: string }) => `Praca: ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `Zatrzymano po ${duration}`,
+      cutOff: "Ta odpowiedź została ucięta, ponieważ sesja niespodziewanie się zatrzymała.",
     },
     transcriptLines: {
       screenChanged: "Zmieniono ekran",

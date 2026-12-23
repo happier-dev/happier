@@ -9930,6 +9930,7 @@ localTailscale: {
       newDividerA11y: "新着メッセージ",
       workedFor: ({ duration }: { duration: string }) => `作業時間 ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `停止までの時間 ${duration}`,
+      cutOff: "セッションが予期せず停止したため、この回答は途中で切れました。",
     },
     transcriptLines: {
       screenChanged: "画面が変わりました",
