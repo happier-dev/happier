@@ -69,6 +69,7 @@ type MetricRead = Readonly<{
 
 type WidgetInputs = ReturnType<typeof readTelemetryWidgetInputs>;
 type TrendMetric = Extract<WidgetInputs['metric'], { source: 'trend' }>;
+type FiniteMetric = Exclude<WidgetInputs['metric'], TrendMetric>;
 type TrendResult = ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse>;
 const trendDecoder = new TextDecoder();
 const trendProjection: PluginUiResourceProjection<Readonly<{ result: TrendResult; readAtMs: number }>> = {
@@ -101,7 +102,7 @@ export function TelemetryMetricWidget(
   );
   return inputs.metric.source === 'trend'
     ? <TelemetryTrendMetric inputs={inputs} metric={inputs.metric} />
-    : <TelemetryFiniteMetric inputs={inputs} />;
+    : <TelemetryFiniteMetric inputs={inputs} metric={inputs.metric} />;
 }
 
 function TelemetryTrendMetric({ inputs, metric }: Readonly<{ inputs: WidgetInputs; metric: TrendMetric }>) {
@@ -150,8 +151,8 @@ function TelemetryTrendMetric({ inputs, metric }: Readonly<{ inputs: WidgetInput
   return <TelemetryMetricContent inputs={inputs} caption={finite.caption} state={state} retry={retry} />;
 }
 
-function TelemetryFiniteMetric({ inputs }: Readonly<{ inputs: WidgetInputs }>) {
-  const { metric, range, route, surface } = inputs;
+function TelemetryFiniteMetric({ inputs, metric }: Readonly<{ inputs: WidgetInputs; metric: FiniteMetric }>) {
+  const { range, route, surface } = inputs;
   const { state, caption, retry } = useTelemetryWidgetRead<MetricRead>({
     environment: inputs.environment,
     windowMs: TELEMETRY_WIDGET_RANGE_MS[range],

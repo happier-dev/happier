@@ -23,7 +23,7 @@ export const telemetryAccountRegressionActions = {
         ...databaseActionMetadata[TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1],
         scopes: ['global', 'machine'] as const,
         surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'] as const,
-        execution: { ...TELEMETRY_ACCOUNT_EXECUTION, invokingUi: true },
+        execution: { ...TELEMETRY_ACCOUNT_EXECUTION, invokingUi: true as const },
         inputSchema: regressionCompareInputSchema,
         resultSchema: regressionCompareResultSchema,
         async run(input: ProtocolActionSchemaInput<typeof regressionCompareInputSchema>, context: PluginAccountActionContext) {
@@ -35,7 +35,8 @@ export const telemetryAccountRegressionActions = {
                     ...address, ...(includeTelemetryFunnel ? { includeTelemetryFunnel } : {}),
                 }, { signal });
                 if (isPluginActionApprovalRequestCreated(detail)) throw new PluginError({ code: 'approval_required' });
-                if (!detail.ok) throw new PluginError({ code: detail.error, failureCause: detail.failureCause });
+                if (!detail.ok) throw new PluginError({ code: detail.error,
+                    failureCause: 'failureCause' in detail ? detail.failureCause : undefined });
                 return detail;
             };
             const { environment, targetLinks } = await readEnvironment();
