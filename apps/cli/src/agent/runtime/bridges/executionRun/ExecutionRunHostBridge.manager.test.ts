@@ -42,6 +42,7 @@ import {
   FeaturesResponseSchema,
   sealSavedSecretResourceStoredContentV1,
 } from '@happier-dev/protocol';
+import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structured/voiceAgentTurnV1';
 import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voice/sessionBinding';
 import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
@@ -141,7 +142,6 @@ const {
   readCredentials,
   readStoredCredentials,
   runtimeFactoryRef,
-  resolveReplaySeedDraft,
 } = vi.hoisted(() => {
   const runtimeFactoryRef: { current: TestRuntimeFactory | null } = { current: null };
   return {
@@ -157,7 +157,6 @@ const {
     readCredentials: vi.fn<() => Promise<Credentials | null>>(),
     readStoredCredentials: vi.fn<() => Promise<StoredCredentials | null>>(async () => null),
     runtimeFactoryRef,
-    resolveReplaySeedDraft: vi.fn(),
   };
 });
 
@@ -173,10 +172,6 @@ vi.mock('@/persistence', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/persistence')>(),
   readCredentials,
   readStoredCredentials,
-}));
-
-vi.mock('@/session/replay/resolveReplaySeedDraft', () => ({
-  resolveReplaySeedDraft,
 }));
 
 import { ExecutionRunHostBridge as ExecutionRunManager } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
@@ -3727,19 +3722,6 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     );
   }
 
-  function createReadyHandshakePromptEchoRuntime(): NativePromptRuntimeFactory {
-    let sendCount = 0;
-    return createPromptRuntime(
-      (runtime, _sessionId, prompt) => {
-        sendCount += 1;
-        runtime.emitMessage({
-          type: 'model-output',
-          fullText: sendCount === 1 ? 'READY' : `reply:${prompt}`,
-        });
-      },
-    );
-  }
-
   it('publishes the retained text result that a detached Agent produces on each input', async () => {
     const replies = ['Previous reply', 'New reply'];
     const observed: Promise<unknown>[] = [];
@@ -4058,53 +4040,90 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     }
   });
 
-  it('applies voice_agent prepareStartParams before starting replay-backed runs', async () => {
-    vi.mocked(readStoredCredentials).mockResolvedValue({
-      token: 'credential-token',
-      encryption: null,
+  it('uses the asking Account history for Voice start and reopen', async () => {
+    const sessionId = 'parent_session_1';
+    const requesterToken = 'voice-requester-token';
+    const ownerToken = 'voice-machine-account-token';
+    const serverUrl = 'http://voice-requester-home.test';
+    vi.mocked(readStoredCredentials).mockResolvedValue({ token: ownerToken, encryption: null });
+    const deliveredHistory: string[] = [];
+    const requesterHistory = 'requester-history';
+    const ownerHistory = 'owner-history';
+    const get = axios.get;
+    const originalGet = vi.isMockFunction(get) ? get.getMockImplementation()! : get;
+    const http = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const address = new URL(url);
+      const match = address.pathname.match(/^\/v[12]\/sessions\/(requester-history|owner-history)(.*)$/);
+      if (!match) return originalGet(url, config);
+      expect(address.origin).toBe(serverUrl);
+      const token = match[1] === requesterHistory ? requesterToken : ownerToken;
+      if (config?.headers?.Authorization !== `Bearer ${token}`) {
+        return { status: 403, data: { error: 'forbidden' }, headers: {} };
+      }
+      if (!match[2]) return { status: 200, data: { session: createSessionRecordFixture({
+        id: match[1], seq: 1, encryptionMode: 'plain',
+        metadata: JSON.stringify({ flavor: 'voice', path: defaultExecutionRunManagerTestCwd }),
+      }) } };
+      if (match[2] === '/messages') {
+        deliveredHistory.push(match[1]!);
+        return { status: 200, headers: {}, data: {
+          messages: [{ id: 'voice-message', seq: 1, createdAt: 1, content: { t: 'plain', v: {
+            role: 'user', content: { type: 'text', text: 'Earlier Voice turn.' },
+            meta: { happier: { kind: 'voice_agent_turn.v1', payload: VoiceAgentTurnV1Schema.parse({
+              v: 1, epoch: 4, role: 'user', voiceAgentId: 'earlier-voice', ts: 1,
+            }) } },
+          } } }],
+          hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+        } };
+      }
+      return { status: 200, data: { record: null } };
     });
-    vi.mocked(resolveReplaySeedDraft).mockResolvedValue({
-      status: 'seeded',
-      seedDraft: 'Replay seed summary',
-    } as never);
-
     const manager = createExecutionRunManager({
+      runtimeAccountId: 'machine-owner',
       parentProvider: TEST_PRIMARY_BACKEND_ID,
-      cwd: '/tmp/voice-agent-manager',
-      createRuntime: () => createReadyHandshakePromptEchoRuntime(),
+      cwd: process.cwd(),
+      createRuntime: () => createPromptEchoResumeRuntime(),
       sendAcp: async () => {},
-      getNowMs: () => 1_700_000_000_000,
     });
-
-    const started = await manager.start({
-      sessionId: 'parent_session_1',
+    const { executionRunStart, executionRunEnsureOrStart } = createExecutionRunRpcActionDeps({
+      manager,
+      context: { sessionId, cwd: process.cwd(), serverUrl, serverId: 'voice-requester-home',
+        readPromptCredentials: async () => ({ token: requesterToken, encryption: null }),
+        getServerFeaturesSnapshot: () => ({ status: 'ready',
+          features: FeaturesResponseSchema.parse({ features: { voice: { enabled: true } } }),
+        }) },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+    });
+    const request = {
       intent: 'voice_agent',
-      backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
-      instructions: 'Operator supplied context.',
-      permissionMode: 'read_only',
-      retentionPolicy: 'resumable',
-      runClass: 'long_lived',
-      ioMode: 'streaming',
-      bootstrapMode: 'ready_handshake',
-      replay: {
-        kind: 'voice_session.v1',
-        previousSessionId: 'sess_voice',
-        transcriptEpoch: 4,
-      },
-    } as any);
+      backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID }),
+      instructions: 'Listen.', permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'long_lived', ioMode: 'streaming',
+      chatModelId: 'chat', commitModelId: 'commit',
+      replay: { kind: 'voice_session.v1', previousSessionId: requesterHistory, transcriptEpoch: 4 },
+    } as const;
+    const context = { surface: 'voice', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const stopStartedRun = async (result: unknown) => {
+      expect(result).toMatchObject({ runId: expect.any(String) });
+      await manager.stop((result as { runId: string }).runId);
+    };
+    try {
+      await stopStartedRun(await executionRunStart!(sessionId, request, context));
+      expect(deliveredHistory).toEqual([requesterHistory]);
 
-    expect(resolveReplaySeedDraft).toHaveBeenCalledWith(expect.objectContaining({
-      cwd: '/tmp/voice-agent-manager',
-      source: {
-        kind: 'voice_session.v1',
-        previousSessionId: 'sess_voice',
-        transcriptEpoch: 4,
-      },
-    }));
-    expect(manager.get(started.runId)?.voiceAgentConfig).toMatchObject({
-      initialContextMode: 'first_turn',
-    });
-    expect(manager.get(started.runId)?.voiceAgentConfig?.initialContext).toContain('Replay seed summary');
+      deliveredHistory.length = 0;
+      await stopStartedRun(await executionRunEnsureOrStart!(sessionId, { start: request }, context));
+      expect(deliveredHistory).toEqual([requesterHistory]);
+
+      const other = { ...request, replay: { ...request.replay, previousSessionId: ownerHistory } };
+      await expect(executionRunStart!(sessionId, other, context)).resolves.toMatchObject({ ok: false, errorCode: 'forbidden' });
+      await expect(executionRunEnsureOrStart!(sessionId, { start: other }, context)).resolves.toMatchObject({ ok: false, errorCode: 'forbidden' });
+      expect(deliveredHistory).toEqual([requesterHistory]);
+    } finally {
+      await manager.dispose();
+      http.mockImplementation(originalGet);
+    }
   });
 
   it('emits a fresh public-state update when a resumable voice_agent run is ensured after stop', async () => {

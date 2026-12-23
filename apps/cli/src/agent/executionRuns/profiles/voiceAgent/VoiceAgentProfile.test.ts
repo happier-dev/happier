@@ -5,7 +5,7 @@ import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/mess
 import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structured/voiceAgentTurnV1';
 
 import { configuration, reloadConfiguration } from '@/configuration';
-import { writeCredentialsTokenOnlyForServerId } from '@/persistence';
+import { bindRequesterSessionCredentialScope } from '@/persistence';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -15,6 +15,7 @@ import { VoiceAgentProfile } from './VoiceAgentProfile';
 
 describe('VoiceAgentProfile', () => {
   const origin = 'http://voice-replay.test';
+  const requesterToken = 'voice-requester-token';
   let app: ReturnType<typeof Fastify>;
   let restoreHttp: (() => void) | undefined;
   const envKeys = ['HAPPIER_SERVER_URL', 'HAPPIER_HOME_DIR', 'HAPPIER_TOKEN', 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE'] as const;
@@ -25,7 +26,7 @@ describe('VoiceAgentProfile', () => {
     app = Fastify();
     home = await createTempDir('happier-voice-profile-');
     envScope = createEnvKeyScope(envKeys);
-    envScope.patch({ HAPPIER_SERVER_URL: origin, HAPPIER_HOME_DIR: home,
+    envScope.patch({ HAPPIER_SERVER_URL: 'http://installed-home.test', HAPPIER_HOME_DIR: home,
       HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined });
     reloadConfiguration();
   });
@@ -90,7 +91,15 @@ describe('VoiceAgentProfile', () => {
   });
 
   it('merges replay seed context and upgrades ready-handshake bootstraps to first-turn mode', async () => {
-    await writeCredentialsTokenOnlyForServerId(configuration.activeServerId, { token: 'credential-token' });
+    const promptCredentials = bindRequesterSessionCredentialScope({ token: requesterToken, encryption: null }, {
+      serverId: configuration.activeServerId, serverHttpBaseUrl: origin,
+    });
+    app.addHook('onRequest', async (request, reply) => {
+      if (request.headers.authorization !== `Bearer ${requesterToken}`) {
+        await reply.code(403).send({ error: 'forbidden' });
+      }
+    });
+    app.get('/v2/sessions/private-session', async (_request, reply) => reply.code(403).send({ error: 'forbidden' }));
     app.get('/v2/sessions/sess_voice', () => V2SessionByIdResponseSchema.parse({
       session: createSessionRecordFixture({
         id: 'sess_voice', seq: 2, encryptionMode: 'plain',
@@ -129,19 +138,23 @@ describe('VoiceAgentProfile', () => {
       replay: { kind: 'voice_session.v1', previousSessionId: 'sess_voice', transcriptEpoch: 4 },
     } satisfies Parameters<NonNullable<typeof VoiceAgentProfile.prepareStartParams>>[0]['request'];
 
-    const prepared = await VoiceAgentProfile.prepareStartParams?.({ cwd: '/tmp/voice-agent', request });
+    const prepared = await VoiceAgentProfile.prepareStartParams?.({ cwd: '/tmp/voice-agent', request, promptCredentials });
 
     expect(prepared?.initialContextMode).toBe('first_turn');
     expect(prepared?.initialContext).toMatch(/^Operator supplied context\.\n\n/);
     expect(prepared?.initialContext).toContain('Keep the earlier useful conversation.');
     expect(prepared?.initialContext).not.toContain('Discarded conversation');
 
+    await expect(VoiceAgentProfile.prepareStartParams?.({
+      cwd: '/tmp/voice-agent', promptCredentials, request: { ...request, replay: { ...request.replay, previousSessionId: 'private-session' } },
+    })).rejects.toMatchObject({ code: 'forbidden' });
+
     // The same real reader cannot seed a different epoch or unavailable source.
     await expect(VoiceAgentProfile.prepareStartParams?.({
-      cwd: '/tmp/voice-agent', request: { ...request, replay: { ...request.replay, transcriptEpoch: 9 } },
+      cwd: '/tmp/voice-agent', promptCredentials, request: { ...request, replay: { ...request.replay, transcriptEpoch: 9 } },
     })).resolves.toBeUndefined();
     await expect(VoiceAgentProfile.prepareStartParams?.({
-      cwd: '/tmp/voice-agent', request: { ...request, replay: { ...request.replay, previousSessionId: 'missing-session' } },
+      cwd: '/tmp/voice-agent', promptCredentials, request: { ...request, replay: { ...request.replay, previousSessionId: 'missing-session' } },
     })).resolves.toBeUndefined();
   });
 });

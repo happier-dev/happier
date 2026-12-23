@@ -248,7 +248,7 @@ type ExecuteBoundedRun = (args: {
 }) => Promise<void>;
 
 /** Caller lifetime, role resolution and prompt credentials belong to host composition only,
- * never a profile hook or backend start request. */
+ * outside the request passed to a profile hook or backend. */
 export function omitExecutionRunRoleCompositionContext(
   params: ExecutionRunManagerStartParams,
 ): Omit<ExecutionRunManagerStartParams,

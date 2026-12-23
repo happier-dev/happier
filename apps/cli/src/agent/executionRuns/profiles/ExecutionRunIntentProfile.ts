@@ -147,6 +147,8 @@ export type ExecutionRunProfilePrepareStartParams = Readonly<{
   capturedScmComparison?: CapturedScmComparison;
   /** Requester settings captured by the host for named task admission. */
   accountSettings?: NonNullable<import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunManagerStartParams['accountSettings']>;
+  /** Host-scoped credentials captured at Run admission, never caller-authored input. */
+  promptCredentials?: import('@/persistence').StoredCredentials;
   /** Explicit selections at ingress, before the host resolves defaults and inheritance. */
   hasExplicitReviewRunnerBinding?: boolean;
   /** Trusted host scope, independent of caller-authored intent input. */

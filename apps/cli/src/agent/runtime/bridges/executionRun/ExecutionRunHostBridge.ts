@@ -396,6 +396,7 @@ async function prepareExecutionRunManagerStartParams(
     sessionId: params.sessionId,
     request: omitExecutionRunRoleCompositionContext(params) as unknown as ExecutionRunStartRequest,
     hasExplicitReviewRunnerBinding,
+    ...(params.intent === 'voice_agent' ? { promptCredentials: params.promptCredentials } : {}),
     ...(preparedReviewScmScope ? { preparedReviewScmScope } : {}),
     ...(params.accountSettings ? { accountSettings: params.accountSettings } : {}),
     cwd,

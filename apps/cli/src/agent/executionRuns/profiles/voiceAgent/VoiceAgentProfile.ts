@@ -3,8 +3,7 @@ import type { ExecutionRunIntentProfile } from '../ExecutionRunIntentProfile';
 import { configuration } from '@/configuration';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { VoiceAgentError } from '@/agent/voice/agent/voiceAgentTypes';
-import { readStoredCredentials } from '@/persistence';
-import type { ReplaySeedDraftResolution } from '@/session/replay/resolveReplaySeedDraft';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 function isVoiceSessionReplay(value: unknown): value is Extract<ExecutionRunReplaySeedRequest, { kind: 'voice_session.v1' }> {
   return Boolean(
@@ -19,15 +18,15 @@ export const VoiceAgentProfile: ExecutionRunIntentProfile = {
   intent: 'voice_agent',
   transcriptMaterialization: 'none',
   buildPrompt: (params) => params.instructions,
-  prepareStartParams: async ({ request, cwd }) => {
+  prepareStartParams: async ({ request, cwd, promptCredentials: credentials }) => {
     if (!isVoiceSessionReplay(request.replay)) {
       return undefined;
     }
     const replay = request.replay;
 
-    const credentials = await readStoredCredentials().catch(() => null);
-    if (!credentials) {
-      return undefined;
+    const home = credentials?.requesterSessionCredentialScope;
+    if (!credentials || !home) {
+      throw new VoiceAgentError('requester_account_context_unavailable', 'Voice replay requires the asking Account');
     }
 
     // Catalog registration remains cold; replay reaches Session runtime only
@@ -35,7 +34,7 @@ export const VoiceAgentProfile: ExecutionRunIntentProfile = {
     const { resolveReplaySeedDraft } = await import('@/session/replay/resolveReplaySeedDraft');
     const replayStrategy =
       replay.strategy === 'summary_plus_recent' ? 'summary_plus_recent' : 'recent_messages';
-    const replaySeed = await resolveReplaySeedDraft({
+    const replaySeed = await runWithServerHttpBaseUrl(home.serverHttpBaseUrl, () => resolveReplaySeedDraft({
       credentials,
       cwd,
       source: {
@@ -51,15 +50,13 @@ export const VoiceAgentProfile: ExecutionRunIntentProfile = {
           : configuration.replaySeedMaxChars,
       candidateLimit: configuration.replaySeedCandidateLimit,
       summaryRunner: replay.summaryRunner ?? null,
-    }).catch((): ReplaySeedDraftResolution => ({ status: 'unavailable' }));
+      summaryExecution: { credentials },
+    }));
 
     if (replaySeed.status === 'summary_refused') {
       throw new VoiceAgentError(replaySeed.code, replaySeed.message);
     }
 
-    // A voice run seeds when there is something to seed with. Both an empty
-    // source and a failed retrieval leave the run unseeded here; only the
-    // Agent transition needs to tell them apart.
     if (replaySeed.status !== 'seeded') {
       return undefined;
     }
