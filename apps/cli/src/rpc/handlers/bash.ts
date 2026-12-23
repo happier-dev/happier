@@ -148,7 +148,8 @@ export function registerBashHandler(
             }
             if (context?.signal.aborted) return cancelled;
         } catch { return context?.signal.aborted ? cancelled : unavailable; }
-        logger.debug('Shell command request:', data.command);
+        // Commands can hold secrets: log that one was requested and its size, never its text.
+        logger.debug('Shell command request:', { commandLength: typeof data.command === 'string' ? data.command.length : 0, argc: data.argv?.length });
         const attribution = context?.localActionContext?.requesterWorkAttributionV1;
 
         // Validate cwd if provided
@@ -326,7 +327,8 @@ export function registerBashHandler(
             logger.debug('Shell command failed:', {
                 success: false,
                 exitCode: result.exitCode,
-                error: result.error,
+                // The error message of a failed shell command includes the command text.
+                errorCode: execError.code,
                 stdoutLen: result.stdout.length,
                 stderrLen: result.stderr.length
             });
