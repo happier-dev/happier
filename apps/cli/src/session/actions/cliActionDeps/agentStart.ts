@@ -22,7 +22,7 @@ export function createCliAgentStartContext(
     readReadyAccountRoleOverrides: (signal?: AbortSignal) => ReturnType<typeof readPreparedAccountRoleOverrides>;
     readRoleSources: RoleSourceReader;
     resolveActionCallerSession: (context: ActionExecutorContext, readPause?: boolean) => ReturnType<typeof resolveCliActionCallerSession>;
-    readWorkflowActionStartContext?: (context: ActionExecutorContext) => Promise<ActionExecutorContext['agentStartContext'] | null>;
+    readWorkflowActionStartContext?: NonNullable<ActionExecutorDeps['resolveAgentStartContext']>;
   }>,
   readEffectiveDeps: () => ActionExecutorDeps,
 ): NonNullable<ActionExecutorDeps['resolveAgentStartContext']> {

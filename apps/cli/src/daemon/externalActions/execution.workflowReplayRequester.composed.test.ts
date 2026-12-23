@@ -5,7 +5,9 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import fastify from 'fastify';
 import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
-import { ApprovalRequestV2Schema, FeaturesResponseSchema, ResolvedRoleV1Schema } from '@happier-dev/protocol';
+import { ApprovalRequestV2Schema, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, FeaturesResponseSchema, ResolvedRoleV1Schema } from '@happier-dev/protocol';
+import { buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
@@ -52,6 +54,9 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointSto
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@/daemon/workflows/workflowRunStorageClient';
 import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from '@/daemon/workflows/workflowRunStorage.testkit';
+import { createWorkflowActionContextResolver } from '@/daemon/workflows/workflowActionContext';
+import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMachineTransport';
+import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createDaemonExternalActionExecution, createRequesterAccountOperationContext } from './execution';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from './daemonExternalActionTargetResolver';
 
@@ -59,12 +64,16 @@ const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
   import('@/plugins/projection/registry/builtIn/locators.testkit')
 ));
 vi.mock('node:fs', async importOriginal => createBundledPluginPublicationFsFixture(await importOriginal<typeof import('node:fs')>()));
-type NativeRunOptions = Readonly<{ projectLaunchContext?: Readonly<{ requester?: Readonly<{ bootstrap: AdmittedRequesterSessionBootstrap }> }> }>;
-const nativeRun = await vi.hoisted(async () => ({ work: undefined as ((options: NativeRunOptions) => Promise<void>) | undefined }));
+type NativeRunOptions = Readonly<{ reviewVerification?: unknown;
+  readApprovalProfileSelection?: () => Readonly<{ approvalProfileId: string | null; approvalProfileTeamOrGroupDerived: boolean }>;
+  projectLaunchContext?: Readonly<{ requester?: Readonly<{ bootstrap: AdmittedRequesterSessionBootstrap }> }> }>;
+const nativeRun = await vi.hoisted(async () => ({ work: undefined as ((options: NativeRunOptions) => Promise<void>) | undefined,
+  started: [] as NativeRunOptions[] }));
 // The vendor process is the boundary. The installed Machine receiver still admits the nested Run.
 vi.mock('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime', () => ({
   createExecutionRunBridgeRuntime: (options: NativeRunOptions) => {
     const work = nativeRun.work;
+    nativeRun.started.push(options);
     return createTestExecutionRunHostRuntime(work ? { onSendPrompt: () => work(options) } : {});
   },
 }));
@@ -110,6 +119,17 @@ const custodyCases = [
   // The Role was deleted after acceptance: only the accepted snapshot still defines it.
   { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', frozenRole: true },
   { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1, frozenRole: true },
+  // A profile inherited from a Team may only tighten the person's own rules, so the Run must record where it came from.
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1, profileFrom: 'Team' },
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1, profileFrom: 'step' },
+  // The same inheritance on a plain background Start that nobody had to approve.
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', ask: false },
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', ask: false, profileFrom: 'Team' },
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', ask: false, profileFrom: 'step' },
+  // A profile that was deleted since protects nothing, so nothing starts.
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', ask: false, profileFrom: 'deleted' },
+  // A verification step keeps its link to the Review it verifies.
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1, verifies: true },
   // The Run outlives its approval and reads its Provider connection afterwards. However it ends, nothing is kept.
   { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1, runEnds: 'completed' },
   { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1, runEnds: 'failed' },
@@ -121,12 +141,18 @@ const custodyCases = [
 ] as const;
 
 it.each(custodyCases)(
-  'replays an approved native Workflow Run start with the Run requester custody, never the installed credential ($custody, signed Start: $signedStart, normalized Ask: $normalizedAsk, approved: $approvedAction, frozen Role: $frozenRole, Run ends: $runEnds)',
+  'replays an approved native Workflow Run start with the Run requester custody, never the installed credential ($custody, signed Start: $signedStart, normalized Ask: $normalizedAsk, approved: $approvedAction, frozen Role: $frozenRole, Run ends: $runEnds, profile from: $profileFrom, Ask: $ask, verifies: $verifies)',
   async (scenario) => {
     const { custody, signedStart } = scenario;
     const normalizedAsk = 'normalizedAsk' in scenario ? scenario.normalizedAsk : undefined;
     const approvedActionId = 'approvedAction' in scenario ? scenario.approvedAction : EXECUTION_RUN_START_ACTION_ID_V1;
     const nestedReview = approvedActionId === REVIEW_START_ACTION_ID_V1;
+    const profileFrom = 'profileFrom' in scenario ? scenario.profileFrom : undefined;
+    const approvalProfileId = profileFrom === 'step' ? 'step-profile' : profileFrom === 'deleted' ? 'deleted-profile' : profileFrom ? 'team-profile' : undefined;
+    const verifiedRound = 'verifies' in scenario ? { reviewId: 'verified-review', roundOrdinal: 1 } : undefined;
+    // These Starts reach the daemon's own Machine registration instead of a stand-in receiver.
+    const realMachine = nestedReview || 'ask' in scenario;
+    nativeRun.started.length = 0;
     const frozenRole = 'frozenRole' in scenario ? ResolvedRoleV1Schema.parse({ roleId: 'accepted-role', name: 'Accepted role',
       instructions: roleInstructionsFromTextV1('Work as accepted.'), enabled: true, workspaceWrites: 'deny', secondOpinion: 'off',
       runsAs: { kind: 'background_run', intent: nestedReview ? 'review' : 'delegate' } }) : undefined;
@@ -165,7 +191,16 @@ it.each(custodyCases)(
       // An approved Review reads its own accepted Run, which Home serves only with Workflows on.
       const features = FeaturesResponseSchema.parse({ ...home, features: { ...home.features,
         automations: { enabled: true }, workflows: { enabled: true } } });
-      registerPlainArtifactRoutes(app, 'owner');
+      const asked: string[] = [];
+      app.addHook('onResponse', async (request, reply) => {
+        if (request.method === 'POST' && request.url === '/v1/artifacts' && reply.statusCode === 200) asked.push(request.url);
+      });
+      const artifacts = registerPlainArtifactRoutes(app, 'owner');
+      for (const profileId of ['team-profile', 'step-profile']) {
+        const profile = { kind: 'approval-profile.v1' as const, profile: { name: profileId, actions: { 'deployments.deploy': { enabled: false } } } };
+        artifacts.seed(profileId, encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(profile)),
+          encodePlainArtifactStoredContent({ body: JSON.stringify(profile) }));
+      }
       app.get('/v1/features', async () => features);
       app.get('/v1/machines/:machineId/access', async () => createMachineAccessReadFixture({
         machineId, custodianAccountId: 'owner', effectiveAccessClass: 'full' }));
@@ -186,8 +221,8 @@ it.each(custodyCases)(
       const runOwnerAccountId = custody === 'a Run owned by another Account' ? 'mallory' : 'owner';
       const requestId = `${runId}/review/0`;
       const starter = { requestRef: 'workflow-invocation', requester: { serverId: homeId, accountId: 'owner' } };
-      const cwd = nestedReview ? join(homeDir, 'reviewed-repository') : '/repo';
-      if (nestedReview) {
+      const cwd = realMachine ? join(homeDir, 'reviewed-repository') : '/repo';
+      if (realMachine) {
         mkdirSync(cwd);
         execFileSync('git', ['init', '--quiet', cwd]);
         execFileSync('git', ['-C', cwd, '-c', 'user.name=Review fixture', '-c', 'user.email=review@example.invalid',
@@ -216,10 +251,11 @@ it.each(custodyCases)(
       const authoredInput = nestedReview ? { target: { kind: 'detached' }, cwd, scope: 'repository',
         reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null,
           ...(frozenRole ? { roleId: frozenRole.roleId } : runEnds === 'refused' ? { roleId: 'never-accepted' } : {}) }],
+        ...(verifiedRound ? { reviewRound: verifiedRound, reviewReviewerId: 'step-2-reviewer-1', reviewRoundSettlement: 'workflow' } : {}),
         instructions: 'Presented to the Workflow' }
-        : { sessionId: null, intent: 'delegate', ...(frozenRole ? { roleId: frozenRole.roleId } : {}),
+        : { sessionId: null, intent: 'ask' in scenario ? 'task' : 'delegate', ...('ask' in scenario ? { connectedServices: null } : {}), ...(frozenRole ? { roleId: frozenRole.roleId } : {}),
         backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
-        instructions: normalizedAsk ? 'Presented to the Workflow' : 'Review the pinned change', permissionMode: normalizedAsk ? 'read-only' : 'read_only', retentionPolicy: 'resumable',
+        instructions: normalizedAsk ? 'Presented to the Workflow' : 'Review the pinned change', permissionMode: normalizedAsk ? 'read-only' : 'read_only', retentionPolicy: 'ask' in scenario ? 'ephemeral' : 'resumable',
         runClass: 'bounded', ioMode: 'request_response' };
       const spec = await loadActionSpecAsync(approvedActionId);
       const input = normalizedAsk
@@ -229,16 +265,21 @@ it.each(custodyCases)(
         expect('permissionMode' in authoredInput && authoredInput.permissionMode).toBe('read-only');
         expect(input).toMatchObject({ permissionMode: 'read_only' });
       }
+      const round = { kind: 'result', producer: { blockId: 'prepare', scope: { kind: 'current' } }, path: ['reviewRound'] };
       const definition = { version: 1, inputs: [], defaults: {}, blocks: [
-        { kind: 'action', id: 'review', actionId: approvedActionId, input: {} } ] };
+        ...(verifiedRound ? [{ kind: 'action', id: 'prepare', actionId: 'review.prepare_round', input: {} }] : []),
+        { kind: 'action', id: 'review', actionId: approvedActionId, input: verifiedRound ? { reviewRound: round } : {},
+          ...(verifiedRound ? { reviewVerification: round } : {}) } ] };
       const acceptedInput = { startedBy: 'user', authoredDefinition: definition, definition,
-        materializedLeaves: [{ sourceKey: '$root', blockId: 'review', kind: 'action', selection: {},
+        materializedLeaves: [{ sourceKey: '$root', blockId: 'review', kind: 'action', selection: profileFrom === 'step' ? { approvalProfileId } : {},
           authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' }, actionId: approvedActionId,
           ...(frozenRole ? { inputRoles: { [frozenRole.roleId]: frozenRole } } : {}),
           actionInput: {}, actionContract: { inputSchema: { type: 'object' }, outputSchema: {} } }],
         frozenChildren: {}, workDepth: 0, metadata: null, inputs: {}, machineId, executionTarget: { kind: 'session' },
         workspaceTarget: { project: { machineId, directory: cwd, checkoutRootPath: cwd } },
-        source: { kind: 'inline' }, origin: { kind: 'direct', authenticatedStarterV1: starter },
+        source: { kind: 'inline' }, origin: { kind: 'direct', authenticatedStarterV1: starter,
+          ...(profileFrom ? { actionPolicy: { authority: 'account_automation', approvalProfileId: profileFrom === 'deleted' ? approvalProfileId : 'team-profile',
+            approvalProfileTeamOrGroupDerived: true } } : {}) },
         authorization: { admittedPermissionCeiling: 'read-only', principal: { kind: 'host' },
           ...(startRoot ? { externalActionExecutionAuthorization: startRoot } : {}) } };
       expect(WorkflowAcceptedSnapshotV1Schema.safeParse(acceptedInput)).toMatchObject({ success: true });
@@ -247,10 +288,11 @@ it.each(custodyCases)(
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: runOwnerAccountId, runId }, acceptedSnapshot: accepted }));
       const runStorage = createWorkflowRunStorageTestkit({ runId, accountId: runOwnerAccountId, machineId,
         state: 'running', origin: { kind: 'direct' }, acceptedEnvelope });
+      const reviewOrdinal = verifiedRound ? '1' : '0';
       const progressEnvelope = (approvalArtifactId?: string) =>
         serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
         binding: { v: 1, purpose: 'invocation_progress', accountId: runOwnerAccountId, runId, recordId: 'review', sequence: '1',
-          parentRecordId: 'root', memberOrdinal: '0', attempt: '0' }, progress: { kind: 'happier.workflow-progress.v1',
+          parentRecordId: 'root', memberOrdinal: reviewOrdinal, attempt: '0' }, progress: { kind: 'happier.workflow-progress.v1',
           blockKind: 'action', invocationPath: { blockId: 'review', scope: [] }, attempt: '0',
           logicalInvocationRecordId: 'review', execution: { kind: 'action', actionId: approvedActionId,
             actionRequestId: normalizedAsk === 'recorded by another step' ? `${runId}/other/0` : requestId,
@@ -267,7 +309,7 @@ it.each(custodyCases)(
           progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', attempt: '0',
             invocationPath: { blockId: '$root', scope: [] }, logicalInvocationRecordId: 'root' } })) } });
       await runStorage.execute({ operation: 'invocations.admit', runId, parentAttempt: 0, expectedRevision: runStorage.run().revision,
-        checkpointEnvelope, invocations: [{ id: 'review', sequence: '1', parentRecordId: 'root', memberOrdinal: '0',
+        checkpointEnvelope, invocations: [{ id: 'review', sequence: '1', parentRecordId: 'root', memberOrdinal: reviewOrdinal,
           contentEnvelope: progressEnvelope() }] });
       app.post(WORKFLOW_RUN_STORAGE_HTTP_PATH, async (request, reply) => {
         const operation = request.body as WorkflowRunStorageTestkitOperation & { activeOrPendingCustody?: boolean };
@@ -303,8 +345,8 @@ it.each(custodyCases)(
           targetSessionId: null, context: { surface: 'agent', authority: 'account_automation', actionCaller: caller,
             serverId, serverIdentityId: homeId, runtimeAccountId: 'owner', actionRequestId: requestId,
             executionRunWorkflowRunId: runId, agentStartWorkDepth: 1, callerPermissionMode: 'read-only',
-            executionRunTargetMachineId: machineId,
-            ...(nestedReview ? { externalActionTarget: { ...machineTarget, project: { machineId, directory: cwd } } } : {}),
+            executionRunTargetMachineId: machineId, ...(approvalProfileId ? { approvalProfileId } : {}),
+            ...(realMachine ? { externalActionTarget: { ...machineTarget, project: { machineId, directory: cwd } } } : {}),
             // The installed ingress signs the exact bound input of a signed Run's step, as executeExternalAction does.
             ...(startRoot ? { externalActionExecutionAuthorization: startRoot, externalActionTarget: machineTarget,
               signExternalActionApprovalInput: ({ actionId, input: approvedInput, target, requesterConfirmation, sessionTargetsV1 }) =>
@@ -341,7 +383,7 @@ it.each(custodyCases)(
         const machineCalls: Array<{ method: string; request: unknown; rpcContext?: Record<string, unknown>;
           localActionContext?: Record<string, unknown>; answer?: unknown }> = [];
         // The nested Start reaches the daemon's own Machine registration, which decides requester custody.
-        const machineRpc = nestedReview
+        const machineRpc = realMachine
           ? new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain' }) : undefined;
         const machineRegistration = machineRpc ? registerMachineRpcHandlers({ rpcHandlerManager: machineRpc,
           handlers: { spawnSession: async () => ({ type: 'success', sessionId: 'unused' }), stopSession: async () => true,
@@ -353,7 +395,7 @@ it.each(custodyCases)(
         endMachine = async () => await machineRegistration?.dispose();
         const projectionRpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain' });
         const relayed: string[] = [];
-        if (nestedReview) {
+        if (realMachine) {
           registerDaemonContributionRegistryProjectionHandler(projectionRpc);
           // Home relays the Agent CLI check back to this Machine; the installed CLI is the boundary.
           vi.spyOn(machineRpcTransport, 'callMachineRpc').mockImplementation(async request => {
@@ -369,6 +411,9 @@ it.each(custodyCases)(
         // dispatchExecutionRunRpcAction.ts project_requester_credentials_unavailable).
         const invokeLocalMachineAction = vi.fn(async (method: string, request: unknown,
           options?: Readonly<{ rpcContext?: Record<string, unknown>; localActionContext?: Record<string, unknown> }>) => {
+          // Only the host's own context may say what was inherited; the same claim in a request is ignored.
+          if (profileFrom === 'step' && method === SESSION_RPC_METHODS.EXECUTION_RUN_START) request = { ...request as object,
+            approvalProfileTeamOrGroupDerived: true };
           const call: (typeof machineCalls)[number] = { method, request, ...(options?.rpcContext ? { rpcContext: options.rpcContext } : {}),
             ...(options?.localActionContext ? { localActionContext: options.localActionContext } : {}) };
           machineCalls.push(call);
@@ -440,6 +485,62 @@ it.each(custodyCases)(
           externalActionTranscriptFollowLeaseRegistry: null,
         });
 
+        const recordedProfile = [{ approvalProfileId: approvalProfileId ?? null, approvalProfileTeamOrGroupDerived: profileFrom === 'Team' }];
+        if ('ask' in scenario) {
+          // The step without an Ask, wired as the daemon wires a claimed Run: its requester's own executor and transport.
+          const attribution = { serverId, accountId: 'owner', machineId, installationId: installation.installationId };
+          const claimed = createWorkflowRunMachineTransport({ runId, credentials: runRequester, requesterWorkAttributionV1: attribution,
+            machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', role: 'use', machineId, installationId: installation.installationId } as never,
+            boundary: { serverId, serverHttpBaseUrl: endpoint, happyHomeDir: configuration.happyHomeDir, getObservedServerIdentityId: () => homeId },
+            isCurrent: async () => true, signal: replaySignal.signal,
+            transport: { machineId, invoke: (method, request, options) => invokeLocalMachineAction(method, request, options as never) } });
+          endMachine = async () => { await machineRegistration?.dispose(); await claimed.dispose(); };
+          const startUnasked = (stepInput: unknown, stepRequestId: string) => runWithServerHttpBaseUrl(endpoint, async () => {
+            const savedSecretOperationContext = await claimed.resolveSavedSecretOperationContext();
+            if (!savedSecretOperationContext) throw new Error('Expected the claimed Run requester');
+            const executor = createCliActionExecutorFromCredentials({ credentials: runRequester, serverId, serverApiUrl: endpoint, machineId,
+              savedSecretOperationContext, accountPluginActions: true, machineActionDirectTargetTransport: claimed.transport,
+              externalActionMachineInstallationId: installation.installationId, externalActionMachineRequestPrivateKey: installation.privateKey,
+              serverIdentityId: homeId, workflowAcceptedAuthorizationCurrentness: async () => true, pluginActionExecutionOwner: 'current_process' });
+            const resolveContext = createWorkflowActionContextResolver(async () => ({ agentStartPolicySnapshot: {
+              policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 4, allowLists: undefined } }) as never, attribution,
+              claimed.resolveActionRequesterContext);
+            return executor.execute(approvedActionId, stepInput, {
+              ...await resolveContext({ runId, source: accepted.source, workDepth: 0, authorization: accepted.authorization,
+                workspace: accepted.workspaceTarget.project, origin: accepted.origin, signal: replaySignal.signal,
+                ...(profileFrom === 'step' ? { approvalProfileId } : {}) }),
+              actionRequestId: stepRequestId, agentStartWorkDepth: 1, serverId, serverIdentityId: homeId });
+          });
+          const direct = await startUnasked(input, requestId);
+          const directEvidence = JSON.stringify({ direct, machineCalls: machineCalls.map(call => ({ method: call.method, answer: call.method === SESSION_RPC_METHODS.EXECUTION_RUN_START ? call.answer : undefined })) });
+          if (profileFrom === 'deleted') {
+            expect(direct, directEvidence).toMatchObject({ ok: false, errorCode: 'approval_profile_unavailable',
+              error: expect.stringContaining('deleted-profile'), details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+            expect(machineCalls.some(call => call.method === SESSION_RPC_METHODS.EXECUTION_RUN_START), directEvidence).toBe(false);
+            expect(nativeRun.started).toEqual([]);
+            return;
+          }
+          expect(direct, directEvidence).toMatchObject({ ok: true });
+          expect(nativeRun.started.map(run => run.readApprovalProfileSelection?.()), directEvidence).toEqual(recordedProfile);
+          if (profileFrom === 'Team') {
+            // Naming a profile is a choice, even the inherited one: it needs a person, at the first host and at the receiver.
+            const inherited = machineCalls.find(call => call.method === SESSION_RPC_METHODS.EXECUTION_RUN_START)!;
+            for (const [index, chosen] of ['step-profile', 'team-profile'].entries()) {
+              const receiver = await invokeLocalMachineAction(SESSION_RPC_METHODS.EXECUTION_RUN_START,
+                { ...inherited.request as object, approvalProfileId: chosen },
+                { ...(inherited.rpcContext ? { rpcContext: inherited.rpcContext } : {}),
+                  localActionContext: { ...inherited.localActionContext, actionRequestId: `${runId}/review/${index + 1}` } });
+              expect(receiver, chosen).toMatchObject({ ok: false, errorCode: 'approvals_not_supported',
+                details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+              const asksBefore = asked.length;
+              const waiting = startUnasked({ ...input as object, approvalProfileId: chosen }, `${runId}/review/${index + 3}`);
+              void waiting.catch(() => undefined);
+              await vi.waitFor(() => expect(asked.length, chosen).toBe(asksBefore + 1), { timeout: 10_000 });
+            }
+            expect(nativeRun.started).toHaveLength(1);
+          }
+          return;
+        }
         const replayed = await runWithServerHttpBaseUrl(endpoint, () => createExternal(installed)
           .replayApprovedApprovalRequest({ artifactId, signal: replaySignal.signal, callerAuthority: 'present_user' }));
         approvalAnswered.resolve();
@@ -468,6 +569,8 @@ it.each(custodyCases)(
           // The real owner opened the Run's admitted invocation from Home before admitting its requester.
           expect(runStorage.operations(), evidence).toEqual(expect.arrayContaining(['get', 'invocations.get']));
           expect(settled, evidence).toMatchObject({ status: 'executed', execution: { ok: true } });
+          if (profileFrom) expect(nativeRun.started.map(run => run.readApprovalProfileSelection?.()), evidence).toEqual(recordedProfile);
+          if (verifiedRound) expect(nativeRun.started.map(run => run.reviewVerification), evidence).toEqual([{ reviewId: 'verified-review', verify: true }]);
           if (runEnds) {
             const requester = starts[0]!.rpcContext!.requesterSessionBootstrap as AdmittedRequesterSessionBootstrap;
             const scope = { happyHomeDir: configuration.happyHomeDir, serverId, machineId, installationId: installation.installationId, scopeId: runId,

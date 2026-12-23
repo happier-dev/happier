@@ -1534,6 +1534,8 @@ export type { ApprovalQueueListItemV1, ApprovalQueueQueryPlanV1, ApprovalQueueLi
 type ExecutionRunActionOptions = Readonly<{
   approvalProfileId?: string | null;
   approvalProfileTeamOrGroupDerived?: boolean;
+  /** The executor wrote the inherited profile into this request; the caller named none. */
+  approvalProfileInherited?: true;
   serverId?: string | null;
   surface?: ActionExecutorContext['surface'];
   callerInputConstraints?: ActionExecutorContext['callerInputConstraints'];
@@ -2606,7 +2608,10 @@ export type ActionExecutorDeps = Readonly<{
       freshSessionTarget?: AgentExecutionTargetV1;
       freshSessionHasAuthoredModel?: true;
       attachedReviewRoleId?: string;
-    }>) => Promise<AgentStartContextV1 | ReturnType<typeof actionStartTargetUnavailableV1> | null>;
+    }>) => Promise<(AgentStartContextV1 & Readonly<{
+      /** Approval replay only: facts of the accepted Workflow step the Ask doesn't record. */
+      acceptedStep?: Pick<ActionExecutorContext, 'approvalProfileTeamOrGroupDerived' | 'reviewVerification'>;
+    }>) | ReturnType<typeof actionStartTargetUnavailableV1> | null>;
   /** Live Session role owner; checked again after deferred approval/prepared invocation. */
   getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
   /**

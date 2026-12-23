@@ -4481,7 +4481,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (admittedStart && ctx.actionCaller?.kind === 'workflowRun' && ctx.approvedActionReplay && !ctx.agentStartContext) {
       const accepted = await resolveActionAgentStartContextV1(deps, ctx);
       if (accepted && 'ok' in accepted) return classifyExecutionRunStartPreDispatchFailure(actionId, accepted);
-      if (accepted) ctx = { ...ctx, agentStartContext: accepted };
+      if (accepted) {
+        const { acceptedStep, ...agentStartContext } = accepted;
+        ctx = { ...ctx, ...acceptedStep, agentStartContext };
+      }
     }
     const admittedWorkflowLeafDepth = admittedStart?.workDepth;
     const admittedWorkflowLeafStart = admittedWorkflowLeafDepth !== undefined;

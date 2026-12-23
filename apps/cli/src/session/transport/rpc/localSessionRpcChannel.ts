@@ -70,7 +70,7 @@ type LocalCallerAuthority = 'present_user' | 'account_automation';
 /** Admitted facts only: Account credential material and callable services are not transport fields. */
 export type LocalSessionRpcActionContext = Readonly<Pick<RpcLocalActionContext,
   'surface' | 'authority' | 'actionCaller' | 'actionRequestId' | 'callerPermissionMode' | 'causalPermissionAuthority'
-  | 'agentStartContext' | 'startedCrewRunRow' | 'startedCrewRunRole' | 'agentStartWorkDepth' | 'agentStartWorkspaceWrites' | 'sessionAgentSpawnPolicyV1'
+  | 'agentStartContext' | 'startedCrewRunRow' | 'startedCrewRunRole' | 'agentStartWorkDepth' | 'agentStartWorkspaceWrites' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'sessionAgentSpawnPolicyV1'
   | 'executionRunWorkflowRunId' | 'executionRunWorkflowScope' | 'requesterWorkAttributionV1' | 'authenticatedLocalRootCustody'>>;
 const LOCAL_ROUTE_CREDENTIAL_KINDS: ReadonlySet<AuthTokenKind> = new Set(['account', 'account_directory', 'terminal']);
 

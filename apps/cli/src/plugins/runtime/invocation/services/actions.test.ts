@@ -342,6 +342,7 @@ describe('plugin invocation ActionsService', () => {
 
     it('uses the current Run attachment once per new Action and detaches without inheriting the Session profile', async () => {
         let approvalProfileId: string | null = 'ask-backends';
+        let profileForbids = false;
         let reads = 0;
         let sessionReads = 0;
         let effects = 0;
@@ -363,7 +364,8 @@ describe('plugin invocation ActionsService', () => {
                 ...createUnavailableActionTransportDeps(),
                 readActionApprovalProfileId: async () => { sessionReads++; return { approvalProfileId: 'ask-backends', approvalProfileTeamOrGroupDerived: false }; },
                 readApprovalProfile: () => ({ profile: { id: 'ask-backends', name: 'Ask before listing',
-                    actions: { 'agents.backends.list': { approvalRequiredSurfaces: ['agent', 'plugin'] } } },
+                    actions: { 'agents.backends.list': profileForbids ? { enabled: false }
+                        : { approvalRequiredSurfaces: ['agent', 'plugin'] } } },
                     resolution: { status: 'available', requestedId: 'ask-backends' } }),
                 approvalsCreate: async () => ({ artifactId: 'run-profile-approval' }),
                 agentsBackendsList: async () => { effects++; return { items: [] }; },
@@ -375,10 +377,13 @@ describe('plugin invocation ActionsService', () => {
             approvalProfile: { status: 'available', requestedId: 'ask-backends' },
         });
         expect(effects).toBe(0);
+        profileForbids = true;
+        await expect(service.execute('agents.backends.list', {})).rejects.toMatchObject({ code: 'action_disabled' });
+        expect(effects).toBe(0);
         approvalProfileId = null;
         await expect(service.execute('agents.backends.list', {})).resolves.toMatchObject({ items: [] });
         expect(effects).toBe(1);
-        expect(reads).toBe(2);
+        expect(reads).toBe(3);
         expect(sessionReads).toBe(0);
     });
 

@@ -18,6 +18,9 @@ import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRu
 import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
@@ -37,6 +40,8 @@ async function runWorkflowReplayExecutionRunStart(scenario: Readonly<{
     registerSessionTarget: boolean;
     /** A stopped Session has no local host until its Resume spawns one. */
     sessionActive?: boolean;
+    /** The approval profile the Workflow step runs with, chosen by a Team. */
+    teamProfileId?: string;
 }>) {
     const home = fastify();
     const homeUrl = 'http://workflow-replay-run-home.test';
@@ -49,10 +54,17 @@ async function runWorkflowReplayExecutionRunStart(scenario: Readonly<{
     const credentials = { token, encryption: null } as const;
     const session = createSessionRecordFixture({ id: sessionId, machineId, active: scenario.sessionActive ?? true, encryptionMode: 'plain',
         metadata: JSON.stringify({ machineId, path: '/repo', permissionMode: 'default' }) });
+    home.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
     home.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
     home.get(`/v2/sessions/${sessionId}`, async () => ({ session }));
     home.get(`/v1/machines/${machineId}`, async () => ({ machine: { id: machineId, kind: 'persistent',
         managedMachineRef: null, active: true, revokedAt: null, replacedByMachineId: null } }));
+    const artifacts = registerPlainArtifactRoutes(home, 'owner');
+    if (scenario.teamProfileId) {
+        const profile = { kind: 'approval-profile.v1' as const, profile: { name: 'Team', actions: { 'deployments.deploy': { enabled: false } } } };
+        artifacts.seed(scenario.teamProfileId, encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(profile)),
+            encodePlainArtifactStoredContent({ body: JSON.stringify(profile) }));
+    }
     const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: homeUrl });
     vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ features: {}, capabilities: {} }), { status: 200 }));
 
@@ -85,6 +97,7 @@ async function runWorkflowReplayExecutionRunStart(scenario: Readonly<{
         buildContext: async () => { throw new Error('No capability probes during start'); },
     });
     const admittedContexts: Array<Record<string, unknown> | undefined> = [];
+    const requests: unknown[] = [];
     const runtime = await runWithServerHttpBaseUrl(homeUrl, () => createAuthoredAdmittedPluginRuntimeFixture({
         plugins: [{ manifest: plugin.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
             instantiateCommittedModule: () => ({ activate: plugin.activate }) }],
@@ -114,7 +127,8 @@ async function runWorkflowReplayExecutionRunStart(scenario: Readonly<{
     enableLocalSessionRpcCalls();
     const manager = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', localMachineId: machineId,
         encryptionMode: 'plain', logger: () => {} });
-    manager.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_START, async (_request, context) => {
+    manager.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_START, async (request, context) => {
+        requests.push(request);
         admittedContexts.push(context?.localActionContext as Record<string, unknown> | undefined);
         return { runId: 'review-run-1', callId: 'review-call-1', sidechainId: 'review-call-1' };
     });
@@ -160,6 +174,7 @@ async function runWorkflowReplayExecutionRunStart(scenario: Readonly<{
                 authorization: { admittedPermissionCeiling: 'read-only', principal: { kind: 'host' } },
             },
             callerPermissionMode: 'read-only',
+            ...(scenario.teamProfileId ? { approvalProfileId: scenario.teamProfileId, approvalProfileTeamOrGroupDerived: true } : {}),
             machineAdmission,
             admittedHostWorkflowRequester: machineAdmission,
             requesterWorkAttributionV1: attribution,
@@ -187,7 +202,7 @@ async function runWorkflowReplayExecutionRunStart(scenario: Readonly<{
             initiatingActionCaller: replayContext.actionCaller,
             approvalContext,
         }));
-        return { result, admittedContexts };
+        return { result, admittedContexts, requests };
     } finally {
         await retire();
         environment.restore();
@@ -259,4 +274,21 @@ it('resumes a stopped Session before it asks for that Session\'s local route', a
         data: { details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' }, reason: 'session_resume_failed' } },
     });
     expect(admittedContexts).toEqual([]);
+});
+
+it('hands an attached Session the profile its Workflow step inherited, and who chose it, outside the request', async () => {
+    const { result, admittedContexts, requests } = await runWorkflowReplayExecutionRunStart({
+        actorAccountId: 'owner',
+        custodianAccountId: 'owner',
+        allowNativeAccountCredentials: true,
+        registerSessionTarget: true,
+        teamProfileId: 'team-profile',
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({ status: 'executed', value: { runId: 'review-run-1' } });
+    expect(admittedContexts).toEqual([expect.objectContaining({
+        approvalProfileId: 'team-profile', approvalProfileTeamOrGroupDerived: true,
+    })]);
+    // Inside the request it would read as the step's own choice.
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).not.toHaveProperty('approvalProfileId');
 });

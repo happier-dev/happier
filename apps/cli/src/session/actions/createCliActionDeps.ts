@@ -971,6 +971,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     resolveTransportForSession, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resumeInactiveSessionTransport, callMachineAction, isMachineActionServerScopeCurrent, normalizeStringValue, isExecutionRunActionAbort, executionRunActionFailure,
     dispatchOriginalAccountMachineAction,
     readActionAutomationPort: () => actionDeps.actionAutomations,
+    readApprovalProfile: (id, context) => actionDeps.readApprovalProfile!(id, context),
   });
 
   const assertDeploymentCredentialCurrent = async (context: ActionExecutorContext) => {

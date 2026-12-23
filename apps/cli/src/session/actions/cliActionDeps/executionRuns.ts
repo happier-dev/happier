@@ -69,6 +69,7 @@ export type CliExecutionRunHost = Readonly<{
   isMachineActionServerScopeCurrent: CliMachineActionServerScopeCurrent;
   normalizeStringValue: (value: unknown) => string | null;
   isExecutionRunActionAbort: (error: unknown, signal?: AbortSignal) => boolean;
+  readApprovalProfile: NonNullable<ActionExecutorDeps['readApprovalProfile']>;
   executionRunActionFailure: (code: string, message?: string, details?: unknown) => Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }>;
 }>;
 export type CliExecutionRunFamily = Readonly<{
@@ -138,6 +139,33 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       || opts?.requesterWorkAttributionV1 !== undefined || opts?.causalPermissionAuthority !== undefined
       || opts?.effectiveCallerPermissionMode !== undefined || opts?.reviewVerification !== undefined;
 
+  /** The context beside this request names an inherited profile; repeated in the request it would read as the caller's choice. */
+  const withoutInheritedProfile = (request: unknown, opts?: ExecutionRunActionTransportOptions): unknown => {
+    if (!opts?.approvalProfileInherited || !request || typeof request !== 'object') return request;
+    const { approvalProfileId: _inherited, ...authored } = request as Readonly<Record<string, unknown>>;
+    return authored;
+  };
+
+  /** The admitting host reads the profile with its requester's access. The receiver may hold another Account's. */
+  const refuseUnresolvedApprovalProfile = async (profileId: string | null | undefined, opts?: ExecutionRunActionTransportOptions) => {
+    if (!profileId) return null;
+    const context = opts?.runtimeAccountContext;
+    const refuse = (code: string, message: string, failureCause?: ActionFailureCauseV1) => ({
+      ...executionRunActionFailure(code, message, withExecutionRunStartFailureDetails(undefined, 'noRunCreated')),
+      ...(failureCause ? { failureCause } : {}),
+    });
+    try {
+      const bound = context?.approvalProfile?.resolution.requestedId === profileId ? context.approvalProfile
+        : await host.readApprovalProfile(profileId, { ...context, ...(opts?.signal ? { signal: opts.signal } : {}) });
+      return bound.resolution.status === 'available' ? null
+        : refuse('approval_profile_unavailable', `The approval profile "${profileId}" chosen for this Run no longer exists or isn't shared with you. Choose another profile.`);
+    } catch (error) {
+      if (isExecutionRunActionAbort(error, opts?.signal)) return refuse('cancelled', 'cancelled');
+      return refuse('approval_context_unavailable', `The approval profile "${profileId}" chosen for this Run couldn't be read. Try again.`,
+        projectActionFailureCauseV1(error, 'action.approval_profile.read'));
+    }
+  };
+
   const projectExecutionRunContext = (opts?: ExecutionRunActionTransportOptions): LocalSessionRpcActionContext => ({
       ...(opts?.admittedHostWorkflowRequester ? { admittedHostWorkflowRequester: opts.admittedHostWorkflowRequester } : {}),
       ...(opts?.surface ? { surface: opts.surface } : {}),
@@ -159,6 +187,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       ...(opts?.effectiveCallerPermissionMode !== undefined
         ? { callerPermissionMode: opts.effectiveCallerPermissionMode } : {}),
       ...(opts?.workspaceWrites === undefined ? {} : { agentStartWorkspaceWrites: opts.workspaceWrites }),
+      // What the caller inherited, so the receiver can still tell a different choice in the request.
+      ...(opts?.approvalProfileId === undefined ? {} : { approvalProfileId: opts.approvalProfileId }),
+      ...((opts?.runtimeAccountContext ?? opts)?.approvalProfileTeamOrGroupDerived ? { approvalProfileTeamOrGroupDerived: true } : {}),
       ...(opts?.startedCrewRow ? { startedCrewRunRow: opts.startedCrewRow, startedCrewRunRole: opts.startedCrewRole } : {}),
       ...(opts?.workflowRunId ? { executionRunWorkflowRunId: opts.workflowRunId } : {}),
       ...(opts?.workflowScope ? { executionRunWorkflowScope: opts.workflowScope } : {}),
@@ -235,7 +266,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           ? normalizeStringValue(opts.originSessionId) : null;
         if (!localActionContext) return failure('execution_run_target_unavailable', 'noRunCreated');
         const actionAutomationPort = host.readActionAutomationPort?.();
-        result = await direct.invoke(method, request, {
+        result = await direct.invoke(method, withoutInheritedProfile(request, opts), {
           ...(opts?.signal ? { signal: opts.signal } : {}),
           ...(params.requesterSessionBootstrap
             ? { rpcContext: { requesterSessionBootstrap: params.requesterSessionBootstrap } }
@@ -411,6 +442,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       return await readExecutionRunProtocolV2(sessionId, requirement, opts);
     },
     executionRunStart: async (sessionId, request, opts) => {
+      const profileFailure = await refuseUnresolvedApprovalProfile(request.approvalProfileId, opts);
+      if (profileFailure) return profileFailure;
       if (sessionId === null) {
         return await callDetachedExecutionRunRpc(
           sessionId,
@@ -490,7 +523,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         sessionId: transport.sessionId,
         ...rpcAuthority,
         ...(localActionContext ? { localActionContext } : {}),
-        request,
+        request: localActionContext ? withoutInheritedProfile(request, opts) as typeof request : request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
       if (started.ok && opts?.onStartMachine) {

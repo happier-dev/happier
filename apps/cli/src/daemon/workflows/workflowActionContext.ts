@@ -1,8 +1,10 @@
-import type { ActionExecutorContext, WorkflowAcceptedAuthorizationV1, WorkflowAcceptedOriginV1, WorkflowAcceptedSnapshotV1, WorkflowProjectTargetV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext, WorkflowAcceptedAuthorizationV1, WorkflowAcceptedOriginV1, WorkflowAcceptedSnapshotV1, WorkflowActionLeafV1, WorkflowProjectTargetV1 } from '@happier-dev/protocol';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { resolveWorkflowApprovalProfileSelectionV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
@@ -137,7 +139,7 @@ export type WorkflowActionPolicyContextFields = Pick<
   'actionCaller' | 'actionRequestAttributionV1' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'newSessionApprovalProfileId'
   | 'workflowApprovalProfileSource'
   | 'approvalProfileChange' | 'callerPermissionMode' | 'workflowSessionInput' | 'workflowAutomationCause' | 'workflowOutsideOrigin'
-  | 'sessionAttentionProjectId' | 'agentStartContext' | 'machineDriveReach' | 'machineDriveReachCallerMachineId'
+  | 'sessionAttentionProjectId' | 'agentStartContext' | 'reviewVerification' | 'machineDriveReach' | 'machineDriveReachCallerMachineId'
 >;
 
 export type WorkflowActionPolicyAdmissionContext = Readonly<{
@@ -146,6 +148,18 @@ export type WorkflowActionPolicyAdmissionContext = Readonly<{
   structure: NonNullable<Awaited<ReturnType<typeof resolveWorkflowInvocationStructureV1>>>;
   ancestorRowsById: ReadonlyMap<string, WorkflowInvocationBindingRowV1 | undefined>;
 }>;
+
+/** A verification step binds its scope and its own round to one result, already resolved in the recorded input. */
+function readAcceptedReviewVerification(leaf: WorkflowActionLeafV1, input: unknown): ActionExecutorContext['reviewVerification'] {
+  if (!leaf.reviewVerification) return undefined;
+  const round = sameStrictJsonValue(leaf.reviewVerification, leaf.input?.reviewRound)
+    && typeof input === 'object' && input !== null && 'reviewRound' in input
+    ? ReviewRoundBindingV1Schema.safeParse(input.reviewRound) : undefined;
+  // Without the scope the verifier would run as an ordinary Review.
+  if (!round?.success) throw createActionExecuteFailureError({ ok: false,
+    errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' });
+  return { reviewId: round.data.reviewId, verify: true };
+}
 
 /** Restore caller, selected policy, and resolved step ancestry from the accepted invocation the coordinator used. */
 export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
@@ -198,9 +212,12 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
     ...(selected.selection.approvalProfileId === undefined ? {} : { approvalProfileId: selected.selection.approvalProfileId }) };
   const policy = input.phase === 'approval_replay'
     ? await input.resolveContext(executionContext) : buildWorkflowActionContext(executionContext);
+  const reviewVerification = input.phase === 'approval_replay'
+    ? readAcceptedReviewVerification(structure.leaf, execution.input) : undefined;
   return {
     policy: {
       actionCaller: policy.actionCaller,
+      ...(reviewVerification ? { reviewVerification } : {}),
       actionRequestAttributionV1: policy.actionRequestAttributionV1,
       approvalProfileId: policy.approvalProfileId,
       workflowApprovalProfileSource: policy.workflowApprovalProfileSource,

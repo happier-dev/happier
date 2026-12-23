@@ -314,6 +314,8 @@ export async function startExecutionRunWithSelectionV1(
   return deps.executionRunStart(sessionId, admitted, { ...opts,
     ...(current ? { agentStartContext: current } : {}),
     ...(context.startedCrewRunRow ? { startedCrewRow: context.startedCrewRunRow, startedCrewRole: context.startedCrewRunRole } : {}),
+    ...(inheritedProfile === undefined ? {} : { approvalProfileId: inheritedProfile }),
+    ...(input.approvalProfileId === undefined && !leaveProfileToHost ? { approvalProfileInherited: true as const } : {}),
     approvalProfileTeamOrGroupDerived:
     input.approvalProfileId === undefined && context.approvalProfileTeamOrGroupDerived === true });
 }

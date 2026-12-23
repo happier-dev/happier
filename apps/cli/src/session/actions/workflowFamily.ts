@@ -159,7 +159,7 @@ export type CliWorkflowFamily = Readonly<{
   prepareNativeGoalOwner: (signal?: AbortSignal) => Promise<void>;
   resolveWorkflowMaterializer: ReturnType<typeof createCredentialedWorkflowMaterializationHostV1> | null;
   readWorkflowApprovedOperation: ReturnType<typeof createWorkflowApprovedOperationReader> | undefined;
-  readWorkflowActionStartContext: (context: ActionExecutorContext) => Promise<ActionExecutorContext['agentStartContext'] | null>;
+  readWorkflowActionStartContext: NonNullable<ActionExecutorDeps['resolveAgentStartContext']>;
   workflowAction: ActionExecutorDeps['workflowAction'] | null;
   workflowActionPort: NonNullable<ActionExecutorDeps['workflowAction']>;
   prepareWorkflowRunStartApproval: (request: Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0],
@@ -480,7 +480,9 @@ export function createCliWorkflowFamily(
     if (!admission) return null;
     const policy = await readWorkflowActionPolicyContext({ admission, context, phase: 'approval_replay',
       resolveContext: resolveWorkflowActionContext });
-    return policy?.agentStartContext ?? null;
+    return policy?.agentStartContext ? { ...policy.agentStartContext, acceptedStep: {
+      ...(policy.approvalProfileTeamOrGroupDerived ? { approvalProfileTeamOrGroupDerived: true } : {}),
+      ...(policy.reviewVerification ? { reviewVerification: policy.reviewVerification } : {}) } } : null;
   };
   const resolveWorkflowRunEncryption = async (
     caller: Readonly<{ actionId: string; context: ActionExecutorContext }>,
