@@ -98,7 +98,7 @@ export const MUSE_PLUGIN = definePlugin({
       connectedAccountLaunch: {
         switchContinuity: {
           continuityMode: 'restart_same_home',
-          supportedTransitions: ['connected_to_connected'],
+          supportedTransitions: ['connected_to_connected', 'same_connected_group'],
         },
         continuity: { verifyResumeReachable: verifyMuseResumeReachable },
         stateSharingDescriptor: museStateSharingDescriptor,
