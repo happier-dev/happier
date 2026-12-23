@@ -1,3 +1,4 @@
+import { readMachineProvisionerActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { afterEach, expect, it, onTestFinished } from 'vitest';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
@@ -86,6 +87,7 @@ it.each(['power', 'send'] as const)('reviews Account %s before native work, keep
             loadDeclaration: async () => { loaded.push(declaration.id); return full; } };
     })));
     const provisioner = manifest.contributes.machineProvisioners![0]!;
+    const reconcile = readMachineProvisionerActionRolesV1(provisioner).find(({ role }) => role === 'reconcile')!;
     const bootstrapTransport = provisioner.bootstrapTransport;
     if (bootstrapTransport?.kind !== 'native') throw new Error('The enrolled Vercel fixture requires native guest startup');
     const homeId = `srv_account_${mode}_review`;
@@ -158,6 +160,7 @@ it.each(['power', 'send'] as const)('reviews Account %s before native work, keep
                 { action: { pluginId: manifest.id, localId: provisioner.actions.inspect }, role: 'inspect' },
                 { action: { pluginId: manifest.id, localId: provisioner.actions.power }, role: 'power' },
                 { action: { pluginId: manifest.id, localId: bootstrapTransport.exec }, role: 'exec' },
+                { action: { pluginId: manifest.id, localId: reconcile.action }, role: 'reconcile' },
             ] } } });
             expect(queries).toEqual([{ homeId, managedId: machine.id }]);
         }
@@ -316,7 +319,10 @@ it.each(['agent', 'person', 'running', 'manual', 'passive', 'required', 'waived'
         }
         expect(queries).toEqual(mode === 'passive' || mode === 'manual' || send && mode !== 'person-send-now' && !sendAfterWake
             ? [] : [{ homeId, managedId: machine.id }]);
-        expect(inventoryRequests).toEqual(mode === 'passive' ? [] : ['/v1/machines']);
+        // Work that runs on the Machine waits for that Machine's own row; accepted input leaves placement to the Home.
+        const placedByHome = send && mode !== 'person-send-now' && !sendAfterWake;
+        expect(inventoryRequests).toEqual(mode === 'passive' ? []
+            : placedByHome ? ['/v1/machines'] : ['/v1/machines', '/v1/machines/read-batch']);
         if (mode === 'person-send-now') {
             if (prepared.kind !== 'ready') throw new Error('expected_ready_send');
             const result = await prepared.invocation.run();
