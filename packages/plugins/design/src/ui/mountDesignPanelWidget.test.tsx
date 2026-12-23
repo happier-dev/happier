@@ -1633,6 +1633,11 @@ describe('Design Panel journeys from the mounted card', () => {
         if (applyFirst) {
             expect(envelope.destination.revision).toEqual(native.revisions.get('destination'));
             expect(native.rows.get('destination')?.frames[frameId]?.layerTree).toEqual(tree);
+            // The confirmation floats over the card, so it gives way to the person's next press.
+            const confirmation = page.element.querySelector('#status');
+            expect(confirmation?.textContent).toBe('Sent to your Session.');
+            page.element.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+            expect(confirmation?.textContent).toBe('');
             await page.click('Back to parts');
             expect(findVariantTab(page.element, 2)?.getAttribute('aria-label')).not.toContain('selected');
             expect(findVariantTab(page.element, 3)?.getAttribute('aria-label')).not.toContain('selected');

@@ -989,7 +989,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
                 <button type="button" role="tab" id={`${baseId}-tab-mix`} aria-selected="true" aria-controls={`${baseId}-panel`} tabIndex={0} className="on">
                   <DesignIcon name="mix" size={14} />
                   <span>Mix</span>
-                  <em className="dce-count">Preview</em>
+                  <em className="dce-count">{mix.outcome === 'applied' ? 'Applied' : 'Preview'}</em>
                 </button>
               ) : null}
             </div>

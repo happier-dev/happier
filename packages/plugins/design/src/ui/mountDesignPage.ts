@@ -129,6 +129,16 @@ export async function mountDesignPage(context: RenderContext) {
         retry.hidden = !recovery;
     }
 
+    /** Says what happened over the open page. It covers content, so it gives way to the person's next press or key. */
+    function showOutcome(message: string) {
+        showStatus(message);
+        const shown = new AbortController();
+        presentation = shown;
+        const listening = { capture: true, signal: AbortSignal.any([signal, shown.signal]) };
+        document.addEventListener('pointerdown', () => showStatus(''), listening);
+        document.addEventListener('keydown', () => showStatus(''), listening);
+    }
+
     const failureWords = (error: PluginError, failureSignal: AbortSignal) =>
         designActionFailureWords(hostApi, error, failureSignal);
 
@@ -219,7 +229,7 @@ export async function mountDesignPage(context: RenderContext) {
         expressionHost, fetchPublicReviewDiscussions,
         socialDraftText: readDesignSocialDraft(launchInput)?.text,
         ...(binary ? { binary } : {}),
-        selfAccountId: accountId, onStatus: ((message, action) => {
+        selfAccountId: accountId, onStatus: ((message, action, busy = false) => {
             if (signal.aborted) return;
             if (message && !readableDesignMessage(message)) {
                 unavailable(new PluginError({ code: message }), retryOpen, 'Could not load a Design feature.');
@@ -228,7 +238,8 @@ export async function mountDesignPage(context: RenderContext) {
             const run = action ? () => {
                 void action.run().catch(error => unavailable(error, run, 'The copy could not be opened.'));
             } : undefined;
-            showStatus(message, run, false, action?.label);
+            if (message && !run && !busy) showOutcome(message);
+            else showStatus(message, run, busy, action?.label);
         }) satisfies DesignEditorMountInput['onStatus'],
     };
     function mountWorkEditor(input: Omit<DesignEditorMountInput, keyof typeof baseEditor>) {
@@ -340,7 +351,7 @@ export async function mountDesignPage(context: RenderContext) {
             destination: { ref: { serverId, artifactId: opened.artifactId }, revision: opened.revision, frameId,
                 frameRevision: retained?.baseFrameRevision ?? frame.frameRevision },
         });
-        showStatus(handoff.outcome);
+        showOutcome(handoff.outcome);
     }
 
     async function checkRefine(artifactId: string, shown: ArtifactRevisionV1,

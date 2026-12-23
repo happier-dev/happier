@@ -203,6 +203,8 @@ describe('Design panel card', () => {
         for (const outcome of ['applied', 'proposed'] as const) {
             await card.render({ mix: { ...mix, outcome, onApply: undefined } });
             expect(card.container.querySelector('.dpc-live [role=status]')).not.toBeNull();
+            // Only a Mix still waiting is a preview; once saved, its tab says so.
+            expect(tabs(card.container).at(-1)?.textContent).toBe(outcome === 'applied' ? 'MixApplied' : 'MixPreview');
             expect(card.button('Apply to Split')).toBeUndefined();
         }
         await card.unmount();

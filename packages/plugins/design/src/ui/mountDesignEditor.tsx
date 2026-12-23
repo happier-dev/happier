@@ -183,7 +183,7 @@ export type DesignEditorMountInput = Readonly<{
   readHistoricalWork?(revision: ArtifactRevisionV1): Promise<DesignArtifactEditorOpened>;
   chrome: DesignEditorChrome;
   mountedRender?: NonNullable<ReturnType<typeof connectMountedDesignRender>>;
-  onStatus: (message: string, action?: Readonly<{ label?: string; run(): Promise<void> }>) => void;
+  onStatus: (message: string, action?: Readonly<{ label?: string; run(): Promise<void> }>, busy?: boolean) => void;
   presentFailure?(error: PluginError, signal: AbortSignal): Promise<string | undefined>;
   openRepoShare?(source: { ref: DesignRepoRef; name: string; repoSaveBasis: DesignRepoEditorOpened['repoSaveBasis'] }, anchor?: PluginUiOpenResourceAnchorV1): Promise<void>;
   /** Open another Work in this Studio (the copy Duplicate Work made). */
@@ -2001,7 +2001,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!placement) return;
     let imported: Awaited<ReturnType<typeof importDesignFigmaFile>>;
     try {
-      input.onStatus('Importing Figma…');
+      input.onStatus('Importing Figma…', undefined, true);
       const { projectKey, projectSourceId } = placement;
       imported = await importDesignFigmaFile(input.executeAction, file,
         { ...(projectKey ? { projectKey } : {}), ...(projectSourceId ? { projectSourceId } : {}) }, options);
