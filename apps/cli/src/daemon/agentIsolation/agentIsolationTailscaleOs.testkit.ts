@@ -18,6 +18,13 @@ const tailscaleOs = vi.hoisted(() => ({
 export { tailscaleOs };
 
 // These suites own their native inputs, even on a worker running Tailscale.
+vi.mock('@/processes/census/processCensus', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/processes/census/processCensus')>();
+  return { ...actual, readProcessCensus: async (...args: Parameters<typeof actual.readProcessCensus>) => {
+    const census = await actual.readProcessCensus(...args);
+    return census.status === 'ok' ? { ...census, rows: census.rows.filter(row => row.name !== 'tailscaled') } : census;
+  } };
+});
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return { ...actual,

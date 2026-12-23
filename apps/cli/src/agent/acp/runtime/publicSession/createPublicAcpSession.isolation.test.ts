@@ -1,11 +1,11 @@
-import { spawn as nativeSpawn } from 'node:child_process';
+import '@/daemon/agentIsolation/agentIsolationTailscaleOs.testkit';
+import type { SpawnOptions } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { appendFile, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
-import spawn from 'cross-spawn';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { MachineAgentIsolationPreviewResultV1Schema, readMachineAgentIsolationPolicyV1,
@@ -28,9 +28,19 @@ import { createPublicAcpSession, type PublicAcpComposerDependencies } from './cr
 
 // Only native account/ACL and process launch are substituted. The registered
 // CHECK/APPLY, readiness challenge, frame codec, Exec and ACP client stay real.
+const installedCli = '/opt/happier/cli/current/happier';
+const nativeRunAs = vi.hoisted(() => ({ shim: null as string | null }));
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('node:child_process')>();
-  return { ...actual, execFile: (...args: unknown[]) => {
+  return { ...actual, spawn: (command: string, args: readonly string[], options: SpawnOptions) => {
+    // The real Session holder starts the Agent, so the RunAs boundary sits in its arguments. The stand-in consumes the
+    // real frame codec but does not change this worker's uid, install files or execute the payload.
+    const runAs = nativeRunAs.shim ? args.indexOf('sudo') : -1;
+    if (runAs === -1) return actual.spawn(command, args, options);
+    expect(args.slice(runAs)).toEqual(['sudo', '-n', '-u', 'happier-agent', '--', installedCli, 'agent-launch']);
+    return actual.spawn(command, [...args.slice(0, runAs), process.execPath, '--import',
+      resolve('../../node_modules/tsx/dist/loader.mjs'), nativeRunAs.shim!], options);
+  }, execFile: (...args: unknown[]) => {
     const [command] = args;
     if (command === 'getent') return Reflect.apply(actual.execFile, undefined, [process.execPath,
       ['-e', 'process.stdout.write("happier-agent:x:999:988::/var/lib/happier-agent:/usr/sbin/nologin\\n")'], ...args.slice(2)]);
@@ -40,11 +50,7 @@ vi.mock('node:child_process', async importOriginal => {
     return undefined;
   } };
 });
-vi.mock('cross-spawn', async importOriginal => {
-  const actual = await importOriginal<{ default: typeof import('cross-spawn') }>();
-  return { ...actual, default: vi.fn(actual.default) };
-});
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); nativeRunAs.shim = null; });
 
 it.skipIf(process.platform !== 'linux').each(['create', 'resume'] as const)(
   'S0-2 isolated ACP initialize receives its frame before protocol bytes (%s)', async kind => {
@@ -52,7 +58,6 @@ it.skipIf(process.platform !== 'linux').each(['create', 'resume'] as const)(
     let enabled = false, metadataVersion = 1;
     let status: MachineAgentIsolationStatusV1 = { kind: 'disabled' };
     const signal = new AbortController().signal;
-    const installedCli = '/opt/happier/cli/current/happier';
     const boundary = createAgentIsolationEffectsBoundary({ installationId: 'installation', installedCli,
       readRoots: () => [{ rootId: 'workspace', path: cwd }], readSessionsToReplace: () => 0,
       publishStatus: async value => { status = value; },
@@ -159,14 +164,7 @@ it.skipIf(process.platform !== 'linux').each(['create', 'resume'] as const)(
           process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
         }
       ` });
-      vi.mocked(spawn).mockImplementation((command, args, options) => {
-        expect(command).toBe('sudo');
-        expect(args).toEqual(['-n', '-u', 'happier-agent', '--', installedCli, 'agent-launch']);
-        // The OS RunAs boundary consumes the real frame codec but does not
-        // change this worker's uid, install files or execute the payload.
-        return nativeSpawn(process.execPath, ['--import', resolve('../../node_modules/tsx/dist/loader.mjs'), shim],
-          { ...options, env: process.env });
-      });
+      nativeRunAs.shim = shim;
       const dependencies: PublicAcpComposerDependencies = {
         pluginId: 'fixture', agentId: 'fixture', signal, isCurrent: () => true, exec,
         nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec, () => transport.localContext),
