@@ -172,9 +172,10 @@ export function useTranscriptBottomFollowHost(deps: TranscriptBottomFollowHostDe
     const applyAuthorizedBottomFollowWrite = React.useCallback((
         effect: Extract<BottomFollowWriteSchedulerEffect, { type: 'authorize-write' }>,
     ): boolean => {
-        // THE single choke point for every automatic bottom-follow write. `blank-recovery` is
-        // exempt: it is a fault response to a viewport showing nothing, not a follow decision.
-        if (effect.writer !== 'blank-recovery' && isReaderParkedAwayFromLiveTail()) return false;
+        // THE single choke point for every automatic bottom-follow write, blank recovery included:
+        // native top-edge overscroll reads as an invalid offset, and a fault response must not
+        // throw a reader who scrolled up into history back to the live tail.
+        if (isReaderParkedAwayFromLiveTail()) return false;
         return executeViewportCommand(resolveViewportCommand({
             type: 'pin-bottom',
             sessionId,

@@ -74,6 +74,7 @@ function buildDeps(userScrollIntent: ReturnType<typeof createTranscriptUserScrol
 
 async function runAutomaticFollowWrite(
     userScrollIntent: ReturnType<typeof createTranscriptUserScrollIntentOwner>,
+    writer = 'automatic-live-tail',
 ): Promise<{ pinWrites: number; unmount: () => Promise<void> }> {
     const { authorizeImmediateBottomFollowWriteRef, deps, executeViewportCommand } =
         buildDeps(userScrollIntent);
@@ -82,7 +83,7 @@ async function runAutomaticFollowWrite(
         { initialProps: deps },
     );
     executeViewportCommand.mockClear();
-    authorizeImmediateBottomFollowWriteRef.current('automatic-live-tail', 'content-size-change');
+    authorizeImmediateBottomFollowWriteRef.current(writer, 'content-size-change');
     const pinWrites = executeViewportCommand.mock.calls.filter(
         (call) => (call as unknown[])[0] != null
             && ((call as unknown[])[0] as { type?: string }).type === 'pin-bottom',
@@ -126,6 +127,43 @@ describe('automatic bottom-follow suppression while the reader is parked', () =>
         });
 
         const { pinWrites, unmount } = await runAutomaticFollowWrite(userScrollIntent);
+
+        expect(pinWrites).toBe(1);
+        await unmount();
+        vi.restoreAllMocks();
+    });
+});
+
+describe('blank recovery for a reader parked away from the live tail', () => {
+    function parkReader(nowMs: number, distanceFromLiveTailPx: number) {
+        const userScrollIntent = createTranscriptUserScrollIntentOwner();
+        userScrollIntent.recordInput({ atMs: nowMs - 5_000, direction: -1 });
+        userScrollIntent.observeDistanceFromLiveTail({
+            atMs: nowMs - 5_000,
+            distanceFromLiveTailPx,
+            pinThresholdPx: PIN_THRESHOLD_PX,
+        });
+        return userScrollIntent;
+    }
+
+    it('does not force the reader to the bottom when they overscroll at the top of loaded history', async () => {
+        // Native top-edge rubber-band reports a negative offset that blank recovery classifies as
+        // invalid; the reader who scrolled up to read history must stay where they are.
+        const nowMs = 100_000;
+        vi.spyOn(Date, 'now').mockReturnValue(nowMs);
+
+        const { pinWrites, unmount } = await runAutomaticFollowWrite(parkReader(nowMs, 4_000), 'blank-recovery');
+
+        expect(pinWrites).toBe(0);
+        await unmount();
+        vi.restoreAllMocks();
+    });
+
+    it('still recovers a blank viewport for a reader at the live tail', async () => {
+        const nowMs = 100_000;
+        vi.spyOn(Date, 'now').mockReturnValue(nowMs);
+
+        const { pinWrites, unmount } = await runAutomaticFollowWrite(parkReader(nowMs, 40), 'blank-recovery');
 
         expect(pinWrites).toBe(1);
         await unmount();
