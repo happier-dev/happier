@@ -279,7 +279,8 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
           ...(opts.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         },
         agent: {
-          ...(heldAgent ? { startHeld: startHeldAgent } : {}),
+          ...(heldAgent ? { startHeld: request => startHeldAgent({ ...request,
+            gracefulRootExitGraceMs: opts.gracefulRootExitGraceMs }) } : {}),
           ...(opts.requiredFiles ? { requiredFiles: opts.requiredFiles } : {}),
           ...(stdinPreamble ? { stdinPreamble } : {}),
           // Bytes: the screen model decodes UTF-8 itself, across chunk boundaries.

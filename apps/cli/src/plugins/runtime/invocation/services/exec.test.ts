@@ -79,6 +79,71 @@ function createService(options?: Readonly<{ current?: () => boolean; controller?
 }
 
 describe('createStablePluginExecService', () => {
+    it.skipIf(process.platform === 'win32').each([
+        { mode: 'renewing', stop: 'dispose', signalHandler: 'setTimeout(save, 1000)' },
+        { mode: 'ignoring SIGTERM', stop: 'abort', signalHandler: 'undefined' },
+        { mode: 'idle', stop: 'finite', signalHandler: 'process.exit(0)' },
+    ] as const)('settles a $mode Claude process when stopped by $stop', async ({ mode, stop, signalHandler }) => {
+        await withTempDir('claude-grace-', async directory => {
+            const ready = join(directory, 'ready');
+            const saved = join(directory, 'saved');
+            const descendantStopped = join(directory, 'descendant-stopped');
+            const executable = { kind: 'systemTool', id: 'claude-cli' } as const;
+            const controller = new AbortController();
+            const service = createStablePluginExecService({
+                signal: new AbortController().signal,
+                isOccurrenceCurrent: () => true,
+                async resolveExecutable() { return { command: process.execPath }; },
+                async resolvePath() { return directory; },
+            });
+            const launch = { executable, args: ['-e', [
+                'const fs = require("node:fs");',
+                `const save = () => { fs.writeFileSync(${JSON.stringify(saved)}, "invented-sign-in"); process.exit(0); };`,
+                `process.on("SIGTERM", () => { ${signalHandler}; });`,
+                mode === 'renewing' ? [
+                    'require("node:child_process").spawn(process.execPath, ["-e",',
+                    JSON.stringify([
+                        'const fs = require("node:fs");',
+                        'const [ready, saved, stopped] = process.argv.slice(1);',
+                        'process.on("SIGTERM", () => { fs.writeFileSync(stopped, fs.existsSync(saved) ? "after" : "before"); process.exit(0); });',
+                        'fs.writeFileSync(ready, "ready");',
+                        'setInterval(() => {}, 1000);',
+                    ].join('\n')),
+                    `, ${JSON.stringify(ready)}, ${JSON.stringify(saved)}, ${JSON.stringify(descendantStopped)}], {stdio: "ignore"});`,
+                ].join('\n') : `fs.writeFileSync(${JSON.stringify(ready)}, "ready");`,
+                'setInterval(() => {}, 1000);',
+            ].join('\n')] };
+            const query = stop === 'finite' ? null : await service.clients.spawn({
+                kind: 'jsonStream', launch, maxFrameBytes: 1024,
+            }, { signal: controller.signal });
+            const result = query ? query.wait() : service.run(launch, { signal: controller.signal });
+            try {
+                await vi.waitFor(() => expect(filesystemBoundary.existsSync(ready)).toBe(true));
+                const start = performance.now();
+                if (stop === 'dispose') await query?.dispose();
+                else controller.abort();
+                const settled = await result;
+                const elapsedMs = performance.now() - start;
+                if (mode === 'renewing') {
+                    expect(await readFile(saved, 'utf8')).toBe('invented-sign-in');
+                    expect(await readFile(descendantStopped, 'utf8')).toBe('after');
+                }
+                if (mode === 'ignoring SIGTERM') {
+                    expect(settled.termination.observed).toMatchObject({ kind: 'signal', signal: 'SIGKILL' });
+                    expect(elapsedMs).toBeGreaterThanOrEqual(2_900);
+                    expect(elapsedMs).toBeLessThan(6_000);
+                } else {
+                    expect(settled.termination.observed).toMatchObject({ kind: 'exit', exitCode: 0 });
+                    if (mode === 'idle') expect(elapsedMs).toBeLessThan(1_500);
+                }
+            } finally {
+                controller.abort();
+                await query?.dispose();
+                await result;
+            }
+        });
+    }, 10_000);
+
     it.each(['caller', 'host'] as const)('cancels admitted finite work on actual %s cancellation', async source => {
         const cancellation = new AbortController();
         let ready!: () => void;

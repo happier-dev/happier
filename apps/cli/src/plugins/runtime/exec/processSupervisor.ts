@@ -13,7 +13,7 @@ import type {
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { readProcessCensus } from '@/processes/census/processCensus';
-import { captureProcessTree, createProcessTreeTerminator, terminateProcessTree, type ProcessTreeCapture } from '@/processes/terminate/terminateProcessTree';
+import { captureProcessTree, createProcessTreeTerminator, terminateProcessTree, waitForGracefulRootExitBeforeTreeStop, type ProcessTreeCapture } from '@/processes/terminate/terminateProcessTree';
 import {
     removeProcessCustodyHandshakeFile,
     waitForProcessCustodyHandshake,
@@ -151,8 +151,8 @@ type SpawnSupervisedPluginProcessInput = Readonly<{
     maxStderrBytes?: number;
     terminationJoinTimeoutMs?: number;
     terminateProcessTree?: (child: SupervisedPluginChild) => Promise<void>;
-    /** Let an admitted native activation run its own cleanup before tree settlement. */
-    waitForGracefulRootExitBeforeTreeStop?: true;
+    /** Let the native root finish its shutdown first. A number bounds its grace in milliseconds. */
+    waitForGracefulRootExitBeforeTreeStop?: true | number;
     /** Native containment facts; present only when the command is the custody helper. */
     processCustody?: SpawnProcessCustodySpec;
     /** Hosted Exec can be stopped before its launcher has established the Job. */
@@ -531,27 +531,31 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                     ]);
                 } finally { if (timer) clearTimeout(timer); }
             }
-            const terminationOptions = () => {
-                const graceMs = gracefulStopDeadline === undefined ? PROCESS_TERMINATION_GRACE_MS
+            const rootExitGraceMs = typeof input.waitForGracefulRootExitBeforeTreeStop === 'number'
+                ? input.waitForGracefulRootExitBeforeTreeStop : undefined;
+            const terminationOptions = (graceElapsed = false) => {
+                if (graceElapsed) return { graceMs: PROCESS_TERMINATION_GRACE_MS, firstSignal: 'SIGKILL' as const };
+                const graceMs = holderOwnsStop && rootExitGraceMs !== undefined ? rootExitGraceMs
+                    : gracefulStopDeadline === undefined ? PROCESS_TERMINATION_GRACE_MS
                     : Math.max(0, gracefulStopDeadline - Date.now());
                 return { graceMs, ...(graceMs === 0 ? { firstSignal: 'SIGKILL' as const } : {}) };
             };
-            const terminate = input.terminateProcessTree
-                ?? (async (target: SupervisedPluginChild) => {
-                    if (input.processCustody) {
-                        // Native custody establishes this generation-unique Job.
-                        // One terminator rereads its membership and each native identity.
-                        const result = await terminateCustody({ targets: [],
-                            containment: { kind: 'windows_job', name: input.processCustody.jobName }, policy: 'kill' });
-                        if (result.status !== 'complete') throw terminationIncompleteError();
-                        return;
-                    }
-                    await terminateProcessTree(target, {
-                        ...terminationOptions(),
-                        ownedProcessGroup: process.platform !== 'win32'
-                            && input.spawnOptions?.detached === true,
-                    });
+            const terminate = async (target: SupervisedPluginChild, graceElapsed = false) => {
+                if (input.terminateProcessTree) return await input.terminateProcessTree(target);
+                if (input.processCustody) {
+                    // Native custody establishes this generation-unique Job.
+                    // One terminator rereads its membership and each native identity.
+                    const result = await terminateCustody({ targets: [],
+                        containment: { kind: 'windows_job', name: input.processCustody.jobName }, policy: 'kill' });
+                    if (result.status !== 'complete') throw terminationIncompleteError();
+                    return;
+                }
+                await terminateProcessTree(target, {
+                    ...terminationOptions(graceElapsed),
+                    ownedProcessGroup: process.platform !== 'win32'
+                        && input.spawnOptions?.detached === true,
                 });
+            };
             const joined = (async () => {
                 if (hostedJob && !observed && !hostedJobFacts) {
                     hostedJobFacts = await waitForSupervisedPluginProcessCustody({ custody: hostedJob, signal: hostedJobLifetime?.signal });
@@ -570,7 +574,8 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                     }
                 }
                 let capturedTargets: import('@/processes/terminate/terminateProcessTree').ProcessTreeTerminationResult['capturedTargets'];
-                if (input.waitForGracefulRootExitBeforeTreeStop && !observed) {
+                let graceElapsed = false;
+                if (input.waitForGracefulRootExitBeforeTreeStop && !observed && !(holderOwnsStop && rootExitGraceMs !== undefined)) {
                     // Signalling every descendant first can kill the native
                     // activation watchdog before it releases its service manager.
                     // The existing join budget bounds the caller's wait, not custody.
@@ -590,19 +595,22 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                         target = row ? { pid: row.pid, start: row.start } : undefined;
                     }
                     if (target || !hostedJobFacts) {
-                        const requested = await terminateProcessTree({ targets: target ? [target] : [],
-                            tree: false, captureDescendants: true, waitForExit: false });
+                        const rootStop = await waitForGracefulRootExitBeforeTreeStop({
+                            target, exited: observedPromise, graceMs: rootExitGraceMs,
+                        });
+                        const { requested } = rootStop;
                         if (requested.status === 'unavailable' || requested.outcomes.some(row => row.outcome === 'refused')) {
                             throw terminationIncompleteError();
                         }
                         capturedTargets = requested.capturedTargets;
-                        await observedPromise;
+                        graceElapsed = rootStop.graceElapsed;
                     }
                 }
                 // Known subtree or exclusive custody still needs the canonical
                 // terminator's absence proof even after the launcher exits.
                 if (!input.terminateProcessTree && !input.processCustody && capturedTargets?.length) {
-                    const result = await terminateProcessTree({ targets: capturedTargets, tree: false, ...terminationOptions() });
+                    const result = await terminateProcessTree({ targets: capturedTargets, tree: graceElapsed,
+                        ...terminationOptions(graceElapsed) });
                     if (result.status !== 'complete') throw terminationIncompleteError();
                 } else if (!input.terminateProcessTree && !input.processCustody && observed && capturedTreeOnOutput) {
                     const captured = await capturedTreeOnOutput;
@@ -613,7 +621,7 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                     // Exact known identities do not authorize discovering peers
                     // from a missing root. Unknown group members still refuse.
                     await terminate(child);
-                } else await terminate(child);
+                } else await terminate(child, graceElapsed);
                 await observedPromise;
                 confirmSettlement();
             })();

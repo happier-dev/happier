@@ -121,6 +121,33 @@ export async function captureProcessTree(root: Readonly<{ pid: number; start?: P
   return await getDefaultOwner().captureTargets(root);
 }
 
+/** Let an owned root finish its shutdown before its captured descendants are stopped. */
+export async function waitForGracefulRootExitBeforeTreeStop(input: Readonly<{
+  target: ProcessTreeTerminationInput['targets'][number] | undefined;
+  exited: Promise<unknown>;
+  graceMs?: number;
+}>): Promise<Readonly<{ requested: ProcessTreeTerminationResult; graceElapsed: boolean }>> {
+  const requested = await terminateProcessTree({
+    targets: input.target ? [input.target] : [],
+    tree: false, captureDescendants: true, waitForExit: false,
+  });
+  if (requested.status === 'unavailable' || requested.outcomes.some(row => row.outcome === 'refused')) {
+    return { requested, graceElapsed: false };
+  }
+  if (input.graceMs === undefined) {
+    await input.exited;
+    return { requested, graceElapsed: false };
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const graceElapsed = await Promise.race([
+      input.exited.then(() => false),
+      new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(true), input.graceMs); }),
+    ]);
+    return { requested, graceElapsed };
+  } finally { clearTimeout(timer); }
+}
+
 /** System adapters use the same owner with their OS boundaries, never another signal loop. */
 export function createProcessTreeTerminator(input: Readonly<{
   platform?: NodeJS.Platform;

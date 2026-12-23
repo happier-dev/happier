@@ -1822,6 +1822,14 @@ fallback, effort, effective Ultracode, workspace policy and skill-root changes.
 Unchanged settings and permission-only updates preserve eligible query reuse;
 background work retains its existing activity-owned cleanup.
 
+On Unix, Stop allows Claude Code to finish saving an in-progress renewal of its
+personal sign-in before forced process termination. The supervisor allows three
+seconds for Claude Code's roughly two-second shutdown grace and continues as
+soon as the process exits. When the Agent runs on a separate Session target,
+its holder sends the signal to the process group with the same grace period.
+On Windows, stopping Claude during a renewal can
+still lose the refreshed sign-in and require signing in again.
+
 ##### Internal transcript event classification (development)
 
 `packages/plugins/claude/src/agent/transcripts/internalEventTypes.ts` owns the closed

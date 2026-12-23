@@ -38,6 +38,7 @@ import {
 } from '../../exec/processSupervisor';
 import { prepareWindowsProcessLaunchCustody, resolveProcessCustodySupportExecutable, type ProcessCustodySpawnSpec } from '@/subprocess/supervision/processCustody';
 import { resolveSessionProcessHolderLaunch, trackSessionManagedProcess, type SessionHolderRole } from '@/subprocess/supervision/sessionHolder';
+import { resolveNativeAgentRootExitGraceMs } from '@/subprocess/supervision/terminationPolicy';
 import { readSessionTargetPlacement, resolveSessionHostCwd } from '@/subprocess/supervision/sessionTargetRelay';
 import { createSessionHolderAdoption, JSON_RPC_INITIALIZE_HANDSHAKE, JSON_STREAM_ADOPT_HANDSHAKES } from '@/subprocess/supervision/sessionHolderAdoption';
 import {
@@ -543,6 +544,7 @@ export function spawnAuthorizedHostExecLaunchForHost(
         retainLaunch?: (release: HostAuthorizedPluginExecLaunch['release']) => void;
         /** Agent launch: the per-Session holder owns the Agent's pipes and process group. */
         sessionHolder?: SessionHolderRole;
+        gracefulRootExitGraceMs?: number;
     }> = {},
 ): SupervisedPluginProcess {
     const processOwnerTag = launch.processOwnerTag ?? readHostProcessOwnerTag(sessionProcessEnvironment());
@@ -618,7 +620,7 @@ export function spawnAuthorizedHostExecLaunchForHost(
                 ownerRemainder: options.ownerRemainder, owner: { kind: 'happier' as const },
             } } : {}),
             ...(options.descendantDisposition ? { descendantDisposition: options.descendantDisposition } : {}),
-            ...(launch.waitForGracefulRootExitBeforeTreeStop ? { waitForGracefulRootExitBeforeTreeStop: true } : {}),
+            waitForGracefulRootExitBeforeTreeStop: options.gracefulRootExitGraceMs ?? launch.waitForGracefulRootExitBeforeTreeStop,
             signals: options.signal ? [options.signal] : [],
             ...(options.pipeStdout ? { pipeStdout: true } : {}),
             ...(custody ? { processCustody: custody } : {}),
@@ -2338,9 +2340,14 @@ export function createStablePluginExecService(params: Readonly<{
             });
             throw withExecLaunchNotStarted(error);
         }
+        const toolId = request.executable.kind === 'systemTool' ? request.executable.id : undefined;
+        const gracefulRootExitGraceMs = toolId === 'claude-cli'
+            || (typeof toolId === 'object' && toolId.pluginId === 'happier.agent.claude' && toolId.localId === 'claude-cli')
+            ? resolveNativeAgentRootExitGraceMs('claude') : undefined;
         const supervised = spawnAuthorizedHostExecLaunchForHost({ ...launch, env: environment,
             processOwnerTag: managedCustody?.processOwnerTag ?? processOwnerTag }, {
             readSpawnFailureLimits: params.readSpawnFailureLimits,
+            gracefulRootExitGraceMs,
             ...(holderDecision.providerEnvironmentKeys ? { providerEnvironmentKeys: holderDecision.providerEnvironmentKeys } : {}),
             ...(protocolOwnsStdout ? { pipeStdout: true as const } : {}),
             ...(params.posixProcessGroup ? { posixProcessGroup: params.posixProcessGroup } : {}),

@@ -34,6 +34,7 @@ export type TerminalHostAdapter = Omit<AgentTerminalHostAdapter, 'createOrAttach
     preparedLaunch?: TerminalLaunchSpec;
     /** Host-only final authorization, invoked only when a new process is required. */
     prepareLaunch?(): Promise<TerminalHostNativeLaunch>;
+    gracefulRootExitGraceMs?: number;
     windowsVerbatimArguments?: boolean;
     requiredFiles?: readonly string[];
   }>): ReturnType<AgentTerminalHostAdapter['createOrAttachHost']>;

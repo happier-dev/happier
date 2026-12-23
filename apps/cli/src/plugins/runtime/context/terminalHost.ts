@@ -2,6 +2,7 @@ import type {
     AgentSessionHostServices,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
+import { resolveNativeAgentRootExitGraceMs } from '@/subprocess/supervision/terminationPolicy';
 import { PluginTerminalHostError } from './errors';
 export { PluginTerminalHostError, type PluginTerminalHostErrorCode } from './errors';
 import type {
@@ -357,6 +358,7 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
         workingDirectory: string;
         spawnArgv: readonly string[];
         providerExitOwnership?: AgentCliLaunchSpec['providerExitOwnership'];
+        gracefulRootExitGraceMs?: number;
         spawnEnv: Readonly<Record<string, string>>;
         unsetEnvKeys?: readonly string[];
         isolatedEnv: boolean;
@@ -446,6 +448,7 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
                 workingDirectory: request.workingDirectory, spawnArgv: request.spawnArgv, spawnEnv: request.spawnEnv,
                 ...(request.unsetEnvKeys ? { unsetEnvKeys: request.unsetEnvKeys } : {}),
                 isolatedEnv: request.isolatedEnv,
+                gracefulRootExitGraceMs: request.gracefulRootExitGraceMs,
                 ...(request.preparedLaunch ? { preparedLaunch: request.preparedLaunch } : {}),
                 ...(prepareLaunch ? { prepareLaunch } : {}),
             });
@@ -573,6 +576,7 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
             const spawnEnv = binding ? binding.transform(mergedSpawnEnvironment) : mergedSpawnEnvironment;
             return await createHost({ ...request, spawnArgv, spawnEnv,
                 providerExitOwnership: launch.providerExitOwnership,
+                gracefulRootExitGraceMs: resolveNativeAgentRootExitGraceMs(request.launch.agentId),
                 ...(binding?.exec ? {
                     finalizeNativeLaunch: () => authorizeResolvedAgentNativeExecLaunchForHost(binding.exec!, {
                         command: launch.command, args: spawnArgv.slice(1), cwd: request.workingDirectory, env: spawnEnv,

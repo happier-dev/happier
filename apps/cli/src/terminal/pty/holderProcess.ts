@@ -8,6 +8,7 @@ import {
   type SessionHolderChild,
 } from '@/subprocess/supervision/sessionHolder';
 import { PROCESS_TERMINATION_GRACE_MS } from '@/subprocess/supervision/terminationPolicy';
+import { terminateProcessTree, waitForGracefulRootExitBeforeTreeStop } from '@/processes/terminate/terminateProcessTree';
 import { createUtf8StreamDecoder } from './decode';
 import type { PtyExitEvent, PtyProcess } from './provider';
 
@@ -132,6 +133,7 @@ export type HeldAgentPtyRequest = Readonly<{
   env: NodeJS.ProcessEnv;
   requiredFiles?: readonly string[];
   windowsVerbatimArguments?: boolean;
+  gracefulRootExitGraceMs?: number;
   cols: number;
   rows: number;
 }>;
@@ -168,6 +170,28 @@ async function startAgentPtyProcess(request: HeldAgentPtyRequest, role: 'primary
     holder.once('error', reject);
   });
   if (launch.kind === 'spawn' && role === 'primary') holder.publishAdoptState(HELD_TERMINAL_AGENT_META);
+  const stop = async () => {
+    const graceMs = request.gracefulRootExitGraceMs;
+    if (graceMs === undefined || holder.target || !holder.pid) {
+      // Target pids can be signaled only by the holder on that Machine.
+      await holder.terminateGroup({ graceMs: graceMs ?? PROCESS_TERMINATION_GRACE_MS });
+      return;
+    }
+    if (holder.exitCode !== null || holder.signalCode !== null) return;
+    const exited = new Promise<void>(resolve => holder.once('exit', () => resolve()));
+    const { requested, graceElapsed } = await waitForGracefulRootExitBeforeTreeStop({
+      target: { pid: holder.pid }, exited, graceMs,
+    });
+    if (requested.status === 'unavailable' || requested.outcomes.some(row => row.outcome === 'refused')) {
+      throw new Error('Held Agent root termination could not be verified');
+    }
+    const remainder = await terminateProcessTree({
+      targets: requested.capturedTargets ?? [], tree: graceElapsed, graceMs: PROCESS_TERMINATION_GRACE_MS,
+      ...(graceElapsed ? { firstSignal: 'SIGKILL' } : {}),
+    });
+    if (remainder.status !== 'complete') throw new Error('Held Agent tree termination could not be verified');
+    await exited;
+  };
   const pty = holderTerminalProcess({
     // A target's pids are not this Machine's.
     pid: holder.target ? 0 : holder.pid ?? 0,
@@ -176,7 +200,7 @@ async function startAgentPtyProcess(request: HeldAgentPtyRequest, role: 'primary
     write: data => { holder.stdin.write(data); },
     resize: (cols, rows) => { void holder.resizeTerminal(cols, rows); },
     kill: signal => { holder.kill(signal as NodeJS.Signals | undefined); },
-    terminateTree: () => holder.terminateGroup({ graceMs: PROCESS_TERMINATION_GRACE_MS }),
+    terminateTree: stop,
   });
   return {
     pty,

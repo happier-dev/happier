@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -70,6 +70,37 @@ const rows = (text: string) => text.split('\n').map(row => row.trimEnd());
 const holderAvailable = (() => { try { return Boolean(resolveAgentSessionHolderExecutablePath()); } catch { return false; } })();
 
 describe.skipIf(!holderAvailable)('PTY terminal host: held terminal Agent', () => {
+  it.skipIf(process.platform === 'win32')('lets a renewing Claude process save before the owner disposes its terminal', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-held-pty-renewal-'));
+    const ready = join(directory, 'ready');
+    const saved = join(directory, 'saved');
+    const script = [
+      'const fs = require("node:fs");',
+      'const [ready, saved] = process.argv.slice(1);',
+      'process.on("SIGTERM", () => setTimeout(() => { fs.writeFileSync(saved, "invented-sign-in"); process.exit(0); }, 1000));',
+      'fs.writeFileSync(ready, "ready");',
+      'setInterval(() => {}, 1000);',
+    ].join('\n');
+    try {
+      await runAddedHostedSession({ environment: { ...process.env }, workingDirectory: directory, end: () => {} }, async () => {
+        bindHostedSessionId('held-pty-renewal');
+        const adapter = createPtyTerminalHostAdapter({ sessionTarget: null,
+          terminals: createTerminalPtySessionManager({ config: readDaemonTerminalPtyConfig(process.env).sessionManager }) });
+        const launch = { sessionName: 'held-pty-renewal', workingDirectory: directory,
+          spawnArgv: [process.execPath, '-e', script, ready, saved], spawnEnv: {}, gracefulRootExitGraceMs: 3_000 };
+        const handle = await adapter.createOrAttachHost(launch);
+        try {
+          await expect.poll(() => readFile(ready, 'utf8')).toBe('ready');
+        } finally {
+          await adapter.dispose(handle);
+        }
+        await expect(readFile(saved, 'utf8')).resolves.toBe('invented-sign-in');
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 10_000);
+
   let directory = '';
   let agentPid: number | undefined;
   afterAll(async () => {
