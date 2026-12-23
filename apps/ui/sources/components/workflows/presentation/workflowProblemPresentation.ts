@@ -11,6 +11,7 @@ import {
 import type { WorkflowDefinitionContentUnavailableReasonV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { ManagedWorkspaceTargetRequired } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
+import type { PluginUiActionFailurePresentationV1, PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { isAutomationApiErrorCode } from '@/sync/api/automations/apiAutomationHttp';
 import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -472,6 +473,14 @@ export function describeKnownWorkflowRunFailure(code: string): WorkflowProblemPr
     });
     const cause = presentSessionStartupFailureCause(code) ?? describeActionExecutionPrerequisite(code)?.message;
     return cause ? { ...present(null, GENERIC_RUN_FAILURE), message: cause } : null;
+}
+
+/**
+ * A failed step's reason for a surface that shows only the step's result (a Design panel's variant): the Action's own
+ * reading first, then what stopped its Agent. Session causes belong here, never in the shared Action failure owner.
+ */
+export function presentWorkflowStepFailure(failure: PluginUiActionFailureV1): PluginUiActionFailurePresentationV1 {
+    return presentActionExecutionFailure(failure, describeKnownWorkflowRunFailure(failure.errorCode)?.message);
 }
 
 /**

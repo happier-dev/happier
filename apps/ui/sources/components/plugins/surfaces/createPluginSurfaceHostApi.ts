@@ -482,6 +482,12 @@ export function createPluginSurfaceHostApi(
         if (request.method === 'presentActionFailure') {
             const parsed = PluginUiPresentActionFailureRequestV1Schema.safeParse(request.payload);
             if (!parsed.success) return createPluginSurfaceHostApiError('invalid_payload');
+            // The caller says when it reads a finished step's failure instead of its own refused Action.
+            const { failureCause } = parsed.data;
+            if (failureCause && 'phase' in failureCause && failureCause.phase === 'workflow.step') {
+                return import('../../workflows/presentation/workflowProblemPresentation')
+                    .then(({ presentWorkflowStepFailure }) => presentWorkflowStepFailure(parsed.data));
+            }
             return import('../../../sync/ops/actions/resolveActionExecutionFailureMessage')
                 .then(({ presentActionExecutionFailure }) => presentActionExecutionFailure(parsed.data));
         }

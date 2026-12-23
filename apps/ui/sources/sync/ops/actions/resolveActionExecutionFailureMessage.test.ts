@@ -233,11 +233,11 @@ describe('Action failure presentation', () => {
         }, 'fallback')).toBe(t('settingsProviders.errors.modelNotFoundDescription'));
     });
 
-    it('says why an Agent failed inside a step instead of a bare refusal', () => {
-        const say = (errorCode: string) => presentActionExecutionFailure({ ok: false, errorCode }).reason;
-        expect(say('claude_billing_error')).toBe(t('session.runtimeFailure.providerCreditRequired'));
+    it('says a provider refusal for any Action and leaves a Session start or Agent cause to its caller', () => {
+        const say = (errorCode: string) => resolveActionExecutionFailureMessage({ ok: false, errorCode }, 'the caller’s own sentence');
         expect(say('provider_secret_missing')).toBe(t('settingsProviders.errors.secretMissingDescription'));
-        expect(say('claude_future_error')).toBe(t('common.requestFailed'));
+        expect(say('machine_target_not_current')).toBe('the caller’s own sentence');
+        expect(say('claude_billing_error')).toBe('the caller’s own sentence');
     });
 
     it('says what a typed refusal means and what the person can do, never its code', () => {

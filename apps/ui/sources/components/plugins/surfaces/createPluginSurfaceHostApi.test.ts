@@ -268,6 +268,18 @@ describe('createPluginSurfaceHostApi', () => {
         await expect(hostApi.handleRequest(request('writeClipboard'))).resolves.toEqual({ copied: true });
     });
 
+    it('reads a finished step’s failure by its Agent’s causes, and a refused Action without them', async () => {
+        const { t } = await import('@/text');
+        const hostApi = createPluginSurfaceHostApi({ surfaceContext, handlers: {} });
+        const reason = async (failureCause?: Readonly<Record<string, unknown>>) => (await hostApi.handleRequest({
+            ...request('presentActionFailure'),
+            payload: { ok: false, errorCode: 'claude_billing_error', ...(failureCause ? { failureCause } : {}) },
+        } as never) as { reason: string }).reason;
+        expect(await reason({ phase: 'workflow.step', errorClass: 'Error', errorCode: 'claude_billing_error', httpStatus: null }))
+            .toBe(t('session.runtimeFailure.providerCreditRequired'));
+        expect(await reason()).toBe(t('common.requestFailed'));
+    });
+
     it('keeps structural renderer admission separate from transient method availability', async () => {
         let available = false;
         let current = true;

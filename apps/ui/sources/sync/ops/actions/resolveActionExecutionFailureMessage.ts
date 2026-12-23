@@ -26,7 +26,6 @@ import { teamsCreateRefusalText } from '@/components/settings/teams/collection/t
 
 import { t, tLoose } from '@/text';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
-import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { connectedServiceUxDiagnosticBodyKey } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCopy';
@@ -515,9 +514,10 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (error.length > 0 && error !== code) return error;
     const errorMessage = typeof record.errorMessage === 'string' ? record.errorMessage.trim() : '';
     if (errorMessage.length > 0 && errorMessage !== code) return errorMessage;
-    // An Agent's own failure inside a step (a Workflow block, a Design panel's engine) reads by the same causes a Session shows.
+    // A provider's typed refusal is true for any Action. Every other cause leaves the caller its own sentence; a failed
+    // step's Agent causes belong to `presentWorkflowStepFailure`.
     const provider = ProviderErrorCodeV1Schema.safeParse(code);
-    return provider.success ? t(presentProviderError(provider.data).descriptionKey) : presentSessionStartupFailureCause(code);
+    return provider.success ? t(presentProviderError(provider.data).descriptionKey) : null;
 }
 
 function readTransientFailure(record: Record<string, unknown> | null, options?: FailurePresentationOptions) {
