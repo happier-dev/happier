@@ -51,6 +51,8 @@ describe('workflow built-in Action approval holds', () => {
         return { ok: true };
       },
       approvalsResolveBlockingDecision: args => blockingApprovals.resolveBlockingDecision(args),
+      // The process that runs the Workflow holds its waiter and answers `local`, as the App does for its own.
+      admitOpenApprovalDecision: ({ artifactId: waiting }) => blockingApprovals.getLiveWaiterCount(waiting) > 0 ? { kind: 'local' } : null,
       approvalsWaitForDecision: async args => {
         const pending = blockingApprovals.waitForDecision({ ...args, signal: abort.signal });
         waiting.resolve();

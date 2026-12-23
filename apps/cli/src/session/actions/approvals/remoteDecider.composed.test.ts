@@ -234,11 +234,10 @@ describe('signed SDK Design upload approval', () => {
           });
         };
         if (decision === 'approve without waiter or forwarding port') {
-          // Nothing here can resume the save: it refuses with a typed reason and writes nothing. The recorded
-          // consent stays on the Ask for the process that does hold the waiter; the Ask is not failed or lost.
+          // Nothing here can resume the save: it refuses before it records consent, so the Ask stays open for the holder.
           const refused = await decide(requester, 'approve');
-          expect(refused).toMatchObject({ ok: false, effectAttempted: false });
-          expect(stored).toMatchObject({ status: 'approved' });
+          expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable' });
+          expect(stored).toMatchObject({ status: 'open' });
           expect(updateAuthorizations).toEqual([]);
           signal.abort('original invocation ended');
           await outcome;

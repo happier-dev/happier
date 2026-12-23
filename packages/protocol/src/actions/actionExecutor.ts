@@ -9769,11 +9769,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           && !existing.requesterConfirmation && !isHistoricalPublishApprovalRequestV2(existing)
           && !directAccountClaim && ctx.surface === 'ui' && isPresentUserHostInvocation(ctx)) {
           const blockingExecutor = isBlockingApprovalRequest(existing) ? resolveApprovalExecutor(existing) : null;
-          // The process that holds the live waiter decides here: it either answers `local` or has no
-          // forwarding port. Only a host that can reach another daemon forwards to it.
+          // The host that holds the live waiter answers `local` and decides here; only another host forwards.
           const daemonOwnsBlockingDecision = blockingExecutor?.kind === 'live_invocation'
-            && Boolean(blockingExecutor.daemonMachineId) && admittedDecision?.kind !== 'local'
-            && deps.approvalRequestApprovedReplay !== undefined;
+            && Boolean(blockingExecutor.daemonMachineId) && admittedDecision?.kind !== 'local';
           if (daemonOwnsBlockingDecision || (existing.approval?.flow === 'deferred' && deps.approvalRequestApprovedReplay)) {
             const requestId = normalizeId(ctx.actionRequestId) || existing.executionOriginV1.requestId;
             const forwarded = await deps.approvalRequestApprovedReplay?.({
