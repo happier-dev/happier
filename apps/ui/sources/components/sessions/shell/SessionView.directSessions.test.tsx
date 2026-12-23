@@ -6270,13 +6270,16 @@ describe('SessionView (direct sessions)', () => {
         providerConnectionId: null, modelId: 'default' });
     });
     await waitForHomeGovernance(() => expect(modalAlertSpy.mock.calls.length > 0
-      || findAgentInput(screen).props.connectionStatus?.text === 'session.providerBinding.modelChangeUnavailableTitle').toBe(true));
+      || findAgentInput(screen).props.connectionStatus?.text.startsWith('session.providerBinding.modelChangeUnavailableTitle')).toBe(true));
+    const cause = 'modelTransitionFailure.cause.owner_unavailable';
     expect(findAgentInput(screen).props.connectionStatus).toMatchObject({
-      text: 'session.providerBinding.modelChangeUnavailableTitle',
-      detail: 'session.providerBinding.modelChangeUnavailableBody',
+      text: expect.stringContaining(cause),
+      wrapText: true,
       isPulsing: false,
       action: expect.objectContaining({ onPress: expect.any(Function) }),
     });
+    // The open picker covers the status line, so it says the refusal too.
+    expect((await mountSessionModelPicker(screen)).props.notes).toEqual([expect.stringContaining(cause)]);
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(readComposerText(findAgentInput(screen))).toBe('Keep this draft');
     expect(storageState.sessions.s1.metadata).not.toHaveProperty('modelSelectionIntentV1');
@@ -6288,8 +6291,9 @@ describe('SessionView (direct sessions)', () => {
       retryPicker.props.onSelect({ agentTargetKey: 'agent:happier.agent.codex/codex',
         providerConnectionId: null, modelId: 'default' });
     });
-    await waitForHomeGovernance(() => expect(findAgentInput(screen).props.connectionStatus?.text)
-      .not.toBe('session.providerBinding.modelChangeUnavailableTitle'));
+    await waitForHomeGovernance(() => expect(findAgentInput(screen).props.connectionStatus?.text ?? '')
+      .not.toContain('session.providerBinding.modelChangeUnavailableTitle'));
+    expect((await mountSessionModelPicker(screen)).props.notes ?? []).toEqual([]);
     expect(readComposerText(findAgentInput(screen))).toBe('Keep this draft');
     expect(modalAlertSpy).not.toHaveBeenCalled();
   });
@@ -6329,7 +6333,7 @@ describe('SessionView (direct sessions)', () => {
     await expect(execution?.result).resolves.toMatchObject({ ok: false, errorCode: 'owner_unavailable' });
     await settleDirectSessionView();
     expect(findAgentInput(screen).props.connectionStatus).toMatchObject({
-      detail: expect.any(String),
+      text: expect.stringContaining('modelTransitionFailure.cause.owner_unavailable'),
       isPulsing: false,
       action: expect.objectContaining({ onPress: expect.any(Function) }),
     });

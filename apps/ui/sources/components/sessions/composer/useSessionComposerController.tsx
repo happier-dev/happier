@@ -396,6 +396,7 @@ import { resolveSessionViewRuntimeDisplayState } from "@/components/sessions/she
 import { useSessionViewExternalControlFooter } from "@/components/sessions/shell/view/useSessionViewExternalControlFooter";
 import type { resolveExternalSessionRuntimePresentation } from "@/components/sessions/presentation/externalSessionRuntimePresentation";
 import type { resolveExternalSessionIdentityPresentation } from "@/components/sessions/presentation/externalSessionIdentityPresentation";
+import { formatSessionFailureLine } from "@/components/sessions/presentation/sessionRuntimeIssuePresentation";
 import { resolvePermissionRequestWait, resolveSessionComposerNotice, resolveSessionViewConnectionStatus, type SessionViewPendingQueueAction, type SessionViewPendingQueueLine, type SessionViewProviderBindingLine } from "@/components/sessions/shell/view/resolveSessionViewConnectionStatus";
 import { isPendingMessageForRecipient } from "@/sync/domains/pending/pendingMessageRecipient";
 import { resolveSessionGuardComposerState } from "@/components/sessions/shell/view/resolveSessionGuardComposerState";
@@ -1157,6 +1158,17 @@ export function useSessionComposerController({
     const activeModelTransitionFailure = modelTransitionFailure?.sessionId === sessionId
         && modelTransitionFailure.scopeKey === sessionAccountScopeKey
         ? modelTransitionFailure : null;
+    // The refusal with the owner's own cause. The open picker and the status line both say it.
+    const modelTransitionFailureText = React.useMemo(() => activeModelTransitionFailure
+        ? formatSessionFailureLine([
+            t('session.providerBinding.modelChangeUnavailableTitle'),
+            resolveActionExecutionFailureMessage({
+                ok: false,
+                errorCode: activeModelTransitionFailure.status,
+                error: activeModelTransitionFailure.status,
+                details: activeModelTransitionFailure.details,
+            }, t('session.providerBinding.modelChangeUnavailableBody')),
+        ]) : null, [activeModelTransitionFailure]);
     React.useEffect(() => {
         setModelTransitionFailure(null);
     }, [sessionAccountScopeKey, sessionId]);
@@ -4650,6 +4662,7 @@ export function useSessionComposerController({
                 );
                 return (
                     <ExistingSessionModelPicker
+                        notes={modelTransitionFailureText ? [modelTransitionFailureText] : undefined}
                         backend={sessionActionDefaultBackendEntry}
                         sessionAccountScope={sessionAccountScope}
                         canEditFavorites={hasWriteAccess && !embedded}
@@ -4782,6 +4795,7 @@ export function useSessionComposerController({
         publishFavoriteModelSelection,
         publishModelSelection,
         sessionActionDefaultBackendEntry,
+        modelTransitionFailureText,
     ]);
 
     const [directoryRecovery, setDirectoryRecovery] = React.useState<Readonly<{
@@ -5986,12 +6000,13 @@ export function useSessionComposerController({
         const connectedServicesAuthRecoveryChip = sessionConnectedServicesAuthSwitch.connectedServicesAuthChip;
         const sessionStatusResuming = sessionStatus.state === 'resuming';
         const providerBindingBanner = React.useMemo(() => {
-            if (activeModelTransitionFailure) {
+            if (modelTransitionFailureText) {
                 return {
                     kind: 'unavailable' as const,
                     action: 'choose-model' as const,
-                    title: t('session.providerBinding.modelChangeUnavailableTitle'),
-                    body: t('session.providerBinding.modelChangeUnavailableBody'),
+                    title: modelTransitionFailureText,
+                    body: null,
+                    wrapText: true,
                     actionLabel: t('session.providerBinding.chooseModelAction'),
                 };
             }
@@ -6096,7 +6111,7 @@ export function useSessionComposerController({
                     };
             }
         }, [
-            activeModelTransitionFailure,
+            modelTransitionFailureText,
             agentId,
             effectiveModelTransitionActionRequired,
             exactConnectedAccountRestart,
@@ -6120,6 +6135,7 @@ export function useSessionComposerController({
             ? {
                 text: providerBindingBanner.title,
                 ...(providerBindingBanner.body ? { detail: providerBindingBanner.body } : {}),
+                ...('wrapText' in providerBindingBanner ? { wrapText: true } : {}),
                 action: providerBindingBanner.action === 'restart' && (!hasWriteAccess || isRuntimeFreshActiveTurn)
                     ? null
                     : providerBindingBanner.action,

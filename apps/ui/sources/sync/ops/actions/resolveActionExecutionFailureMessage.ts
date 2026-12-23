@@ -297,12 +297,11 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         return t('settingsAccount.encryptionUpdateRequired');
     }
     if (code === VENDOR_HANDOFF_UNSUPPORTED) return t('session.actionMenu.handoffUnavailable.agentUnsupported');
-    if (code === 'unsupported') {
-        const transition = SessionModelTransitionResultV1Schema.safeParse(record.details);
-        if (transition.success && transition.data.status === 'unsupported'
-            && !transition.data.reason && !transition.data.failureCause) {
-            return t('session.modelTransitionFailure.cause.unsupported');
-        }
+    const transition = SessionModelTransitionResultV1Schema.safeParse(record.details);
+    if (transition.success && !transition.data.ok && transition.data.status === code
+        // An unsupported change with its own reason is a refusal of another kind; its reason is read below.
+        && (code !== 'unsupported' || (!transition.data.reason && !transition.data.failureCause))) {
+        return t(`session.modelTransitionFailure.cause.${transition.data.status}`);
     }
     // A runtime family's refusal is read by its typed reason, not by the family-wide wrapper code. A bare reason
     // code (a Service flow's own refusal) keeps its caller's named copy.

@@ -17,6 +17,8 @@ export type SessionViewConnectionStatus = Readonly<{
     transitionKey?: 'warning' | 'stopped' | 'waking';
     /** The longer explanation behind a short line, read on hover/focus and by assistive tech. */
     detail?: string;
+    /** The line carries a reason the person must read whole: it wraps instead of cutting off. */
+    wrapText?: boolean;
     /** The Provider binding's recovery, including beside a current request, when the viewer can take it. */
     providerBindingAction?: SessionViewProviderBindingAction;
     /** The pending queue's one recovery, when its waiting state won the line. */
@@ -52,6 +54,7 @@ export type SessionViewProviderBindingAction = 'restart' | 'choose-model' | 'ret
 export type SessionViewProviderBindingLine = Readonly<{
     text: string;
     detail?: string;
+    wrapText?: boolean;
     /** Null when the viewer cannot take the recovery (view-only, or a turn is running). */
     action: SessionViewProviderBindingAction | null;
     /** "Needs you": the attention ink. */
@@ -208,6 +211,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         return {
             text: binding.text,
             ...(binding.detail ? { detail: binding.detail } : {}),
+            ...(binding.wrapText ? { wrapText: true } : {}),
             color: binding.color,
             dotColor: binding.color,
             isPulsing: false,

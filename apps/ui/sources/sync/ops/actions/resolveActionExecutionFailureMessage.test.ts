@@ -184,6 +184,14 @@ describe('Action failure presentation', () => {
         }, 'fallback')).toBe('fallback');
     });
 
+    it.each(['restart_required', 'superseded', 'apply_failed', 'publication_failed_rolled_back', 'reconciliation_required', 'owner_unavailable'] as const)(
+        'says why an in-session model change was refused (%s)', status => {
+        const selection = { agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: null, modelId: 'old' };
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: status, error: status, details: {
+            ok: false, status, activeSelection: selection, requestedSelection: { ...selection, modelId: 'next' }, reason: 'owner_reason_code',
+        } }, 'fallback')).toBe(t(`session.modelTransitionFailure.cause.${status}`));
+    });
+
     it('never presents a machine code carried as the failure message: the typed code says it in plain words (owner 2026-12-07, Boat)', () => {
         const failure = { ok: false as const, errorCode: 'plugin_action_outcome_unknown', error: 'plugin_action_outcome_unknown',
             message: 'outcome_unknown' };
