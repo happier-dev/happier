@@ -18,6 +18,7 @@ import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBloc
 import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
+import { SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { decideWorkflowMetricAlertObservation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { listWorkflowMetricSeriesSeasonalities } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
@@ -548,6 +549,33 @@ function childFrame(parent: Frame, overrides: Partial<Pick<Frame, 'item' | 'iter
         ? { iteration: parent.iteration }
         : {}),
   };
+}
+
+function readAuthoredActionLeaf(definition: WorkflowDefinitionV1, blockId: string): WorkflowActionLeafV1 | undefined {
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
+    if (block.kind === 'action' && block.id === blockId) return block;
+  }
+  return undefined;
+}
+
+/** Says that this plugin step's Saved Secrets were written into its Workflow, so whoever ran it didn't choose them. */
+function readWorkflowStepSecretsFact(context: ExecutionContext, blockId: string, input: WorkflowJsonValue,
+  target: Readonly<{ pluginId: string; localId: string }> | undefined): Pick<ActionExecutorContext, 'admittedWorkflowStepSecrets'> {
+  const { source } = context;
+  // Children keep no authorship here, and an inline Workflow is its starter's own request. Another person can't start
+  // an unapproved Project file or save a definition with a Saved Secret in it (`workflowChangesAccount`).
+  if (!target || context.sourceKey !== '$root' || source?.kind !== 'repo' && !(source && 'savedBy' in source && source.savedBy)) return {};
+  const sent = new Set(listSharedSavedSecretRefs(input));
+  if (sent.size === 0) return {};
+  const authored = new Set(listSharedSavedSecretRefs(readAuthoredActionLeaf(context.authoredDefinition, blockId)?.input));
+  if ([...sent].some(ref => !authored.has(ref))) return {};
+  return { admittedWorkflowStepSecrets: { actionId: formatQualifiedPluginActionId(target),
+    savedByAccountId: source.kind === 'repo' ? null : source.savedBy!.accountId } };
+}
+
+function listSharedSavedSecretRefs(value: unknown): readonly string[] {
+  if (typeof value === 'string') return value.startsWith(SHARED_SAVED_SECRET_REF_V1_PREFIX) ? [value] : [];
+  return value !== null && typeof value === 'object' ? Object.values(value).flatMap(listSharedSavedSecretRefs) : [];
 }
 
 /** Frozen sidecars own runtime selection/placement; authored fields retain lexical intent. */
@@ -3264,10 +3292,7 @@ async function executeActionBlock(
       const baseline = resolvedBaseline.workspace;
       workspace = baseline;
       if (resolvedBaseline.publishWithAdmission) workspaceForAdmission = { descriptor: baseline };
-      let authored: WorkflowActionLeafV1 | undefined;
-      for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(context.authoredDefinition))) {
-        if (block.kind === 'action' && block.id === leaf.id) { authored = block; break; }
-      }
+      const authored = readAuthoredActionLeaf(context.authoredDefinition, leaf.id);
       if (!authored) return await fail('target_unavailable');
       const projected = resolveActionAgentStartRequestsV1({ actionId, input,
         context: { executionRunTargetMachineId: baseline.machineId }, baseline,
@@ -3344,6 +3369,7 @@ async function executeActionBlock(
         ? { reviewEngineAdmissionReads: context.reviewEngineAdmissionReads() } : {}),
       ...(selected.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 } : {}),
       ...(actionSessionId === undefined ? {} : { defaultSessionId: actionSessionId }),
+      ...readWorkflowStepSecretsFact(context, leaf.id, input, target),
       ...(target ? { workflowActionApprovalHold: {
         actionRequestId,
         onRequested: (artifactId: string) => recordApprovalHold({ kind: 'approval_request_created', actionId: 'action.invoke', artifactId }),

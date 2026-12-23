@@ -110,6 +110,13 @@ export function readAccountChangeRefusalV1(context: RequesterContext | undefined
   } : null;
 }
 
+/** Whether the executing Account's own Workflow, not the person who ran it, chose the Saved Secrets this step sends. */
+export function hasOwnWorkflowStepSecretsV1(context: Pick<ActionExecutorContext, 'admittedWorkflowStepSecrets'
+  | 'externalActionExecutionAuthorization' | 'runtimeAccountId'> | undefined, actionId: string): boolean {
+  const step = context?.admittedWorkflowStepSecrets;
+  return step?.actionId === actionId && (step.savedByAccountId === null || step.savedByAccountId === readActionPrincipalAccountIdV1(context));
+}
+
 /** Copy at a custody boundary so later queued inputs cannot rewrite an earlier cause. */
 export function materializeActionRequestAttributionV1(value: unknown): ActionRequestAttributionV1 {
   const result = ActionRequestAttributionV1Schema.parse(value);

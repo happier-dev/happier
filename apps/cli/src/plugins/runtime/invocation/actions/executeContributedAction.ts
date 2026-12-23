@@ -14,7 +14,9 @@ import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/age
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
-import { pluginActionRequiresPresentUserIntent, pluginActionDeclarationIsReadOnlyForInput, pluginActionDeclarationRequiresConfirmationForInput, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { hasOwnWorkflowStepSecretsV1, readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { pluginActionRequiresPresentUserIntent, pluginActionDeclarationChangesAccountForInput, pluginActionDeclarationIsReadOnlyForInput, pluginActionDeclarationRequiresConfirmationForInput, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { projectPluginActionReadOnlySideEffectClass } from '@happier-dev/protocol/plugins/actions/readOnly';
 import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -620,6 +622,17 @@ export async function executeContributedAction(params: Readonly<{
         'Plugin action is not available on the requested surface',
       ),
     };
+  }
+  // Another person's work doesn't change the Account. Two choices weren't theirs: the child step of a deployment they were
+  // admitted to (any other parent only wraps their own request), and the Saved Secret in a step of the Account's own Workflow. The
+  // second answers only for Actions whose input decides: an Action that always changes the Account isn't about a secret.
+  const chosenByAccount = hasAdmittedReview && reviewedOperation !== null && isDeploymentActionIdV1(reviewedOperation.parent.actionId)
+    || contributedActionSettingsId !== null && action.definition.changesAccount !== true
+      && hasOwnWorkflowStepSecretsV1(params.approvalContext, contributedActionSettingsId);
+  const accountChangeRefusal = !chosenByAccount && pluginActionDeclarationChangesAccountForInput(action.definition, params.input)
+    ? readAccountChangeRefusalV1(params.approvalContext) : null;
+  if (accountChangeRefusal) {
+    return { matched: true, result: actionHandlerNotStartedFailure(accountChangeRefusal.errorCode, accountChangeRefusal.error) };
   }
   const replayingApproval = params.expectedApprovalReplayPlacement !== undefined;
   const requesterPolicy = params.approvalContext?.externalRequesterPolicy;

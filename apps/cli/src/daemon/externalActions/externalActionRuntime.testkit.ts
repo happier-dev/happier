@@ -41,6 +41,7 @@ export function createExternalActionRuntime(
     approvalInputCustody?: 'live_only';
     approvalScope?: PluginActionContributionV2['approvalScope'];
     readOnly?: true;
+    changesAccount?: PluginActionContributionV2['changesAccount'];
     resolveEnvironmentApprovalScope?: Parameters<typeof buildTargetActionInvocationRegistry>[0]['resolveEnvironmentApprovalScope'];
     secretInputPaths?: readonly string[];
     onInput?: (input: JsonValue) => void;
@@ -88,6 +89,7 @@ export function createExternalActionRuntime(
             : { target: 'daemon' },
           dangerLevel,
           ...(actionOptions.readOnly ? { readOnly: true } : {}),
+          ...(actionOptions.changesAccount === undefined ? {} : { changesAccount: actionOptions.changesAccount }),
           ...(actionOptions.operation ? { operation: actionOptions.operation } : {}),
           ...(actionOptions.sessionTarget ? { sessionTarget: actionOptions.sessionTarget } : {}),
           ...(actionOptions.placementBindings === undefined ? {} : { placementBindings: actionOptions.placementBindings }),

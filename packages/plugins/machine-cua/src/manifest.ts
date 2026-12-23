@@ -245,7 +245,7 @@ export const CUA_PLUGIN = definePlugin({
     machineProvisioners: { 'local-sandbox': provisioner('local-sandbox'), 'local-space': provisioner('local-space'),
         byoc: remoteProvisioner() },
     actions: {
-        [installAction]: { scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], execution: { target: 'daemon' },
+        [installAction]: { changesAccount: true, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], execution: { target: 'daemon' },
             title: { key: 'plugins.machine.cua.actions.install', fallback: 'Install Cua' }, dangerLevel: 'writesLocal',
             confirmation: { title: 'Install Cua on this computer?',
                 body: 'Download the verified official Cua CLI release for this computer. Native runtime dependencies and their licenses remain separate; this does not elevate privileges or configure virtualization.', confirmLabel: 'Install' },

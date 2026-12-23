@@ -26,7 +26,7 @@ export function projectDatabaseReadAccessCreateApprovalRecoveryV1(
 }
 
 type Metadata = Pick<PluginActionContributionV2,
-    'title' | 'description' | 'dangerLevel' | 'readOnly' | 'returnsContent' | 'placementBindings' | 'confirmation' | 'confirmationWhen'
+    'title' | 'description' | 'dangerLevel' | 'readOnly' | 'changesAccount' | 'returnsContent' | 'placementBindings' | 'confirmation' | 'confirmationWhen'
     | 'approvalScope' | 'approvalInputCustody' | 'secretInputPaths' | 'operation'> & Readonly<{
         /** Owner-local operand metadata; the plugin declaration projection strips it. */
         automationSubject?: Readonly<{ kind: 'database'; field: 'target' }>;
@@ -59,11 +59,11 @@ const databaseActionDeclarations = {
     [database.DATABASE_TARGETS_LIST_ACTION_ID_V1]: { ...read, title: 'List databases',
         description: 'List the database destinations visible from the selected worktree or Deployment Environment.' },
     [database.DATABASE_TARGETS_CONNECT_ACTION_ID_V1]: {
-        ...write, dangerLevel: 'writesLocal', databaseAccess: 'read', title: 'Connect database', placementBindings: ['primary'],
+        ...write, dangerLevel: 'writesLocal', changesAccount: true, databaseAccess: 'read', title: 'Connect database', placementBindings: ['primary'],
         confirmation: { title: 'Connect this database?', inputFields: [{ path: 'label', title: 'Connection name' }] },
     },
     [database.DATABASE_TARGETS_FORGET_ACTION_ID_V1]: {
-        ...targetWrite, dangerLevel: 'writesLocal', title: 'Forget database', placementBindings: ['contextMenu'],
+        ...targetWrite, dangerLevel: 'writesLocal', changesAccount: true, title: 'Forget database', placementBindings: ['contextMenu'],
         confirmation: { title: 'Forget this database?' },
     },
     [database.DATABASE_DESCRIBE_ACTION_ID_V1]: { ...targetRead, ...oneTimeConnectionInput, title: 'Describe database' },
@@ -118,17 +118,18 @@ const databaseActionDeclarations = {
     },
     [database.DATABASE_ACCESS_READ_ACTION_ID_V1]: { ...read, title: 'Read database access' },
     [database.DATABASE_ACCESS_SET_ACTION_ID_V1]: {
-        ...targetWrite, dangerLevel: 'writesLocal', title: 'Set database access', placementBindings: ['secondary'],
+        ...targetWrite, dangerLevel: 'writesLocal', changesAccount: true, title: 'Set database access', placementBindings: ['secondary'],
         permissionChanging: true,
         confirmation: { title: 'Change access to this database?', mountedReview: 'exact_input' },
     },
     [database.DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1]: {
-        ...write, title: 'Attach read-only database login', approvalScope: 'environment',
+        ...write, changesAccount: true, title: 'Attach read-only database login', approvalScope: 'environment',
         confirmation: { title: 'Use this read-only login?', mountedReview: 'exact_input' },
     },
     [database.DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1]: {
         ...write, title: 'Create read-only database login', approvalScope: 'environment',
         readOnly: { op: 'eq', path: 'mode', value: 'preview' },
+        changesAccount: { op: 'eq', path: 'mode', value: 'apply' },
         confirmationWhen: { op: 'eq', path: 'mode', value: 'apply' },
         confirmation: { title: 'Create this read-only login?', mountedReview: 'exact_input',
             inputFields: [{ path: 'statements', title: 'SQL statements' }] },

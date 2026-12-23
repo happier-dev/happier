@@ -721,6 +721,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.conversationStart]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.conversationStart,
+        changesAccount: true,
         title: 'Start conversation',
         description: 'Starts an external thread for a configured audience and routes replies to the named Session.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -739,6 +740,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingCreate,
+        changesAccount: true,
         title: 'Create conversation pairing challenge',
         description: 'Creates a short-lived pairing challenge for a conversation connection.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -755,6 +757,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingFinalize]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingFinalize,
+        changesAccount: true,
         title: 'Finalize conversation pairing',
         description: 'Saves an authenticated pairing proposal, enabling private DMs and leaving shared conversations paused.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -773,6 +776,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCancel]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingCancel,
+        changesAccount: true,
         title: 'Cancel conversation pairing',
         description: 'Cancels an unfinished conversation pairing challenge or proposal.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -789,6 +793,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionCreate,
+        changesAccount: true,
         secretInputPaths: ['endpointContinuation.registrationSecret'],
         title: 'Create conversation connection',
         description: 'Saves a conversation connection and its transport configuration to the Account.',
@@ -846,6 +851,8 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'plugin', 'agent', 'mcp'],
         dangerLevel: 'writesLocal',
         readOnly: { op: 'or', any: [{ op: 'eq', path: 'kind', value: 'list' }, { op: 'eq', path: 'kind', value: 'readRelations' }] },
+        // A plain attach or unlink only records a link in the Session; a target starts one of the owner's Workflows.
+        changesAccount: { op: 'or', any: [{ op: 'truthy', path: 'target' }, { op: 'eq', path: 'kind', value: 'removeTrigger' }] },
         confirmationWhen: {
           default: { op: 'and', all: [
             { op: 'not', predicate: { op: 'eq', path: 'kind', value: 'list' } },
@@ -919,6 +926,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'plugin', 'agent', 'mcp'],
         dangerLevel: 'writesLocal',
         readOnly: { op: 'or', any: [{ op: 'eq', path: 'kind', value: 'get' }, { op: 'eq', path: 'kind', value: 'list' }] },
+        changesAccount: { op: 'eq', path: 'kind', value: 'configure' },
         confirmationWhen: {
           default: { op: 'not', predicate: { op: 'or', any: [{ op: 'eq', path: 'kind', value: 'get' }, { op: 'eq', path: 'kind', value: 'list' }] } },
           presentUserUi: false,
@@ -931,6 +939,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionTransfer]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionTransfer,
+        changesAccount: true,
         secretInputPaths: ['endpointContinuation.registrationSecret'],
         title: 'Transfer conversation connection',
         description: 'Replaces a conversation connection’s provider setup and transport.',
@@ -956,6 +965,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionSetupRemediate]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionSetupRemediate,
+        changesAccount: true,
         title: 'Resolve conversation provider setup',
         description: 'Applies the selected provider’s setup repair using its selected Connected Account.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -987,6 +997,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionUpdate]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionUpdate,
+        changesAccount: true,
         title: 'Update conversation connection',
         description: 'Saves an edited conversation connection policy to the Account.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -1003,6 +1014,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionDelete,
+        changesAccount: true,
         title: 'Delete conversation connection',
         description: 'Disables a conversation connection and cleans up its retained relations.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -1086,6 +1098,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingCreate,
+        changesAccount: true,
         title: 'Create conversation binding',
         description: 'Saves an external conversation binding and its target policy to the Account.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -1104,6 +1117,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingUpdate,
+        changesAccount: true,
         title: 'Update conversation binding',
         description: 'Saves an edited external conversation binding policy to the Account.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -1120,6 +1134,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingSetEnabled,
+        changesAccount: true,
         title: 'Set conversation binding enabled state',
         description: 'Changes whether a conversation binding may route eligible messages.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -1136,6 +1151,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingDelete]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingDelete,
+        changesAccount: true,
         title: 'Delete conversation binding',
         description: 'Disables a conversation binding while retained delivery custody finishes safely.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],

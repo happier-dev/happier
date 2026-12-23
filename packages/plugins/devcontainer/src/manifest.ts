@@ -165,7 +165,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
         try { return await (await preparation(context, reference.value.runtime)).destroy(reference.value); }
         catch (error) { return { kind: 'unknown' as const, code: code(error), nativeOperationRef: reference }; }
       } },
-    'install-runtime': { title: { key: 'plugins.devcontainer.actions.install-runtime', fallback: 'Install container runtime' }, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
+    'install-runtime': { changesAccount: true, title: { key: 'plugins.devcontainer.actions.install-runtime', fallback: 'Install container runtime' }, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       execution: { target: 'daemon' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Install the container runtime on this computer?', confirmLabel: 'Install' },
       inputSchema: RuntimeRepairInputSchema, resultSchema: defineProtocolJsonValue(),
@@ -177,7 +177,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
       execution: { target: 'client', client: { artifactId: 'runtime-install', exportName: 'activate' }, platforms: ['web', 'ios', 'android'] },
       inputSchema: defineProtocolObject({ runtime: DevcontainerRuntimeSchema }, { policy: 'closed' }),
       resultSchema: defineProtocolLiteral(null) },
-    'install-cli': { title: { key: 'plugins.devcontainer.actions.install-cli', fallback: 'Install Dev Containers CLI' }, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], execution: { target: 'daemon' }, dangerLevel: 'writesLocal',
+    'install-cli': { changesAccount: true, title: { key: 'plugins.devcontainer.actions.install-cli', fallback: 'Install Dev Containers CLI' }, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], execution: { target: 'daemon' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Install Dev Containers CLI on this computer?', confirmLabel: 'Install' },
       inputSchema: DEVCONTAINER_ROLE_SCHEMAS.checkInput, resultSchema: defineProtocolLiteral(null),
       async run(_input, context) { await context.services.managedServices.dependencies.ensure(devcontainerDependencyId, { signal: context.signal }); return null; } },

@@ -1,0 +1,132 @@
+import { describe, expect, it } from 'vitest';
+
+import { invokeHostReviewedChildV1, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import type { JsonValue } from '@happier-dev/protocol';
+import { pluginActionDeclarationChangesAccountForInput } from '@happier-dev/protocol/plugins/actions/readOnly';
+import type { PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import type { PluginManifest } from '@happier-dev/plugin-sdk/manifest';
+import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
+import { PLUGIN_MANIFEST as channels } from '../../../../../../../packages/plugins/channels/src/manifest.js';
+import { PLUGIN_MANIFEST as database } from '../../../../../../../packages/plugins/database-workbench/src/manifest.js';
+import { PLUGIN_MANIFEST as neon } from '../../../../../../../packages/plugins/deployment-neon/src/manifest.js';
+import { PLUGIN_MANIFEST as supabase } from '../../../../../../../packages/plugins/deployment-supabase/src/manifest.js';
+import { PLUGIN_MANIFEST as machineServices } from '../../../../../../../packages/plugins/machine-services/src/manifest.js';
+import { PLUGIN_MANIFEST as telegram } from '../../../../../../../packages/plugins/channel-telegram/src/manifest.js';
+import { PLUGIN_MANIFEST as triage } from '../../../../../../../packages/plugins/triage/src/manifest.js';
+import { PLUGIN_MANIFEST as dockerSandboxes } from '../../../../../../../packages/plugins/machine-docker-sandboxes/src/manifest.js';
+import { executeContributedAction } from './executeContributedAction';
+
+const turnOf = (accountId: string | null, extra: Partial<ActionExecutorContext> = {}): ActionExecutorContext => ({
+  surface: 'agent', authority: 'account_automation', defaultSessionId: 'shared',
+  actionCaller: { kind: 'session', sessionId: 'shared', starterDepth: 0, turnDepth: 0 },
+  runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'home',
+  ...(accountId ? { actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: 'home', accountId },
+    persona: { serverId: 'home', sessionId: 'shared' }, origin: null } } : {}),
+  ...extra,
+});
+
+async function run(changesAccount: PluginActionContributionV2['changesAccount'], approvalContext: ActionExecutorContext, input: JsonValue = {}) {
+  const effects: JsonValue[] = [];
+  const runtimeRegistry = createExternalActionRuntime('global', 'acme.sharing', undefined, undefined, undefined, undefined, undefined,
+    'safe', undefined, { surfaces: ['agent', 'plugin'], onInput: value => { effects.push(value); },
+      ...(changesAccount === undefined ? {} : { changesAccount }) });
+  const attempt = await executeContributedAction({ runtimeRegistry, actionId: 'acme.sharing/inspect', input,
+    context: { surface: 'agent' }, approvalContext });
+  if (!attempt.matched) throw new Error('Expected the contributed Action');
+  return { result: attempt.result, effects: effects.length };
+}
+
+describe('a plugin Action that changes the Account it runs as', () => {
+  it('runs for the Session owner and refuses another person before anything happens', async () => {
+    expect(await run(true, turnOf('guest'))).toMatchObject({ effects: 0,
+      result: { ok: false, errorCode: 'permission_denied', actionHandlerInvocation: 'notStarted',
+        error: expect.stringContaining('Ask the Session owner to send this request.') } });
+    for (const context of [turnOf('owner'), turnOf(null), turnOf('guest', { runtimeAccountId: 'guest' })]) {
+      expect(await run(true, context)).toMatchObject({ effects: 1, result: { ok: true } });
+    }
+  });
+
+  it('judges only a matching input, and leaves an Action that declares nothing as it was', async () => {
+    const whenShared = { op: 'truthy', path: 'team' } as const;
+    expect(await run(whenShared, turnOf('guest'), { team: 'design' })).toMatchObject({ effects: 0, result: { errorCode: 'permission_denied' } });
+    expect(await run(whenShared, turnOf('guest'), {})).toMatchObject({ effects: 1, result: { ok: true } });
+    expect(await run(undefined, turnOf('guest'), { team: 'design' })).toMatchObject({ effects: 1, result: { ok: true } });
+  });
+
+  it('lets a deployment another person was admitted to finish its own step, but not a request of their own', async () => {
+    const asChildOf = (actionId: string, input: JsonValue) => new Promise<Awaited<ReturnType<typeof run>>>((resolve, reject) => {
+      invokeHostReviewedChildV1({ parent: { actionId, input: input as Record<string, JsonValue> }, context: turnOf('guest'), reviewAdmitted: true,
+        child: { action: { pluginId: 'acme.sharing', localId: 'inspect' }, role: 'data.connection', input: {} },
+        execute: async (_input, context) => { resolve(await run(true, context)); return { ok: true, result: null }; },
+      }).then(result => { if (!result.ok) reject(new Error(JSON.stringify(result))); }, reject);
+    });
+    expect(await asChildOf('deployments.environments.create', { environmentId: 'environment' })).toMatchObject({ effects: 1, result: { ok: true } });
+    for (const own of ['action.invoke', 'workflow.run.start']) {
+      expect(await asChildOf(own, { action: { pluginId: 'acme.sharing', localId: 'inspect' }, input: {} }), own)
+        .toMatchObject({ effects: 0, result: { errorCode: 'permission_denied' } });
+    }
+  });
+
+  it('runs the step of a Workflow the owner saved with the Saved Secret the owner chose', async () => {
+    const whenSecret = { op: 'truthy', path: 'headers.0' } as const;
+    const input = { headers: [{ name: 'Authorization' }] };
+    const step = (savedByAccountId: string, actionId = 'acme.sharing/actions/inspect') =>
+      turnOf('guest', { admittedWorkflowStepSecrets: { actionId, savedByAccountId } });
+    expect(await run(whenSecret, step('owner'), input)).toMatchObject({ effects: 1, result: { ok: true } });
+    for (const context of [step('guest'), step('owner', 'acme.sharing/actions/other'), turnOf('guest')]) {
+      expect(await run(whenSecret, context, input)).toMatchObject({ effects: 0, result: { errorCode: 'permission_denied' } });
+    }
+    // An Action that always changes the Account isn't about the secret.
+    expect(await run(true, step('owner'), input)).toMatchObject({ effects: 0, result: { errorCode: 'permission_denied' } });
+  });
+});
+
+describe('which of our own plugin Actions say so', () => {
+  const changes = (manifest: PluginManifest, id: string, input: unknown = {}) => {
+    const action = manifest.contributes?.actions?.find(entry => entry.id === id);
+    if (!action) throw new Error(`Expected Action ${id}`);
+    return pluginActionDeclarationChangesAccountForInput(action, input);
+  };
+
+  it.each([
+    'conversation/start-v1', 'connection/pairing-create-v1', 'connection/pairing-finalize-v1', 'connection/pairing-cancel-v1',
+    'connection/create-v1', 'connection/update-v1', 'connection/delete-v1', 'connection/transfer-v1', 'connection/setup-remediate-v1',
+    'binding/create-v1', 'binding/update-v1', 'binding/set-enabled-v1', 'binding/delete-v1',
+  ])('Channels %s', id => { expect(changes(channels, id)).toBe(true); });
+
+  it('lets a guest link a pull request, but not start Workflows or change the watch from it', () => {
+    const link = 'session-pull-request-binding-v1';
+    expect(changes(channels, link, { kind: 'attach', pullRequestUrl: 'https://example.test/pull/1' })).toBe(false);
+    expect(changes(channels, link, { kind: 'unlink' })).toBe(false);
+    expect(changes(channels, link, { kind: 'attach', target: { automationId: 'a', triggerId: 't' } })).toBe(true);
+    expect(changes(channels, link, { kind: 'removeTrigger', triggerId: 't' })).toBe(true);
+    expect(changes(channels, 'session-pull-request-watch-v1', { kind: 'configure' })).toBe(true);
+    expect(changes(channels, 'session-pull-request-watch-v1', { kind: 'retryFix' })).toBe(false);
+  });
+
+  it.each(['targets/connect', 'targets/forget', 'access/set', 'read-access/attach', 'connections/migrate', 'connections/save-for-team',
+    'connections/share-read-only', 'connections/unshare', 'queries/share'])('Database %s', id => { expect(changes(database, id)).toBe(true); });
+
+  it.each(['sources/administer-v1', 'views/administer-v1', 'actions/administer-v1'])('Triage %s', id => { expect(changes(triage, id)).toBe(true); });
+  it('Telegram remove-webhook', () => { expect(changes(telegram, 'telegram/remove-webhook')).toBe(true); });
+  it.each(['install-runtime', 'sign-in', 'sign-out'])('Docker Sandboxes %s', id => { expect(changes(dockerSandboxes, id)).toBe(true); });
+
+  it('sending a Saved Secret to an address, and saving a database connection', () => {
+    expect(changes(machineServices, 'http/request', { headers: [{ name: 'Authorization', secret: { ref: 'secret', resourceRevision: 1 } }] })).toBe(true);
+    for (const manifest of [neon, supabase]) expect(changes(manifest, 'connections-save')).toBe(true);
+    expect(changes(neon, 'branches-create', { name: 'preview', audience: { teamGrants: [] } })).toBe(true);
+  });
+
+  it('leaves database work itself, and previews, to everyone in the Session', () => {
+    for (const id of ['statement/run', 'edits/apply', 'rows/read', 'queries/save']) expect(changes(database, id), id).toBe(false);
+    expect(changes(database, 'read-access/create', { mode: 'preview' })).toBe(false);
+    expect(changes(database, 'read-access/create', { mode: 'apply' })).toBe(true);
+    expect(changes(neon, 'branches-create', { name: 'preview' })).toBe(false);
+    expect(changes(machineServices, 'http/request', { destination: 'https://example.test', headers: [] })).toBe(false);
+    expect(changes(machineServices, 'http/request', { destination: 'https://example.test' })).toBe(false);
+    expect(changes(machineServices, 'health/setup', { mode: 'preview' })).toBe(false);
+    expect(changes(machineServices, 'health/setup', { checks: [] })).toBe(true);
+    expect(changes(machineServices, 'health/heartbeat/manage', { operation: 'status' })).toBe(false);
+    expect(changes(machineServices, 'health/heartbeat/manage', { operation: 'rotate' })).toBe(true);
+  });
+});

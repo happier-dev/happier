@@ -13686,6 +13686,13 @@ projection is closed, and an App from before the field refuses a whole reply
 that carries it. A daemon therefore sends it only when the describe request
 asks with `actionSecretInputPaths: true`. An older daemon ignores that request
 field, and its Actions keep a confirmation that hides only secret form fields.
+
+In unreleased 0.3, a plugin Action can declare the optional `changesAccount`, `true`
+or an input predicate. Manifests are strict, so a development host from before the
+field refuses a manifest that carries it; bundled plugins ship with their host. The
+field stays on the host and never enters the App projection, so older Apps read the
+same Actions as before. Manifests without the field, wire messages, stored data and
+released 0.2 contracts keep their existing shapes.
 The `mountedActions` request is closed, so a daemon from before the field refuses
 it by name. The App then repeats that request once without the field.
 No stored data or released 0.2 contract changes.

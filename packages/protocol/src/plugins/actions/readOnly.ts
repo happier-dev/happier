@@ -29,6 +29,17 @@ export function pluginActionDeclarationIsReadOnlyForInput(
     declaration: Pick<PluginActionContributionV2, 'readOnly'>,
     input: unknown,
 ): boolean {
-    return declaration.readOnly === true || typeof declaration.readOnly === 'object'
-        && declaration.readOnly !== null && evaluateInputPredicate(declaration.readOnly, input);
+    return declarationHoldsForInput(declaration.readOnly, input);
+}
+
+/** Whether this call changes something that belongs to the Account it runs as. An Action that declares nothing doesn't. */
+export function pluginActionDeclarationChangesAccountForInput(
+    declaration: Partial<Pick<PluginActionContributionV2, 'changesAccount'>>,
+    input: unknown,
+): boolean {
+    return declarationHoldsForInput(declaration.changesAccount, input);
+}
+
+function declarationHoldsForInput(fact: PluginActionContributionV2['readOnly'], input: unknown): boolean {
+    return fact === true || typeof fact === 'object' && fact !== null && evaluateInputPredicate(fact, input);
 }

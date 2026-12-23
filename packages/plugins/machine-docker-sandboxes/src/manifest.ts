@@ -123,7 +123,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
   ] },
   machineProvisioners: { [DOCKER_SANDBOXES_PROVISIONER_ID]: DOCKER_SANDBOXES_MACHINE_PROVISIONER, 'docker-cloud': DOCKER_CLOUD_PROVISIONER },
   actions: {
-    'install-runtime': { title: { key: 'plugins.machine.docker-sandboxes.actions.install-runtime', fallback: 'Install Docker Sandboxes' }, scopes: ['machine'],
+    'install-runtime': { changesAccount: true, title: { key: 'plugins.machine.docker-sandboxes.actions.install-runtime', fallback: 'Install Docker Sandboxes' }, scopes: ['machine'],
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], dangerLevel: 'writesLocal',
       confirmation: { title: 'Install Docker Sandboxes', body: 'Review and apply Docker’s native package installation on this computer.' },
       inputSchema: defineProtocolObject({}, { policy: 'closed' }), resultSchema: defineProtocolJsonValue(),
@@ -202,7 +202,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       confirmation: { title: 'Upload Docker cloud bootstrap file' }, inputSchema: CLOUD_ROLE.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
       async run(input, context) { try { return await createCloudClient(context).putFile(input.resource, input.guestPath, privateBytes(input.bytesBase64), input.mode); }
         catch (error) { return { kind: 'unknown', code: cloudCode(error) }; } } },
-    'sign-in': { ...actionDefaults, surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], title: { key: 'plugins.machine.docker-sandboxes.actions.sign-in', fallback: 'Sign in to Docker' }, dangerLevel: 'writesLocal',
+    'sign-in': { ...actionDefaults, changesAccount: true, surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], title: { key: 'plugins.machine.docker-sandboxes.actions.sign-in', fallback: 'Sign in to Docker' }, dangerLevel: 'writesLocal',
       hostAccess: [processAccess, DOCKER_ACCOUNT_PURPOSE],
       confirmation: { title: 'Sign in to Docker', body: 'Docker stores this login in its native credential store on this Machine. Use Sign out of Docker to remove the native login.', confirmLabel: 'Sign in' },
       inputSchema: defineProtocolObject({}, { policy: 'closed' }), resultSchema: defineProtocolLiteral(null),
@@ -222,7 +222,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
         return null;
       },
     },
-    'sign-out': { ...actionDefaults, surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], title: { key: 'plugins.machine.docker-sandboxes.actions.sign-out', fallback: 'Sign out of Docker' }, dangerLevel: 'writesLocal',
+    'sign-out': { ...actionDefaults, changesAccount: true, surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], title: { key: 'plugins.machine.docker-sandboxes.actions.sign-out', fallback: 'Sign out of Docker' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Sign out of Docker?', body: 'This stops running local Docker Sandboxes and removes the native login from this Machine.', confirmLabel: 'Sign out' },
       inputSchema: defineProtocolObject({}, { policy: 'closed' }), resultSchema: defineProtocolLiteral(null),
       async run(_input, context) {

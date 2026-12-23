@@ -153,6 +153,7 @@ export async function migrateManualDatabaseTargets(options: Readonly<{
 }
 
 export const migrateManualDatabaseTargetsAction = {
+    changesAccount: true,
     hostAccess: [DATABASE_ACCOUNT_STORAGE_ACCESS_ID],
     title: { key: 'plugins.database.actions.connections.migrate', fallback: 'Migrate saved database connections' }, dangerLevel: 'writesRemote',
     confirmation: { title: 'Migrate saved database connections?', body: 'Move your saved associations on this Machine into your Account.' },

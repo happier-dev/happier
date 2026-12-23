@@ -3268,6 +3268,30 @@ retains its prepared selection. Omitting `readOnly` does not manufacture a
 static effect declaration. Neither discovery nor invocation infers read behavior
 from `dangerLevel: 'safe'`.
 
+In unreleased 0.3, the optional `changesAccount` takes the same shape, `true` or an
+input predicate. It says that the call changes, or gives access to, what belongs to
+the Account it runs as, such as a connection, a binding or a share. The daemon's one
+contributed-Action entry evaluates it with
+`pluginActionDeclarationChangesAccountForInput` before settings, confirmation and the
+handler. If the work names another person, for example a guest's turn in a shared
+Session, the call ends with `permission_denied` and asks for the Session owner's own
+request. The rule is the one core Actions use, `readAccountChangeRefusalV1`. The
+owner's work, work that names nobody and an Action the owner approved run as before.
+An Action that omits the field is not judged. For example, `machine-services`'
+`http/request` declares it for a call that puts a Saved Secret in a header, and the
+Neon and Supabase `connections-save` declare it always.
+
+Two choices already belong to the owner and run for a guest who may start them. A
+child of an admitted deployment Action keeps the answer its parent received. A step
+of the owner's own saved Workflow, or of a Project file the owner approved, may use
+the Saved Secrets that Workflow itself names: the coordinator states them in
+`admittedWorkflowStepSecrets`. That doesn't cover an Action that declares `true`, a
+secret from a Run input, or a step in a nested child Workflow.
+
+The rule stands between people; it does not restrict plugins. A plugin Action that
+only calls core Actions needs no declaration, because each core Action answers for
+itself. The App projection doesn't carry the field.
+
 The UI-hosted contributed Action dispatcher consumes that same prepared effect
 fact and the Account's existing Action automation index. A reverse CLI, agent or
 MCP invocation carries its existing host Action request id to the answering UI;

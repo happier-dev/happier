@@ -125,7 +125,7 @@ export const PLUGIN = definePlugin({
   } },
   machineProvisioners: { [CONTRIBUTION.localId]: MACHINE_PROVISIONER },
   actions: {
-    [CODER_CLI_INSTALL_ACTION]: { title: { key: 'plugins.machine.coder.actions.install-cli', fallback: 'Install Coder CLI' }, scopes: ['machine'],
+    [CODER_CLI_INSTALL_ACTION]: { changesAccount: true, title: { key: 'plugins.machine.coder.actions.install-cli', fallback: 'Install Coder CLI' }, scopes: ['machine'],
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], dangerLevel: 'writesLocal', execution: { target: 'daemon' },
       confirmation: { title: 'Install Coder CLI on this computer?' },
       inputSchema: defineProtocolObject({}, { policy: 'closed' }),

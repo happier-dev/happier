@@ -278,6 +278,7 @@ function createTelegramPluginDefinition() {
         purpose: TELEGRAM_BOT_CREDENTIAL_PURPOSE,
       }],
       dangerLevel: providers.operations.setupRemediation.declaration.dangerLevel,
+      changesAccount: true,
       confirmation: {
         title: 'Remove Telegram webhook?',
         body: 'Telegram will stop delivering new updates to the current webhook. Pending updates will not be discarded.',

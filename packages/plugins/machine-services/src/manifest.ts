@@ -62,6 +62,7 @@ export const plugin = definePlugin({
         title: 'Configure saved health checks', execution: { target: 'daemon' }, scopes: ['global', 'machine'],
         surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'], dangerLevel: 'safe', approvalScope: 'healthCheck',
         readOnly: { op: 'eq', path: 'mode', value: 'preview' },
+        changesAccount: { op: 'not', predicate: { op: 'eq', path: 'mode', value: 'preview' } },
         inputSchema: defineProtocolUnion([HealthCheckSetupPreviewInputV1ProtocolSchema, HealthCheckSetupInputV1ProtocolSchema]),
         inputHints: { fields: [
             { path: 'v', title: 'Version', widget: 'number', defaultValue: 1,
@@ -93,6 +94,7 @@ export const plugin = definePlugin({
         description: 'Inspect status, rotate or revoke one saved heartbeat. Ask the person to reveal and copy its replacement address in saved-check setup; addresses are never returned here.',
         surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'], dangerLevel: 'writesRemote',
         readOnly: { op: 'eq', path: 'operation', value: 'status' },
+        changesAccount: { op: 'not', predicate: { op: 'eq', path: 'operation', value: 'status' } },
         confirmationWhen: { op: 'not', predicate: { op: 'eq', path: 'operation', value: 'status' } },
         confirmation: { title: 'Change this heartbeat address?',
             body: 'Rotation or revocation stops the old address accepting pings. After rotating, reveal the replacement address and update your job.' },

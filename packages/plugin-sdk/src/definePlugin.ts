@@ -296,6 +296,7 @@ type ActionContribution = Readonly<{
     dangerLevel: 'safe' | 'writesLocal' | 'writesRemote' | 'externalSideEffect' | 'destructive';
     /** Only matching normalized operands are admitted to a Resource's read-only Action seam. */
     readOnly?: boolean | InputPredicate;
+    changesAccount?: boolean | InputPredicate;
     returnsContent?: PublicActionContribution['returnsContent'];
     /** Conditional default over normalized input, optionally scoped to present-user UI. */
     confirmationWhen?: ActionConfirmationWhen;
@@ -350,6 +351,9 @@ export type PluginActionDeclaration = Readonly<{
     hostAccess?: readonly string[];
     priority?: number;
     readOnly?: boolean | InputPredicate;
+    /** Declare it when the Action shares, gives access, saves a schedule, sign-in or connection, or changes another
+     * thing that belongs to the Account it runs as. In a shared Session it then runs only when the Session owner asks. */
+    changesAccount?: boolean | InputPredicate;
     /** What this Action hands back from a computer: files, clipboard, downloads or screen.
      * It doesn't say whether the result holds encrypted Account content; transcripts and
      * conversation search return `none`. Never use it to decide decryption. */

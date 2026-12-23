@@ -147,6 +147,7 @@ export const LIMA_PLUGIN = definePlugin({
         ...(input.nativeOperation === undefined ? {} : { nativeOperation: input.nativeOperation.value }),
       }); } },
     install: {
+      changesAccount: true,
       title: { key: 'plugins.machine.lima.actions.install', fallback: 'Install Lima' }, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       execution: { target: 'daemon' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Install Lima on this computer?', confirmLabel: 'Install' },

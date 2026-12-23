@@ -46,6 +46,8 @@ export const dataActions = {
     description: 'Read branches of the linked Neon project and identify branch operations still in progress.', inputSchema: schemas.inputSchema(schemas.branchListInput, true), resultSchema: schemas.branchListResult,
     run: (input: JsonValue, ctx: PluginAccountActionContext) => provider.branches(schemas.readInput(schemas.branchListInput, input), context(ctx)) },
   'branches-create': { ...write, title: 'Create a Neon preview branch',
+    // With an audience it also saves the connection, as `connections-save` does.
+    changesAccount: { op: 'truthy', path: 'audience' },
     description: 'Create a preview branch from the reviewed parent branch in the linked Neon project.', confirmation: { title: 'Create this preview database branch?' },
     inputSchema: schemas.inputSchema(schemas.createBranchInput, true), resultSchema: schemas.mutationResult,
     run: (input: JsonValue, ctx: PluginAccountActionContext) => provider.createBranch(schemas.readInput(schemas.createBranchInput, input), context(ctx)) },
@@ -53,7 +55,7 @@ export const dataActions = {
     description: 'Delete the reviewed preview branch Happier owns in the linked Neon project.', confirmation: { title: 'Delete this preview database branch and its data?' },
     inputSchema: schemas.inputSchema(schemas.deleteBranchInput, true), resultSchema: schemas.mutationResult,
     run: (input: JsonValue, ctx: PluginAccountActionContext) => provider.deleteBranch(schemas.readInput(schemas.deleteBranchInput, input), context(ctx)) },
-  'connections-save': { ...write, dangerLevel: 'writesLocal', title: 'Save Neon database connections',
+  'connections-save': { ...write, dangerLevel: 'writesLocal', changesAccount: true, title: 'Save Neon database connections',
     description: 'Save connection material for the reviewed Neon branch and database audience.', confirmation: { title: 'Save these database connections for the reviewed audience?' },
     inputHints: { fields: hints.save },
     inputSchema: schemas.inputSchema(schemas.connectionInput, true), resultSchema: schemas.connectionResult,

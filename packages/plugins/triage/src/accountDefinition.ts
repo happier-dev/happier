@@ -549,6 +549,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         // It writes durable Account state — the record of which sources the user
         // configured — and nothing outside Happier.
         dangerLevel: 'writesLocal',
+        changesAccount: true,
         confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Apply this source change?',
@@ -657,6 +658,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         // It writes durable Account state, and the exact inverse is one press
         // away; nothing outside Happier is touched.
         dangerLevel: 'writesLocal',
+        changesAccount: true,
         confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Apply this saved-view change?',
@@ -690,6 +692,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         // It writes durable Account state, and the exact inverse is one press
         // away; nothing outside Happier is touched.
         dangerLevel: 'writesLocal',
+        changesAccount: true,
         confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Apply this configured-action change?',

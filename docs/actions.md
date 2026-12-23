@@ -10017,6 +10017,8 @@ bindings or the people fields its permission rule names, and creating or updatin
 when a Team owns it or its audience changes. The shared readers are in `actions/specs/accountChangingInput.ts`.
 A step that a Workflow itself starts carries a host-only fact, so what the Workflow bound to it is not
 counted as the requester's change.
+A plugin Action answers with the optional `changesAccount` in its
+[declaration](plugin-platform.md); `executeContributedAction.ts` applies the same refusal.
 Three owners apply the same answer where the Action's id alone doesn't tell. A parent is refused before it
 makes anything when a child it prepared would be refused. `artifact.update`, `artifact.delete` and
 `artifact.revisions.restore` take the answer of the stored kind's own update Action (`typedWrite` in

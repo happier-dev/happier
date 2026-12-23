@@ -327,6 +327,16 @@ operations, and confidential reads with confirmation metadata, retain Ask.
 The person's explicit Ask setting takes precedence. Approval waivers change
 prompts, not the caller's execution authority.
 
+In **unreleased 0.3 development source**, declare `changesAccount: true` when an
+Action changes, or gives access to, something that belongs to the person whose
+Account it runs as: a saved connection, a shared item, an install or a sign-in. In a
+shared Session, Happier then refuses the call when another person asked for it, and
+the agent says that the Session owner needs to send the request. Use an input
+predicate when only some inputs do this, for example
+`changesAccount: { op: 'eq', path: 'mode', value: 'apply' }`. Leave the field out for
+work inside the Session, such as reading, querying or editing files. The owner's own
+requests don't change.
+
 Prefer stable error codes over parsing text. See
 [Diagnostics](/plugins/testing/diagnostics) for the public guard and the
 diagnostic workflow.

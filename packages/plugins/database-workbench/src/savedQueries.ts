@@ -291,7 +291,7 @@ const shareQueryInput = defineProtocolObject({
 }, closed);
 
 export const shareSavedDatabaseQueryAction = {
-    ...queryAction,
+    ...queryAction, changesAccount: true,
     title: { key: 'plugins.database.actions.queries.share', fallback: 'Share saved query for viewing' }, dangerLevel: 'writesRemote',
     confirmation: { title: 'Share this saved query for viewing?', inputFields: [{ path: 'audience', title: 'Audience' }] },
     inputSchema: shareQueryInput,

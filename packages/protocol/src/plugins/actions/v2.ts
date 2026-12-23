@@ -662,6 +662,8 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
   priority: z.optional(z.number().check(z.int())),
   dangerLevel: PluginActionDangerLevelV2Schema,
   readOnly: z.optional(z.union([z.boolean(), InputPredicateSchema])),
+  /** Changes something that belongs to the Account it runs as; always, or for a matching input. Another person's request can't do that. */
+  changesAccount: z.optional(z.union([z.boolean(), InputPredicateSchema])),
   // What this Action hands back from a computer: files, clipboard, downloads or screen.
   // It doesn't say whether the result holds encrypted Account content; transcripts and
   // conversation search return `none`. Never use it to decide decryption.

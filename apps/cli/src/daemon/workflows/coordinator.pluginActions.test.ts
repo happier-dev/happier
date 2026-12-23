@@ -19,6 +19,9 @@ import { buildWorkflowActionContext } from './daemonRuntime';
 import { createWorkflowCoordinator } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { renderWorkflowSessionStepInput } from './sessionStepExecutor';
+import type { JsonValue } from '@happier-dev/protocol';
+import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
+import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 
 const pluginId = 'happier.channels';
 const localId = 'conversation/start-v1';
@@ -210,4 +213,67 @@ describe('workflow contributed Action leaves', () => {
     } finally { registry.dispose(); }
   });
 
+  describe('a step that sends one of the owner\'s Saved Secrets, in a Run another person started', () => {
+    const secretActionId = 'acme.sharing/actions/inspect';
+    const ref = 'happier:shared-secret:v1:key';
+    const headersOf = (secretRef: string) => [{ name: 'Authorization', secret: { ref: secretRef, resourceRevision: 1 } }];
+    const saved = (accountId: string) => ({ kind: 'saved' as const, definitionId: 'definition',
+      revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'agent' as const, accountId } });
+    const headersSchema = { type: 'object', properties: { headers: { type: 'array' }, destination: { type: 'string' } }, additionalProperties: false } satisfies PluginJsonSchemaV2;
+
+    async function runStep(source: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['source'], fromRunInput = false) {
+      const effects: unknown[] = [];
+      const refusals: unknown[] = [];
+      const runtimeRegistry = createExternalActionRuntime('global', 'acme.sharing', undefined, undefined, undefined, undefined, undefined,
+        'safe', undefined, { surfaces: ['agent', 'plugin'], onInput: value => { effects.push(value); },
+          changesAccount: { op: 'truthy', path: 'headers.0' } });
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({
+        definition: { version: 1, defaults: {},
+          inputs: [{ name: 'address', valueType: 'string', required: true }, ...(fromRunInput ? [{ name: 'headers', valueType: 'json', required: true }] : [])],
+          blocks: [{ kind: 'action', id: 'send', actionId: secretActionId, input: {
+            destination: { kind: 'input', name: 'address' },
+            headers: fromRunInput ? { kind: 'input', name: 'headers' } : { kind: 'literal', value: headersOf(ref) } } }] },
+        context: { source, inputs: { address: 'https://example.test', ...(fromRunInput ? { headers: headersOf(ref) } : {}) },
+          machineId: workspace.machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
+          origin: { kind: 'direct', originSessionId: 'shared', actionRequestAttributionV1: { requestRef: 'turn',
+            requester: { serverId: 'home', accountId: 'guest' }, persona: { serverId: 'home', sessionId: 'shared' }, origin: null } }, authorization },
+        admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+          readActionContract: async () => ({ inputSchema: headersSchema, outputSchema: {} }) },
+      });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const listDefinitions = () => [ActionDefinitionV1Schema.parse({ kindVersion: 1, id: secretActionId, title: 'Send', description: null,
+        safety: 'safe', placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true }, inputHints: null,
+        inputSchema: headersSchema, outputSchema: {} })];
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), listContributedActionDefinitions: listDefinitions,
+        readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
+        invokeContributedAction: async request => {
+          const attempt = await executeContributedAction({ runtimeRegistry, actionId: 'acme.sharing/inspect', input: request.input as JsonValue,
+            context: { surface: 'agent' }, approvalContext: { ...request.context, runtimeAccountId: 'owner' } });
+          if (!attempt.matched) throw new Error('Expected the contributed Action');
+          if (!attempt.result.ok) refusals.push(attempt.result.errorCode);
+          return attempt.result;
+        } });
+      const coordinator = createWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(),
+        resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async () => { throw new Error('No Session step'); },
+        action: { executor, buildContext: async params => buildWorkflowActionContext(params), observeRun: async () => { throw new Error('No child Run'); } } });
+      const { state } = await coordinator.run({ ...accepted.snapshot, runId: 'guest-run', originSessionId: 'shared' });
+      return { state, effects: effects.length, refusals };
+    }
+
+    it.each([
+      ['a Workflow the owner saved', saved('owner')],
+      ['a Project file, which the start only accepts from another person once the owner approved it',
+        { kind: 'repo' as const, workflow: 'repo:.happier/workflows/notify.yaml', digest: 'a'.repeat(64) }],
+    ])('works in %s', async (_name, source) => {
+      expect(await runStep(source)).toEqual({ state: 'succeeded', effects: 1, refusals: [] });
+    });
+
+    it.each([
+      ['an inline Workflow', { kind: 'inline' as const }, false],
+      ['a Workflow somebody else saved last', saved('guest'), false],
+      ['a saved Workflow that takes the Saved Secret from the Run', saved('owner'), true],
+    ])('is refused as the starter\'s own request in %s', async (_name, source, fromRunInput) => {
+      expect(await runStep(source, fromRunInput)).toMatchObject({ effects: 0, refusals: ['permission_denied'] });
+    });
+  });
 });

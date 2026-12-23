@@ -33,6 +33,8 @@ export const httpRequestActions = {
         description: 'Send to the explicit destination using Saved Secrets for header values. Returns status, the HTTP-service-bounded response text and elapsed milliseconds; non-2xx responses fail. Redirects are not followed.',
         execution: { target: 'daemon' as const }, scopes: ['global', 'machine'] as const,
         surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'] as const, dangerLevel: 'writesRemote' as const,
+        // Sending a Saved Secret to an address of the caller's choice gives it away.
+        changesAccount: { op: 'truthy' as const, path: 'headers.0' },
         confirmation: { title: 'Send this HTTP request?', body: 'Send the request body and selected Saved Secret header values to the destination URL.' },
         inputSchema: httpRequestInput, resultSchema: httpRequestResult,
         inputHints: { fields: [

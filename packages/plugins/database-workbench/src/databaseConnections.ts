@@ -182,7 +182,7 @@ export const readConnectionSavedSecretAction = {
 } satisfies PluginActionDefinition;
 
 export const saveDatabaseConnectionForTeamAction = {
-    ...connectionAdministration,
+    ...connectionAdministration, changesAccount: true,
     title: { key: 'plugins.database.actions.connections.save-for-team', fallback: 'Save connection for Team' }, dangerLevel: 'writesRemote',
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
@@ -278,7 +278,7 @@ async function createTeamReadLogin(record: DatabaseConnectionV1, context: Plugin
 }
 
 export const shareDatabaseConnectionReadOnlyAction = {
-    ...connectionAdministration,
+    ...connectionAdministration, changesAccount: true,
     title: { key: 'plugins.database.actions.connections.share-read-only', fallback: 'Share connection read-only with Team' }, dangerLevel: 'writesRemote',
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
@@ -318,7 +318,7 @@ export const shareDatabaseConnectionReadOnlyAction = {
 } satisfies PluginActionDefinition;
 
 export const unshareDatabaseConnectionAction = {
-    ...connectionAdministration,
+    ...connectionAdministration, changesAccount: true,
     title: { key: 'plugins.database.actions.connections.unshare', fallback: 'Stop sharing connection with Team' }, dangerLevel: 'writesRemote',
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
