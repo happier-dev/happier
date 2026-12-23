@@ -1,6 +1,6 @@
 import { createSecureTempDirectorySync, linkDirectoryChildren } from '@happier-dev/plugin-sdk/fs';
 import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { resolveGeminiConfigPaths, resolveGeminiNativePolicyPaths } from '../utils/configPaths.js';
 import type { AgentRuntimeContext, AgentSessionConfigurationSnapshot, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -227,9 +227,18 @@ export async function prepareGeminiNativeMcpShaping(
       const state = resolveGeminiConfigPaths({ GEMINI_CLI_HOME: journal.home }).geminiDir;
       const target = resolveGeminiConfigPaths(baseEnv).geminiDir;
       const journalRoot = join(state, 'tmp');
-      mkdirSync(journalRoot, { recursive: true, mode: 0o700 });
-      mkdirSync(target, { recursive: true });
-      symlinkSync(journalRoot, join(target, 'tmp'), process.platform === 'win32' ? 'junction' : 'dir');
+      try {
+        mkdirSync(journalRoot, { recursive: true, mode: 0o700 });
+        accessSync(journalRoot, constants.W_OK);
+        mkdirSync(target, { recursive: true });
+        symlinkSync(journalRoot, join(target, 'tmp'), process.platform === 'win32' ? 'junction' : 'dir');
+      } catch (cause) {
+        throw new PluginError({
+          code: 'gemini_journal_unavailable',
+          message: `Gemini needs a writable conversation journal at ${journalRoot}. Check the selected Gemini home and try again.`,
+          details: { journalRoot },
+        }, { cause });
+      }
       // Gemini updates project mappings by rename. Seed its launch copy and
       // let it recover newer mappings from the retained .project_root markers.
       const projectRegistry = join(target, 'projects.json');

@@ -25,6 +25,18 @@ afterEach(async () => {
 });
 
 describe('prepareGeminiNativeMcpShaping', () => {
+  it('reports the journal path when the selected home cannot hold a native journal', async () => {
+    const sourceHome = createSourceHome();
+    const geminiDir = join(sourceHome, '.gemini');
+    mkdirSync(geminiDir);
+    const journalRoot = join(geminiDir, 'tmp');
+    writeFileSync(journalRoot, 'not a directory');
+
+    await expect(prepareGeminiNativeMcpShaping({ HOME: sourceHome }, undefined, undefined, undefined, {
+      home: sourceHome, logger: { warn: () => {} },
+    })).rejects.toMatchObject({ code: 'gemini_journal_unavailable', details: { journalRoot } });
+  });
+
   it('disables native sandboxing in the private launch settings without changing approvals or the source policy', async () => {
     const sourceHome = createSourceHome();
     const sourcePath = join(sourceHome, 'system.json');
