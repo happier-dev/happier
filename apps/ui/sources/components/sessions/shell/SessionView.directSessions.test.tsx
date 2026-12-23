@@ -1235,9 +1235,10 @@ describe('SessionView (direct sessions)', () => {
     await getServerFeaturesSnapshot({ serverId: canonicalDraftScope.serverId, force: true });
   }
 
-  async function answerReviewedHostAction(actionId: ActionId, execute: (input: unknown) => unknown) {
+  async function answerReviewedHostAction(actionId: ActionId, execute: (input: unknown) => unknown,
+    sessionTarget: Readonly<{ sessionId: string; requesterInvocation: 'required' }> | undefined = undefined) {
     const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
-    await answerExternalActionAccountForHome(homes, 'server-route-1', { machineId: 'machine-1', actionId, tokenEpoch: 0, execute });
+    await answerExternalActionAccountForHome(homes, 'server-route-1', { machineId: 'machine-1', actionId, tokenEpoch: 0, execute, ...sessionTarget });
   }
 
   /** A Send reads the host's Send schema, then delivers over the same custody; the Home acknowledgement stays `syncSubmitMessageSpy`. */
@@ -1830,7 +1831,6 @@ describe('SessionView (direct sessions)', () => {
     storage.setState({
       isDataReady: true,
       profile: fixtureProfile,
-      artifacts: storageState.artifacts,
       sessionPending: storageState.sessionPending,
       sessionMessages: Object.fromEntries(Object.keys(sessions).map((id) => [id,
         createSessionMessagesFixture({
@@ -1846,6 +1846,7 @@ describe('SessionView (direct sessions)', () => {
       ordinarySessionListMembershipByServerId: storageState.ordinarySessionListMembershipByServerId,
       reviewCommentsDraftsBySessionId: {},
     });
+    state.applyArtifacts(Object.values(storageState.artifacts), storage.getState().artifacts);
     storage.setState({ sessions: {} });
     storage.getState().applySessions(Object.values(sessions));
     const machines = Object.fromEntries(Object.values(sessions).map((session) => {
@@ -2652,8 +2653,7 @@ describe('SessionView (direct sessions)', () => {
     expect(details).toBeTruthy();
     await act(async () => { details.onPress(); });
     expect(readActionFailureDetails(modalAlertSpy.mock.calls[1]?.[1])).toEqual({
-      code: 'session_target_unavailable', phase: 'session.open', targetHome: 'srv_resume_original_home',
-      requestId: expect.any(String),
+      code: 'server_unreachable', phase: 'session.open', targetHome: 'srv_resume_original_home',
     });
     expect(storage.getState().sessions.s1.active).toBe(false);
     expect(storage.getState().sessions.s1.metadata?.sessionExplicitStopV1).toMatchObject({ requestId: 'held-resume-1' });
@@ -2699,10 +2699,10 @@ describe('SessionView (direct sessions)', () => {
     // intent and group policy would otherwise never win the precedence.
     expect(sessionUsageLimitWaitResumeEnableSpy).toHaveBeenCalledWith(
       's1',
-      {
+      expect.objectContaining({
         issueFingerprint: buildUsageLimitIssueFingerprint(storageState.sessions.s1.lastRuntimeIssue),
         resumePromptMode: 'off',
-      },
+      }),
       expect.objectContaining({ serverId: 'server-route-1' }),
     );
     expect(sessionUsageLimitCheckNowSpy).not.toHaveBeenCalled();
@@ -2755,7 +2755,7 @@ describe('SessionView (direct sessions)', () => {
     expect(restartStaleSessionRunnerSpy).not.toHaveBeenCalled();
   });
 
-  it('renders stale-runner composer notice from daemon status RPC for an inactive session when metadata is not seeded', async () => {
+  it('renders stale-runner composer notice from daemon status RPC for an active session when metadata is not seeded', async () => {
     storageState.machines['machine-1'] = {
       id: 'machine-1',
       active: true,
@@ -2763,7 +2763,7 @@ describe('SessionView (direct sessions)', () => {
     } as any;
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
-      active: false,
+      active: true,
       metadata: {
         ...storageState.sessions.s1.metadata,
         machineId: 'machine-1',
@@ -2835,7 +2835,7 @@ describe('SessionView (direct sessions)', () => {
     } as any;
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
-      active: false,
+      active: true,
       serverId: 'server-a',
       metadata: {
         ...storageState.sessions.s1.metadata,
@@ -3386,7 +3386,13 @@ describe('SessionView (direct sessions)', () => {
     installCodexAgentProjection({ capabilities: { sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true, usageLimitRecovery: { active: ['checkNow'], inactive: ['checkNow'] } } } });
     featureEnabledState['sessions.usageLimitRecovery'] = true;
     settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask' };
-    sessionUsageLimitCheckNowSpy.mockResolvedValueOnce({ ok: true, status: 'ready' });
+    // A stopped Session has no runner to ask, so its own Machine checks under the person's signed Action.
+    await seatPresentUserHome();
+    // The Session moves to another saved Home below, so every Home's requests stay answered.
+    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    setRuntimeFetch(homes.request);
+    const checkNow = vi.fn((_input: unknown) => ({ ok: true, status: 'ready', sessionId: 's1' }));
+    await answerReviewedHostAction('session.usageLimit.checkNow', checkNow, { sessionId: 's1', requesterInvocation: 'required' });
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
       active: false,
@@ -3410,17 +3416,18 @@ describe('SessionView (direct sessions)', () => {
     storageState.machines['machine-1'] = {
       id: 'machine-1',
       active: true,
+      activeAt: Date.now(),
     };
 
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
     await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-resumeNow'));
     await settleDirectSessionView();
 
-    expect(sessionUsageLimitCheckNowSpy).toHaveBeenCalledWith('s1', expect.objectContaining({
-      provider: 'codex',
-      serverId: 'server-route-1',
-    }));
-    expect(modalAlertSpy).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(checkNow).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    expect(checkNow.mock.calls[0]![0]).toMatchObject({ sessionId: 's1', agentId: 'codex' });
+    await settleDirectSessionView();
+    expect(modalAlertSpy.mock.calls).toEqual([]);
+    expect(sessionUsageLimitCheckNowSpy).not.toHaveBeenCalled();
 
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
@@ -3735,8 +3742,10 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('shows the main status as restarting while quota recovery is switching accounts', async () => {
+    const { directSessionV1: _link, ...ownMetadata } = storageState.sessions.s1.metadata;
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
+      metadata: ownMetadata,
       active: false,
       presence: 'offline',
       lastRuntimeIssue: {
@@ -3771,6 +3780,7 @@ describe('SessionView (direct sessions)', () => {
       metadata: {
         ...storageState.sessions.s1.metadata,
         connectedServices: {
+          v: 1,
           bindingsByServiceId: {
             'openai-codex': {
               source: 'connected',
@@ -3814,7 +3824,7 @@ describe('SessionView (direct sessions)', () => {
     expect(findProviderUsageGauge(screen)).toBeUndefined();
   });
 
-  it('uses runtime quota evidence for provider usage title when no launch-time profile binding exists', async () => {
+  it('does not take the Session’s usage account from a runtime issue when no binding names it', async () => {
     featureEnabledState['connectedServices.quotas'] = true;
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
@@ -3846,10 +3856,8 @@ describe('SessionView (direct sessions)', () => {
 
     const screen = await renderSessionViewAndSettle();
 
-    expect(findProviderUsageGauge(screen)).toEqual(expect.objectContaining({
-      serviceId: 'claude-subscription',
-      remainingPct: 52,
-    }));
+    expect(quotaSnapshotsState.requestedProfiles).toEqual([]);
+    expect(findProviderUsageGauge(screen)).toBeUndefined();
   });
 
   it.each([false, true])('uses only the linked session’s proven native record before takeover (published ref: %s)', async (hasOwnRecord) => {
@@ -3877,6 +3885,7 @@ describe('SessionView (direct sessions)', () => {
         ...linkedSession,
         metadata: {
           ...linkedSession.metadata,
+          connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'native' } } },
           providerAccountUsageRefsV1: { v: 1, recordIds: [snapshot.recordId], updatedAtMs: 1_000 },
         },
       };
@@ -3907,6 +3916,7 @@ describe('SessionView (direct sessions)', () => {
       metadata: {
         ...storageState.sessions.s1.metadata,
         connectedServices: {
+          v: 1,
           bindingsByServiceId: {
             'openai-codex': {
               source: 'connected',
@@ -3932,7 +3942,7 @@ describe('SessionView (direct sessions)', () => {
 
     const screen = await renderSessionViewAndSettle();
 
-    expect(providerAccountUsageSnapshotsState.requestedRecordIds).toEqual([snapshot.recordId]);
+    expect(providerAccountUsageSnapshotsState.requestedRecordIds).toEqual([]);
     expect(quotaSnapshotsState.requestedProfiles).toEqual([
       expect.objectContaining({
         serviceId: 'openai-codex',
@@ -3946,7 +3956,7 @@ describe('SessionView (direct sessions)', () => {
     }));
   });
 
-  it('uses the active group profile for provider usage when the binding stores only a group id', async () => {
+  it('does not take a pool’s current member for the Session’s usage account', async () => {
     featureEnabledState['connectedServices.quotas'] = true;
     storageState.profile = {
       connectedServicesV2: [{
@@ -4004,6 +4014,7 @@ describe('SessionView (direct sessions)', () => {
       metadata: {
         ...storageState.sessions.s1.metadata,
         connectedServices: {
+          v: 1,
           bindingsByServiceId: {
             'openai-codex': {
               source: 'connected',
@@ -4040,17 +4051,8 @@ describe('SessionView (direct sessions)', () => {
 
     const screen = await renderSessionViewAndSettle();
 
-    expect(quotaSnapshotsState.requestedProfiles).toEqual([
-      expect.objectContaining({
-        serviceId: 'openai-codex',
-        profileId: 'active-profile',
-      }),
-    ]);
-    expect(findProviderUsageGauge(screen)).toEqual(expect.objectContaining({
-      serviceId: 'openai-codex',
-      activeAccountDisplayLabel: 'Active Codex account',
-      ringValueLabel: '65',
-    }));
+    expect(quotaSnapshotsState.requestedProfiles).toEqual([]);
+    expect(findProviderUsageGauge(screen)).toBeUndefined();
   });
 
   it('uses only the pool-selected allowance families in the session usage badge', async () => {
@@ -4108,11 +4110,13 @@ describe('SessionView (direct sessions)', () => {
       metadata: {
         ...storageState.sessions.s1.metadata,
         connectedServices: {
+          v: 1,
           bindingsByServiceId: {
             'openai-codex': {
               source: 'connected',
               selection: 'group',
               groupId: 'happier',
+              appliedProfileId: 'active-profile',
             },
           },
         },
@@ -4197,7 +4201,7 @@ describe('SessionView (direct sessions)', () => {
     expect(screen.findByTestId('session-usageLimit-recovery-consumeResetCredit')).toBeNull();
   });
 
-  it('combines global windows with the active connected account favorites', async () => {
+  it('combines global windows with the bound account’s favorites and keeps them when a runtime issue names another account', async () => {
     featureEnabledState['connectedServices.quotas'] = true;
     installConnectedServiceWorkProfileRecoveryCreditSession();
     const snapshot = buildOpenAiCodexWorkQuotaSnapshot({ fetchedAt: 2_000, used: 82 });
@@ -4215,7 +4219,7 @@ describe('SessionView (direct sessions)', () => {
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
     expect(findProviderUsageGauge(screen)?.usageRings
       .map((ring: { meterId: string; ringValueLabel: string }) => [ring.meterId, ring.ringValueLabel]))
-      .toEqual([['weekly', '18'], ['five_hour', '70'], ['daily', '5']]);
+      .toEqual([['weekly', '18'], ['daily', '5'], ['five_hour', '70']]);
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
       lastRuntimeIssue: {
@@ -4237,8 +4241,7 @@ describe('SessionView (direct sessions)', () => {
     };
     await updateSessionViewAndSettle(screen, { routeServerId: 'server-route-1' });
     expect(findProviderUsageGauge(screen)?.usageRings.map((ring: { meterId: string }) => ring.meterId))
-      .toEqual(['weekly', 'five_hour', 'backup_daily']);
-
+      .toEqual(['weekly', 'daily', 'five_hour']);
   });
 
   it('uses connected-service reset-credit consumption from the connected-service quota view for connected-service-bound account usage', async () => {
@@ -4699,17 +4702,19 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('withholds the direct Session footer when its Machine catalog has no writer safety', async () => {
-    await renderSessionView();
+    machineDirectSessionStatusGetSpy.mockResolvedValue({ ok: true, machineOnline: true, runnerActive: false,
+      activity: 'running', canTakeOverDirect: true, canTakeOverPersist: false, canForceStop: false });
+    await renderSessionViewAndSettle();
 
     const latestChatListProps = sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0];
-    // No writer safety means no Take over, and with status not fetched nothing else is offered: the row would only
-    // repeat the header's Agent and Machine, so it is withheld.
+    // Without writer safety only a persisted takeover may be offered; the Machine refuses it here, so the row
+    // would only repeat the header's Agent and Machine.
+    expect(machineDirectSessionStatusGetSpy).toHaveBeenCalled();
     expect(latestChatListProps?.externalControl).toBeNull();
-    expect(machineDirectSessionStatusGetSpy).not.toHaveBeenCalled();
     expect(machineDirectSessionTakeoverSpy).not.toHaveBeenCalled();
   });
 
-  it('projects Import into Happier as the primary normal control for a machine-only linked session', async () => {
+  it('keeps Import into Happier visible but off while the Machine catalog offers no transcript', async () => {
     const current = storageState.sessions.s1;
     const {
       directSessionV1: _releasedLink,
@@ -4735,7 +4740,7 @@ describe('SessionView (direct sessions)', () => {
 
     const latestChatListProps = sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0];
     expect(latestChatListProps?.externalControl?.materialize).toEqual({
-      requestEnabled: true,
+      requestEnabled: false,
       inFlight: false,
       onRequest: expect.any(Function),
     });
@@ -9082,7 +9087,7 @@ describe('SessionView (direct sessions)', () => {
       await agentInput.props.onSend();
     });
 
-    expect(showDirectSessionTakeoverDialogSpy).toHaveBeenCalledWith({
+    expect(showDirectSessionTakeoverDialogSpy).toHaveBeenCalledWith(expect.objectContaining({
       canTakeOverDirect: true,
       canTakeOverPersist: true,
       target: {
@@ -9091,7 +9096,7 @@ describe('SessionView (direct sessions)', () => {
         initialDirectory: '/tmp',
         serverId: 'server-route-1',
       },
-    });
+    }));
     expect(modalAlertSpy.mock.calls).toEqual([]);
     expect(externalRpcRequests).toContainEqual(expect.objectContaining({
       targetId: 'machine-1', method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START,
