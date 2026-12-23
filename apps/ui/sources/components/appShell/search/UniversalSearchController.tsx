@@ -962,11 +962,16 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             },
         };
     }, [activeSession?.id, changedFileLines, fileLimit, loadMoreFiles, machineLabel, workspaceScopeUnreachable, workspaceUnavailableHint, quickOpenSources.changed, quickOpenSources.recent, quickOpenSources.recentPaths, selectedCredentialBinding, source, workspaceRef?.id, workspaceResolverKey, workspaceScope, workspaceScopeReachable, workspaceSearchAvailable]);
+    const [rootTooBroadScopeKey, setRootTooBroadScopeKey] = React.useState<string | null>(null);
+    const isScopeRootTooBroad = Boolean(workspaceScope && rootTooBroadScopeKey === workspaceResolverKey);
+    const hasAlternateProjectFolders = React.useMemo(() => projects.some(
+        (project) => !(workspaceScope && project.machineId === workspaceScope.machineId && project.rootPath === workspaceScope.rootPath),
+    ), [projects, workspaceScope]);
     const fileContentFolderLabel = workspaceScope
         ? workspaceRef?.label?.trim() || workspaceScope.rootPath.split(/[\\/]/).filter(Boolean).pop() : undefined;
     const fileContent = React.useMemo<UniversalSearchSource>(() => {
-        // No folder in scope is not a failure: the section builder offers the recent folders instead.
-        if (!workspaceScope) return { status: 'absent' };
+        // No folder in scope (or a refused broad root when project folders exist): the section builder offers the recent folders instead.
+        if (!workspaceScope || (isScopeRootTooBroad && hasAlternateProjectFolders)) return { status: 'absent' };
         if (!workspaceSearchAvailable || !selectedCredentialBinding) return source === 'fileContent' ? { status: 'unavailable', resolverKey: `${workspaceResolverKey}|missing`, hint: t('universalSearch.content.unavailable') } : { status: 'absent' };
         if (!workspaceScopeReachable) return { status: 'unavailable', resolverKey: `${workspaceResolverKey}|offline`, hint: workspaceUnavailableHint };
         return {
@@ -975,6 +980,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 const page = await searchWorkspaceFileContents({ scope: workspaceScope, accountLifetime: selectedCredentialBinding, query: value, matchCase, regex, signal });
                 if (signal.aborted || !selectedCredentialBinding.isCurrent()) throw Object.assign(new Error('Search cancelled'), { name: 'AbortError' });
                 if (page.error) {
+                    if (page.error === 'root_too_broad') setRootTooBroadScopeKey(workspaceResolverKey);
                     const presented = presentContentSearchError(page.error, { machine: machineLabel, group: t('universalSearch.content.textInFiles') });
                     if (presented.kind === 'failure') throw presented.failure;
                     return { results: [], emptyHint: presented.hint, resultHint: presented.hint };
@@ -992,7 +998,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     ...(page.coverage === 'partial' ? { resultHint: t('universalSearch.content.partial') } : {}) };
             },
         };
-    }, [activeSession?.id, fileContentFolderLabel, matchCase, regex, selectedCredentialBinding, source, workspaceRef?.id, workspaceResolverKey, workspaceScope, workspaceScopeReachable, workspaceSearchAvailable, workspaceUnavailableHint, machineLabel]);
+    }, [activeSession?.id, fileContentFolderLabel, hasAlternateProjectFolders, isScopeRootTooBroad, matchCase, regex, selectedCredentialBinding, source, workspaceRef?.id, workspaceResolverKey, workspaceScope, workspaceScopeReachable, workspaceSearchAvailable, workspaceUnavailableHint, machineLabel]);
     // Replace reviews a folder: with none in scope the scope first offers the recent folders.
     const replaceMatcher = React.useMemo<WorkspaceReplaceMatcher | null>(() => source === 'fileContent' && replaceOpen && workspaceScope
         && query.length > 0 && !terminalJump ? { query, replacement, matchCase, regex } : null, [matchCase, query, regex, replaceOpen, replacement, source, terminalJump, workspaceScope]);
@@ -1182,22 +1188,25 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         fileContentFolderLabel,
         machineNameById.get(workspaceScope.machineId) ?? workspaceScope.machineId,
     ].filter(Boolean).join(' · ') : undefined;
-    // No folder in scope: Text in files offers the recent project folders instead of guessing one.
-    const fileContentFolders = React.useMemo<ReadonlyArray<UniversalSearchFolderSuggestion>>(() => workspaceScope
+    // No folder in scope (or a refused broad root): Text in files offers the recent project folders instead of guessing one.
+    const fileContentFolders = React.useMemo<ReadonlyArray<UniversalSearchFolderSuggestion>>(() => workspaceScope && !isScopeRootTooBroad
         ? []
-        : projects.map((project) => ({
-            id: project.workspaceRefId,
-            name: project.title,
-            ...(project.subtitle ? { subtitle: project.subtitle } : {}),
-            onSelect: () => {
-                setSelectedOptionId(null);
-                setScopeChosen(true);
-                setScope(readScopeChoices(workspaceRefs.filter(workspace => workspace.id === project.workspaceRefId))
-                    .find(choice => choice.scope.machineId === project.machineId && choice.scope.rootPath === project.rootPath)?.scope
-                    ?? { accountId: project.accountId, serverId: project.serverId, machineId: project.machineId, rootPath: project.rootPath,
-                        ...(project.workspace ? { workspace: project.workspace } : {}), sessionId: null });
-            },
-        })), [projects, readScopeChoices, workspaceRefs, workspaceScope]);
+        : projects
+            .filter((project) => !(workspaceScope && project.machineId === workspaceScope.machineId && project.rootPath === workspaceScope.rootPath))
+            .map((project) => ({
+                id: project.workspaceRefId,
+                name: project.title,
+                ...(project.subtitle ? { subtitle: project.subtitle } : {}),
+                onSelect: () => {
+                    setRootTooBroadScopeKey(null);
+                    setSelectedOptionId(null);
+                    setScopeChosen(true);
+                    setScope(readScopeChoices(workspaceRefs.filter(workspace => workspace.id === project.workspaceRefId))
+                        .find(choice => choice.scope.machineId === project.machineId && choice.scope.rootPath === project.rootPath)?.scope
+                        ?? { accountId: project.accountId, serverId: project.serverId, machineId: project.machineId, rootPath: project.rootPath,
+                            ...(project.workspace ? { workspace: project.workspace } : {}), sessionId: null });
+                },
+            })), [isScopeRootTooBroad, projects, readScopeChoices, workspaceRefs, workspaceScope]);
     // Opening a reviewed row (its file at the line) goes through the same activation as a Text in files hit.
     const commitReplaceOpen = React.useCallback((path: string, line: number) => {
         if (!workspaceScope || !selectedCredentialBinding) return;

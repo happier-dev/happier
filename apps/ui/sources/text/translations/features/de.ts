@@ -3363,6 +3363,7 @@ const fileContentSearchTranslations = { "de": {
         noTextMatchesPartial: ({ scope, query }: { scope: string; query: string }) => `Kein durchsuchbarer Text in ${scope} passt zu „${query}“ · einige Dateien konnten nicht gelesen werden`,
         updateRequired: "Aktualisiere Happier auf diesem Gerät, um Text in Dateien zu suchen.",
         invalidPattern: "Der reguläre Ausdruck ist ungültig. Bearbeite das Muster und versuche es erneut.",
+        rootTooBroad: 'Dieser Ordner ist zu groß für eine Suche. Wähle stattdessen einen Projektordner.',
         unavailable: "Die Textsuche ist nicht verfügbar. Prüfe die Verbindung zum Gerät.",
         noFolder: "Öffne ein Projekt oder einen Ordner, um den Text in seinen Dateien zu suchen.",
         placeholder: "Dateien, Sessions, Einstellungen und mehr suchen",

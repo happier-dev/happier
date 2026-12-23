@@ -69,6 +69,8 @@ export function presentContentSearchError(
             return { kind: 'statement', hint: t('universalSearch.content.updateRequired') };
         case 'invalid_pattern':
             return { kind: 'statement', hint: t('universalSearch.content.invalidPattern') };
+        case 'root_too_broad':
+            return { kind: 'statement', hint: t('universalSearch.content.rootTooBroad') };
         case 'ripgrep_unavailable':
             return { kind: 'failure', failure: new SelectionListSectionFailure({ hint: t('universalSearch.textUnavailableOnMachine', { machine: input.machine }) }) };
         case 'target_unavailable':

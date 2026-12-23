@@ -3350,6 +3350,7 @@ const fileContentSearchTranslations = { "ca": {
         noTextMatchesPartial: ({ scope, query }: { scope: string; query: string }) => `Cap text cercable de ${scope} coincideix amb «${query}» · alguns fitxers no s’han pogut llegir`,
         updateRequired: "Actualitza Happier en aquesta màquina per cercar text als fitxers.",
         invalidPattern: "L’expressió regular no és vàlida. Edita el patró i torna-ho a provar.",
+        rootTooBroad: 'Aquesta carpeta és massa àmplia per cercar-hi. Tria una carpeta de projecte.',
         unavailable: "La cerca de text no està disponible. Comprova la connexió de la màquina.",
         noFolder: "Obre un projecte o una carpeta per cercar text als seus fitxers.",
         placeholder: "Cerca fitxers, sessions, configuració i més",

@@ -8,6 +8,7 @@ export type WorkspaceFileContentSearchPage = Readonly<{
     items: readonly WorkspaceFileSearchFileV1[];
     hasMore: boolean;
     coverage: 'complete' | 'partial' | 'unavailable';
+    binaryFilesSkipped?: boolean;
     error?: Extract<DaemonWorkspaceFileSearchResponse, { ok: false }>['code']
         | WorkspaceFileRpcErrorCode | 'account_unavailable';
 }>;
@@ -40,7 +41,7 @@ export async function searchWorkspaceFileContents(input: Readonly<{
         }, { serverId: input.scope.serverId, accountId: accountLifetime.scope.accountId, signal: controller.signal });
         checkCurrent();
         if (!response.ok) return { items: [], hasMore: false, coverage: 'unavailable', error: 'errorCode' in response ? response.errorCode : response.code };
-        return { items: response.files, hasMore: response.hasMore, coverage: response.coverage };
+        return { items: response.files, hasMore: response.hasMore, coverage: response.coverage, ...(response.binaryFilesSkipped ? { binaryFilesSkipped: true } : {}) };
     } catch (error) {
         checkCurrent();
         throw error;

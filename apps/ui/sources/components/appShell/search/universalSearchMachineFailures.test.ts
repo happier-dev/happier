@@ -62,6 +62,8 @@ describe('machine-backed search failures', () => {
     it('keeps the user\'s own next step a statement, not a failure', () => {
         expect(presentContentSearchError('update_required', input).kind).toBe('statement');
         expect(presentContentSearchError('invalid_pattern', input).kind).toBe('statement');
+        const broad = presentContentSearchError('root_too_broad', input);
+        expect(broad).toEqual({ kind: 'statement', hint: t('universalSearch.content.rootTooBroad') });
     });
 
     it('names the failed group for causes it does not know, and leaves unknown commit failures to the generic group line', () => {

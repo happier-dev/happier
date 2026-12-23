@@ -3253,6 +3253,7 @@ const fileContentSearchTranslations = { "zh-Hans": {
         noTextMatchesPartial: ({ scope, query }: { scope: string; query: string }) => `${scope} 中可搜索的文本没有与“${query}”匹配的 · 部分文件无法读取`,
         updateRequired: "请更新这台机器上的 Happier，以搜索文件中的文本。",
         invalidPattern: "正则表达式无效。请修改模式后重试。",
+        rootTooBroad: '此文件夹范围过大，无法搜索。请选择一个项目文件夹。',
         unavailable: "文本搜索不可用。请检查机器连接。",
         noFolder: "打开一个项目或文件夹，即可搜索其中文件的文本。",
         placeholder: "搜索文件、会话、设置等",

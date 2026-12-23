@@ -3245,6 +3245,7 @@ const fileContentSearchTranslations = { "es": {
         noTextMatchesPartial: ({ scope, query }: { scope: string; query: string }) => `Ningún texto legible de ${scope} coincide con «${query}» · no se pudieron leer algunos archivos`,
         updateRequired: "Actualiza Happier en esta máquina para buscar texto en archivos.",
         invalidPattern: "La expresión regular no es válida. Edita el patrón e inténtalo de nuevo.",
+        rootTooBroad: 'Esta carpeta es demasiado amplia para buscar. Elige una carpeta de proyecto.',
         unavailable: "La búsqueda de texto no está disponible. Comprueba la conexión de la máquina.",
         noFolder: "Abre un proyecto o una carpeta para buscar texto en sus archivos.",
         placeholder: "Buscar archivos, sesiones, ajustes y más",

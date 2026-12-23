@@ -3362,6 +3362,7 @@ const fileContentSearchTranslations = { "pl": {
         noTextMatchesPartial: ({ scope, query }: { scope: string; query: string }) => `Żaden przeszukany tekst w ${scope} nie pasuje do „${query}” · nie udało się odczytać niektórych plików`,
         updateRequired: "Zaktualizuj Happier na tej maszynie, aby szukać tekstu w plikach.",
         invalidPattern: "Wyrażenie regularne jest nieprawidłowe. Popraw wzorzec i spróbuj ponownie.",
+        rootTooBroad: 'Ten folder jest zbyt szeroki do wyszukiwania. Wybierz folder projektu.',
         unavailable: "Wyszukiwanie tekstu jest niedostępne. Sprawdź połączenie z maszyną.",
         noFolder: "Otwórz projekt lub folder, aby szukać tekstu w jego plikach.",
         placeholder: "Szukaj plików, sesji, ustawień i więcej",

@@ -3308,6 +3308,7 @@ const fileContentSearchTranslations = { "ja": {
         noTextMatchesPartial: ({ scope, query }: { scope: string; query: string }) => `${scope} の検索できたテキストに「${query}」に一致するものはありません · 一部のファイルを読み取れませんでした`,
         updateRequired: "ファイル内のテキストを検索するには、このマシンの Happier を更新してください。",
         invalidPattern: "正規表現が無効です。パターンを編集して再試行してください。",
+        rootTooBroad: 'このフォルダーは広すぎて検索できません。プロジェクトフォルダーを選択してください。',
         unavailable: "テキスト検索を利用できません。マシンの接続を確認してください。",
         noFolder: "プロジェクトまたはフォルダを開くと、そのファイル内のテキストを検索できます。",
         placeholder: "ファイル、セッション、設定などを検索",

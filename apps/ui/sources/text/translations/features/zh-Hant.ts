@@ -3274,6 +3274,7 @@ const fileContentSearchTranslations = { "zh-Hant": {
         noTextMatchesPartial: ({ scope, query }: { scope: string; query: string }) => `${scope} 中可搜尋的文字沒有符合「${query}」的 · 部分檔案無法讀取`,
         updateRequired: "請更新這台機器上的 Happier，以搜尋檔案中的文字。",
         invalidPattern: "正規表示式無效。請修改模式後重試。",
+        rootTooBroad: '此資料夾範圍過大，無法搜尋。請選擇一個專案資料夾。',
         unavailable: "文字搜尋無法使用。請檢查機器連線。",
         noFolder: "開啟一個專案或資料夾，即可搜尋其中檔案的文字。",
         placeholder: "搜尋檔案、工作階段、設定等",
