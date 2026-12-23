@@ -9,6 +9,8 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import {
   DATABASE_ACCESS_READ_ACTION_ID_V1,
+  DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
+  DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1,
   DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1,
   DatabaseRelationsListInputV1Schema,
   type DatabaseDescriptorV1,
@@ -43,6 +45,7 @@ import {
   INVOICE_ROWS,
   RELATIONS,
   rowsOf,
+  STATEMENT_STATS,
   structureOf,
 } from './databaseWorkbenchFixture';
 
@@ -63,6 +66,8 @@ function matches(
   if (!filter) return true;
   if (filter.kind === 'and')
     return filter.filters.every((leaf) => matches(leaf, names, cells));
+  if (filter.kind === 'or')
+    return filter.filters.some((leaf) => matches(leaf, names, cells));
   if (filter.kind === 'comparison' && filter.operator === 'eq') {
     const cell = cells[names.indexOf(filter.column)];
     return (
@@ -87,6 +92,12 @@ export type DatabaseWorkbenchSpecimenState = Readonly<{
   console?: 'error' | 'cancelled';
   /** `?stats=off`: statement statistics are off and this server can't turn them on (the Insights setup state). */
   stats?: 'off';
+  /** `?find=files`: no database and the `.env` files that were checked; `?find=setup`: files not checked, and why. */
+  find?: 'files' | 'setup';
+  /** `?schema=empty`: every schema holds no tables. */
+  schema?: 'empty';
+  /** `?look=compared`: statements compared with an earlier look (one new, one very fast). */
+  look?: 'compared';
   review?: DatabaseWorkbenchReadSetupState;
 }>;
 
@@ -179,6 +190,34 @@ function readSetupRefusal(review: DatabaseWorkbenchReadSetupState | undefined, i
 
 const NEVER = new Promise<never>(() => {});
 const OFFLINE_MACHINE = { useActivityMachineOffline: () => true };
+const COMPARED_LOOK = { lastLook: () => ({ observe: () => ({ comparison: { status: 'available', fromMs: Date.parse('2026-11-15T17:20:00Z'),
+  toMs: Date.parse('2026-11-18T09:00:00Z'), missingKeys: [], rows: [
+    ...STATEMENT_STATS.slice(0, -1).map((row, index) => ({ key: row.key, calls: '640', totalTimeMs: 640, rows: '640',
+      meanTimeMs: [58.4, 0.21, 2.9, 0.19][index]! })),
+  ] } }) }) };
+
+const FINDINGS_LIST = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1);
+const FINDINGS_READ = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
+/** Findings → Tables on the lab's billing_dev; `plans` has no figures. Other evidence finds nothing. */
+function findingsAnswer(actionId: string, input: Record<string, unknown>) {
+  const request = input.request as { group: string };
+  const at = Date.parse('2026-11-18T09:00:00Z');
+  const observation = { v: 1, sourceRef: { pluginId: PLUGIN_ID, localId: FINDINGS_LIST }, sourceScope: { machineId: 'macbook', serverId: 'home' },
+    evidenceIdentity: 'billing-tables', kind: request.group, observedWindow: { fromMs: at, toMs: at },
+    coverage: { status: 'complete' }, summary: { records: 4 } };
+  const findings = request.group !== 'tables' ? [] : [
+    ['webhook_events', '612000000', { liveRows: '1200000', deadRows: '539000', sequentialScans: '980', indexScans: '20' }],
+    ['invoice_lines', '96000000', { liveRows: '212000', deadRows: '4300', sequentialScans: '12', indexScans: '88400' }],
+    ['invoices', '31000000', { liveRows: '48210', deadRows: '1900' }],
+    ['plans', null, {}],
+  ].map(([name, bytes, maintenance]) => ({ recordKey: `table-${String(name)}`, object: { kind: 'table', relation: { schema: 'public', name } },
+    summary: { records: 1, ...(bytes === null ? {} : { size: { bytes } }), maintenance }, dismissalKey: String(name).padEnd(43, '-') }));
+  if (actionId === FINDINGS_LIST) return { ok: true, observation, findings };
+  const { dismissalKey: _dismissalKey, recordKey: _recordKey, ...finding } = findings.find(item => item.recordKey === input.recordKey) ?? findings[0]!;
+  return { ok: true, finding: { ...observation, ...finding, target: BILLING_DEV.target,
+    verification: { read: { kind: 'stats.read', group: 'tables', selection: { relation: finding.object.relation } },
+      basis: { bindingKey: 'binding', databaseIdentity: 'billing_dev', selectionKey: 'tables' } } } };
+}
 
 async function answer(state: DatabaseWorkbenchSpecimenState, descriptor: DatabaseDescriptorV1, actionId: string, raw: unknown): Promise<unknown> {
   const input = raw as Record<string, unknown>;
@@ -188,6 +227,11 @@ async function answer(state: DatabaseWorkbenchSpecimenState, descriptor: Databas
   }
   const operation =
     typeof input.operation === 'string' ? input.operation : actionId;
+  if (state.find && (actionId.endsWith('targets.list') || actionId.endsWith('targets/list')))
+    return { targets: [], completeness: { complete: true }, ...(state.find === 'files'
+      ? { dotenvFilesRead: ['.env'], dotenvDiscovery: { kind: 'checked', missingFiles: ['.env.development', '.env.local', '.env.development.local'] } }
+      : { dotenvDiscovery: { kind: 'skipped', reason: 'no_declared_config' } }) };
+  if (actionId === FINDINGS_LIST || actionId === FINDINGS_READ) return findingsAnswer(actionId, input);
   if (actionId.endsWith('targets.list') || actionId.endsWith('targets/list'))
     return { targets: [descriptor], completeness: { complete: true } };
   // The access sheet's loaded state: agent access is kept on the Machine the database runs on.
@@ -209,7 +253,7 @@ async function answer(state: DatabaseWorkbenchSpecimenState, descriptor: Databas
       return {
         ok: true,
         operation,
-        relations: RELATIONS.filter(({ relation }) =>
+        relations: state.schema === 'empty' ? [] : RELATIONS.filter(({ relation }) =>
           (schema === undefined || relation.schema === schema) &&
           (exactName === undefined || relation.name === exactName) &&
           (needle === undefined || relation.name.toLowerCase().includes(needle)),
@@ -296,7 +340,7 @@ async function answer(state: DatabaseWorkbenchSpecimenState, descriptor: Databas
         return { ok: true, operation, observation: { v: 1, observedAtMs: common.observedAtMs, engineId: 'postgresql',
           scope: common.scope, status: 'unavailable', group, reason: 'extension_missing',
           remediation: "shared_preload_libraries = 'pg_stat_statements'" } };
-      if (group === 'statements') return { ok: true, operation, observation: { ...common, group, data: [] } };
+      if (group === 'statements') return { ok: true, operation, observation: { ...common, group, data: STATEMENT_STATS } };
       return { ok: false, status: 'unavailable', code: 'database_unavailable', reason: 'Not in the specimen.' };
     }
     case 'statement.explain':
@@ -334,7 +378,7 @@ export function DatabaseWorkbenchSpecimen(
     state: DatabaseWorkbenchSpecimenState;
   }>,
 ) {
-  const { rows: rowsState, console: consoleState, stats: statsState, review } = props.state;
+  const { rows: rowsState, console: consoleState, stats: statsState, find, schema, look, review } = props.state;
   const needsReadSetup = review?.startsWith('read-setup') === true;
   const serviceStopped = review === 'service-stopped';
   const machineOffline = review === 'machine-offline';
@@ -371,7 +415,7 @@ export function DatabaseWorkbenchSpecimen(
         target: { kind: 'app' },
         // A mounted page, as the app mounts it: its addressed controls (Filter, references, Clear history) show.
         mountId: 'dev-database-workbench',
-        accountScope: { serverId: 'home', accountId: BILLING_SCOPE.accountId },
+        accountLifetime: { scope: { serverId: 'home', accountId: BILLING_SCOPE.accountId }, isCurrent: () => true },
         accountEncryptionMode: 'plain',
         environment,
         translations: {},
@@ -394,9 +438,12 @@ export function DatabaseWorkbenchSpecimen(
       ...(rowsState ? { rows: rowsState } : {}),
       ...(consoleState ? { console: consoleState } : {}),
       ...(statsState ? { stats: statsState } : {}),
+      ...(find ? { find } : {}),
+      ...(schema ? { schema } : {}),
+      ...(look ? { look } : {}),
       ...(review ? { review } : {}),
     }, descriptor, actionId, input),
-    [consoleState, descriptor, rowsState, statsState, review],
+    [consoleState, descriptor, find, look, rowsState, schema, statsState, review],
   );
   // Run and Explain answer from the fixture; read setup is refused as its review state says.
   const actionControls = React.useMemo(() => createSpecimenActionControls(execute, (action, input) => action === CREATE_READ_ACCESS
@@ -481,7 +528,7 @@ export function DatabaseWorkbenchSpecimen(
           hostApi={hostApi}
           launchInput={launchInput as never}
           presentation={presentation}
-          {...(machineOffline ? { databaseWorkbench: OFFLINE_MACHINE } : {})}
+          {...(machineOffline ? { databaseWorkbench: OFFLINE_MACHINE } : look ? { databaseWorkbench: COMPARED_LOOK as never } : {})}
           {...(subPath ? { subPath } : {})}
         />
         </HappierColumnEdgeContext.Provider>
