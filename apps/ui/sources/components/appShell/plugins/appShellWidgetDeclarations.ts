@@ -135,6 +135,7 @@ export async function prepareAppShellMachineAction(
             slicePluginSections(PRESENTED_PLUGIN_SLICE_SECTIONS, pluginId), { signal, isCurrent, isPublished: isPresented });
         if (!isCurrent()) return null;
         if (answer?.kind === 'error') return { reasonCode: answer.reason };
+        if (answer?.kind === 'unsupported') return { reasonCode: 'plugin_daemon_unsupported' };
         if (answer?.kind !== 'ready') return null;
         if (!isPresented()) {
             const reasonCode = readReport()?.unavailableReasonCode;

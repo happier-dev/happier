@@ -2638,6 +2638,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         ['machine_offline', { errorCode: 'target_unavailable',
             details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } }],
         ['access-denied', { errorCode: RPC_ERROR_CODES.FORBIDDEN }],
+        ['plugin_daemon_unsupported', { errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }],
     ] as const)('tells an agent the Machine\'s own reason when its Action read answers %s', async (reason, refusal) => {
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const { createCurrentUiContributedActionRpcHandler } =

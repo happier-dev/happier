@@ -12,6 +12,7 @@ import { isPinnedCurrentUiContributedChildActionV1 } from '@happier-dev/protocol
 import type { ActionDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { AccountHomeContinuationInputV1 } from '@happier-dev/protocol/actions';
 import { voiceDictationOperation, type VoiceDictationActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { PluginJsonValueV2Schema, type PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -793,22 +794,35 @@ export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
             const scope = input.accountId ? { serverId: input.serverId, accountId: input.accountId } : undefined;
             const readProjection = scope
                 ? () => input.readProjection({ scope, declarationsOnly: true }) : input.readProjection;
-            // Resolving starts nothing: a read that fails here is a refusal, never "outcome unknown".
-            const acquire = () => acquireCurrentContributedAction({
+            // Resolving starts nothing: a read that fails here is a refusal with that read's own reason, never "outcome unknown".
+            let lookupFailure: Readonly<{ error: unknown }> | undefined;
+            const lookUp = async <T,>(read: Promise<T> | undefined): Promise<T | null> => {
+                try { return await read ?? null; } catch (error) { lookupFailure = { error }; return null; }
+            };
+            const acquire = () => lookUp(acquireCurrentContributedAction({
                 readProjection, identity: request.action, admission: readCommittedAppShellClientActionAdmission(),
                 scope, signal: context?.signal, isCurrent,
-            }).catch(() => null);
+            }));
             let resolved = await acquire();
             if (!resolved && scope && isCurrent()) {
                 // Nothing on screen presents this plugin, so AppShell never read it. The calling Machine declares it.
-                const prepared = await prepareCurrentAppShellMachineAction({ scope, machineId: input.machineId,
-                    pluginId: request.action.pluginId, ...(context?.signal ? { signal: context.signal } : {}) })?.catch(() => null);
+                const prepared = await lookUp(prepareCurrentAppShellMachineAction({ scope, machineId: input.machineId,
+                    pluginId: request.action.pluginId, ...(context?.signal ? { signal: context.signal } : {}) }));
                 if (prepared && 'reasonCode' in prepared) return { ok: false, errorCode: prepared.reasonCode,
                     error: prepared.reasonCode, actionHandlerInvocation: 'notStarted' };
                 if (prepared) {
                     holdUntilSettled(prepared.release);
                     resolved = await acquire();
                 }
+            }
+            if (!resolved && isCurrent()) {
+                if (lookupFailure) {
+                    const { errorCode, error } = normalizeActionExecutorThrownError(lookupFailure.error, undefined, 'contributed_action_unavailable');
+                    return { ok: false, errorCode, error, actionHandlerInvocation: 'notStarted' };
+                }
+                // The Home refused or failed the Account's plugin list: that owner's reason, not "no such Action".
+                const reason = scope && readPluginAccountAvailability(scope).readUiProjectionInputs()?.unavailableReasonCode;
+                if (reason) return { ok: false, errorCode: reason, error: reason, actionHandlerInvocation: 'notStarted' };
             }
             if (!isCurrent() || !resolved || resolved.action.execution.target !== 'client'
                 || resolved.action.occurrenceId !== request.expectedContributorOccurrenceId) return unavailable();

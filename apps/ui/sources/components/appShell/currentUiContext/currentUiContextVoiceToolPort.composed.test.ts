@@ -1963,6 +1963,47 @@ describe('current UI context Voice tool port', () => {
         }
     });
 
+    it('answers a caller with the Home\'s reason when the Account\'s plugins can\'t be read, and says nothing ran', async () => {
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { clearPluginAccountAvailabilityProjection, failPluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { AppShellPluginUiProjectionValueProvider, useAppShellPluginUiProjection } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { readCurrentAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-client.test',
+            accountId: 'current-ui-account', request: homes.request });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the current Account');
+        // What the Availability reader publishes when the Home refuses the Account's plugin list.
+        failPluginAccountAvailabilityProjection({ scope: lifetime.scope, code: 'plugin_availability_unavailable' });
+        function Runtime() {
+            const defaults = useAppShellPluginUiProjection(value => value);
+            return React.createElement(AppShellPluginUiProjectionValueProvider, { declarationReady: true, value: { ...defaults,
+                ...lifetime!.scope, accountLifetime: lifetime, pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, phase: 'current',
+                accountCensusPending: false, interactionEnabled: true, clientExecutableActivation: { status: 'ready' } } });
+        }
+        const screen = await renderScreen(React.createElement(Runtime));
+        const execute = vi.fn(async () => ({ ok: true as const, result: null }));
+        const receive = createCurrentUiContributedActionRpcHandler({ machineId: CLIENT_ACTION_HOST_ORIGIN.machineId,
+            ...lifetime.scope, readProjection: readCurrentAppShellPluginUiProjection, isCurrent: lifetime.isCurrent, execute });
+        try {
+            const reply = await receive({ v: 1, action: CLIENT_ACTION_ID, input: null, surface: 'agent',
+                expectedContributorOccurrenceId: CLIENT_ACTION_OCCURRENCE_ID });
+            expect(reply).toMatchObject({ ok: false, errorCode: 'plugin_availability_unavailable', actionHandlerInvocation: 'notStarted' });
+            expect(execute).not.toHaveBeenCalled();
+        } finally { clearPluginAccountAvailabilityProjection(); await screen.unmount(); await connection.dispose(); }
+    });
+
+    it('keeps the typed reason of a lookup that throws', async () => {
+        const execute = vi.fn(async () => ({ ok: true as const, result: null }));
+        const receive = createCurrentUiContributedActionRpcHandler({ machineId: CLIENT_ACTION_HOST_ORIGIN.machineId, serverId: clientHomeId,
+            readProjection: () => { throw Object.assign(new Error('Account changed'), { code: 'action_account_scope_changed' }); },
+            isCurrent: () => true, execute });
+        expect(await receive({ v: 1, action: CLIENT_ACTION_ID, input: null, surface: 'agent',
+            expectedContributorOccurrenceId: CLIENT_ACTION_OCCURRENCE_ID }))
+            .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed', actionHandlerInvocation: 'notStarted' });
+        expect(execute).not.toHaveBeenCalled();
+    });
+
     it('delivers contributed Actions through the real Machine reverse registration and refuses a mis-bound receiver', async () => {
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-client.test',
