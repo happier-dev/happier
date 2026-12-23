@@ -1741,3 +1741,23 @@ export async function prepareSourceUiAssets(options) { appendFileSync(${JSON.str
   assert.deepEqual(readFileSync(observed, 'utf8').trim().split('\n'), Array(2).fill(JSON.stringify(fixture.path('apps/ui'))),
     'packages/tests prepares once per validation kind; a component without UI source consumers does not');
 });
+
+test('a named App test that loads Server source gets the generated Server clients', { skip: process.platform !== 'linux' }, async t => {
+  const { withRemoteValidationDependencies } = await import('./remote_validation_dependency_view.mjs');
+  const { FOCUSED_PREPARATION_NEEDS_BUILD } = await import('./exact_test_start.mjs');
+  const { root } = await createTempFixture(t, { prefix: 'hstack-', parentDir: '/var/tmp' });
+  const repoDir = join(root, 'checkout');
+  const files = { 'package.json': '{"private":true,"packageManager":"pnpm@12.14.0"}', 'pnpm-workspace.yaml': 'packages:\n  - apps/*\n', 'pnpm-lock.yaml': '',
+    'apps/ui/package.json': '{"name":"@happier-dev/app"}',
+    'apps/ui/sources/server.test.ts': "import '../../server/sources/app.ts';\n", 'apps/ui/sources/plain.composed.test.ts': "import './plain';\n" };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(repoDir, path)), { recursive: true });
+    writeFileSync(join(repoDir, path), text);
+  }
+  // A prepared checkout has no writer for the clients, so needing them is a typed refusal before any install work.
+  const failure = file => withRemoteValidationDependencies({ repoDir, componentRelativeDir: 'apps/ui', prepared: true, unitFiles: [file],
+    env: { ...process.env, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: root, HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks') },
+    signal: AbortSignal.timeout(20_000), log: () => {} }, async () => {}).then(() => undefined, error => error.code ?? error.message);
+  assert.equal(await failure('sources/server.test.ts'), FOCUSED_PREPARATION_NEEDS_BUILD);
+  assert.notEqual(await failure('sources/plain.composed.test.ts'), FOCUSED_PREPARATION_NEEDS_BUILD);
+});

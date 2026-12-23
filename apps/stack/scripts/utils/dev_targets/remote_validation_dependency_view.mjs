@@ -72,11 +72,11 @@ export async function assertValidationPackagesAvailable({ repoDir, componentRela
 const SERVER_SOURCE_COMPONENTS = ['apps/server', 'apps/cli', 'packages/tests'];
 async function runsServerSource(componentRelativeDir, worktree, unitFiles) {
   const component = String(componentRelativeDir ?? '').replaceAll('\\', '/');
-  // Only a regular, named CLI unit selection can narrow the default.
-  if (component === 'apps/cli' && unitFiles?.length) {
+  // Only a regular, named unit selection can narrow or widen the default.
+  if (['apps/cli', 'apps/ui'].includes(component) && unitFiles?.length) {
     const serverRoot = join(worktree, 'apps/server');
     for (const name of unitFiles) {
-      if (name.includes('.composed.')) return true;
+      if (component === 'apps/cli' && name.includes('.composed.')) return true;
       const file = join(component, name);
       const source = await readFile(join(worktree, file), 'utf8');
       if (await usesServerSources({ worktree, file, source, serverRoot })) return true;
