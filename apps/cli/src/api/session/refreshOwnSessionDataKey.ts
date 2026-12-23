@@ -1,15 +1,17 @@
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PatchSessionDataKeyEnvelopesResultV1Schema } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { isOpenedSessionMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { refreshOwnResourceKeyCopyV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
-import { decodeBase64, decrypt, getRandomBytes } from '@/api/encryption';
+import { decodeBase64, decrypt, encodeBase64, getRandomBytes } from '@/api/encryption';
 import axios from '@/api/client/credentialAxios';
 import type { ServedSessionKeyRow } from '@/api/client/openSessionDataEncryptionKey';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { openPredecessorResourceDataKeyEnvelope, requireOwnAccountSealRecipient, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import { openPredecessorResourceDataKeyEnvelope, requireOwnAccountSealRecipient, withResourceContentRoot, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
@@ -54,7 +56,14 @@ export async function refreshOwnSessionDataKey(params: Readonly<{
     if (!homeId || !accountId) return null;
     const ownRecipient = await requireOwnAccountSealRecipient({ credentials, homeId, accountId,
       signedXWingRecipient: currentness.signedXWingRecipient });
-    return await refreshOwnResourceKeyCopyV1({ purpose: 'session', dataKey, openedDataEncryptionKey: dataEncryptionKey, ownRecipient,
+    const encryption = credentials.encryption;
+    const authorship = encryption && readEncryptedDataKeyEnvelopeV1Base64Tag(dataEncryptionKey) === ENCRYPTED_DATA_KEY_SELF_TAG
+      ? { authoredBy: 'account' as const, sealOwnDataKey: async (key: Uint8Array) =>
+        withResourceContentRoot(encryption, contentRoot => encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+          purpose: 'session', contentRoot, dataKey: key, randomBytes: getRandomBytes,
+        }), 'base64')) }
+      : {};
+    return await refreshOwnResourceKeyCopyV1({ purpose: 'session', dataKey, openedDataEncryptionKey: dataEncryptionKey, ownRecipient, ...authorship,
       opensContent: key => isOpenedSessionMetadataV1({ metadataLayoutVersion, decryptedMetadata: decrypt(key, 'dataKey', decodeBase64(metadata)) }),
       randomBytes: getRandomBytes, signal, commit: async ({ expectedDataEncryptionKey, recipientKeyEnvelopes }) => {
         const response = await axios.patch<unknown>(`${serverUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/data-key/envelopes`,

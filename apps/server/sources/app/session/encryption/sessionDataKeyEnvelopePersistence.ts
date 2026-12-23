@@ -332,7 +332,7 @@ export async function writeSessionDataKeyEnvelopeInTx(
     const expectedTag = params.suite === 'self' ? ENCRYPTED_DATA_KEY_SELF_TAG
         : params.suite === 'other' ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
     if (readEncryptedDataKeyEnvelopeV1Tag(params.encryptedDataKey) !== expectedTag
-        || (params.recipientContentPublicKeyFingerprint !== undefined && params.suite !== 'other')) {
+        || (params.recipientContentPublicKeyFingerprint !== undefined && params.suite === undefined)) {
         return { ok: false, error: "invalid_envelope" };
     }
     await persistSessionDataKeyEnvelopeInTx(tx, params);

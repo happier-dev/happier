@@ -17,6 +17,7 @@ import {
   ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES,
   ENCRYPTED_DATA_KEY_LEGACY_TAG,
   ENCRYPTED_DATA_KEY_OTHER_TAG,
+  ENCRYPTED_DATA_KEY_SELF_TAG,
   readEncryptedDataKeyEnvelopeV1Base64Tag,
   type EncryptedDataKeyEnvelopeTag,
 } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
@@ -362,6 +363,11 @@ export const PatchSessionDataKeyEnvelopeEntryV1Schema = lazyZodSchema(() => z.un
   z.strictObject({
     recipientAccountId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
     ...SessionOtherRecipientEnvelopeFieldsV1Schema.shape,
+  }),
+  z.strictObject({
+    recipientAccountId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
+    encryptedDataKey: fixedDataKeyEnvelopeSchema(ENCRYPTED_DATA_KEY_SELF_TAG),
+    recipientContentPublicKeyFingerprint: ContentPublicKeyFingerprintSchema,
   }),
 ]));
 export type PatchSessionDataKeyEnvelopeEntryV1 = Readonly<

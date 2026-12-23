@@ -7,7 +7,8 @@ import {
     type SessionDataKeyEnvelopeErrorCodeV1, type SessionDataKeyEnvelopeItemV1,
     type SessionDataKeyEnvelopePageQueryV1, type SessionDataKeyEnvelopePageV1,
 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
-import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { parseEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
@@ -706,24 +707,35 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
             }
         }
 
-        {
-            const error = await readSessionFanoutRecipientRejectionInTx(tx, validated);
-            if (error) return { ok: false, error };
-        }
-
         if (validated.some(entry => entry.recipientAccountId === authorization.ownerAccountId)) {
             // Only the owner replaces their own copy, alone, and only while the stored one is still the copy they opened.
             const [own] = validated;
             const expected = "entries" in input ? input.expectedOwnerDataEncryptionKey : undefined;
-            if (validated.length !== 1 || input.actorAccountId !== authorization.ownerAccountId || expected === undefined
+            if (validated.length !== 1 || !own || input.actorAccountId !== authorization.ownerAccountId || expected === undefined
                 || !Buffer.from(callerEnvelope.encryptedDataKey).equals(decodeBase64(expected))) {
                 return { ok: false, error: "recipient_changed" };
             }
-            const written = await writeSessionDataKeyEnvelopeInTx(tx, { ...own!, sessionId: input.sessionId,
-                suite: "other", markRecipientChanged: true });
+            const self = readEncryptedDataKeyEnvelopeV1Tag(own.encryptedDataKey) === ENCRYPTED_DATA_KEY_SELF_TAG;
+            if (self) {
+                if (readEncryptedDataKeyEnvelopeV1Tag(callerEnvelope.encryptedDataKey) !== ENCRYPTED_DATA_KEY_SELF_TAG) {
+                    return { ok: false, error: "invalid_request" };
+                }
+                const current = (await readCurrentAccountResourceRecipientsInTx(tx, [own.recipientAccountId])).get(own.recipientAccountId);
+                if (!current) return { ok: false, error: "recipient_key_unavailable" };
+                if (own.recipientContentPublicKeyFingerprint !== current.recipient.bindingFingerprint) {
+                    return { ok: false, error: "recipient_changed" };
+                }
+            } else {
+                const error = await readSessionFanoutRecipientRejectionInTx(tx, validated);
+                if (error) return { ok: false, error };
+            }
+            const written = await writeSessionDataKeyEnvelopeInTx(tx, { ...own, sessionId: input.sessionId,
+                suite: self ? "self" : "other", markRecipientChanged: true });
             return written.ok ? { ok: true, appliedCount: 1 } : { ok: false, error: "invalid_request" };
         }
 
+        const error = await readSessionFanoutRecipientRejectionInTx(tx, validated);
+        if (error) return { ok: false, error };
         return await writeSessionDataKeyEnvelopePageInTx(tx, {
             sessionId: input.sessionId,
             ownerAccountId: authorization.ownerAccountId,

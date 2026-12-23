@@ -1,3 +1,4 @@
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -110,6 +111,8 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         expect(refresh, id).toMatchObject({ sessionId: id, expectedOwnerDataEncryptionKey: retained.dataEncryptionKey,
           entries: [{ recipientAccountId: accountId, recipientContentPublicKeyFingerprint: expect.any(String) }] });
         const refreshed = refresh!.entries[0]!.encryptedDataKey;
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(refreshed), id)
+          .toBe(id === 'app-started' ? ENCRYPTED_DATA_KEY_SELF_TAG : ENCRYPTED_DATA_KEY_OTHER_TAG);
         // The served row carries the new copy on, and the next write needs neither history nor another refresh.
         expect(result, id).toMatchObject({ rawSession: { dataEncryptionKey: refreshed } });
         expect(await f.counted(() => f.resolve(id, refreshed, undefined, {}, { ...row, dataEncryptionKey: refreshed })), id).toMatchObject({

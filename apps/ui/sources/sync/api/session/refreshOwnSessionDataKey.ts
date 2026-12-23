@@ -2,7 +2,8 @@ import tweetnacl from 'tweetnacl';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { isOpenedSessionMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { refreshOwnResourceKeyCopyV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { decodeBase64 } from '@/encryption/base64';
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -57,8 +58,12 @@ async function resolveOwnCurrentSessionCopy(params: OwnSessionKeyParams): Promis
             assertCurrent: check,
         });
         const { patchPage } = createEnvelopeTransport({ authority, guard: { check, signal: params.signal }, sessionId });
+        const authorship = readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_SELF_TAG
+            ? { authoredBy: 'account' as const, sealOwnDataKey: async (key: Uint8Array) =>
+                encodeBase64(await encryption.sealOwnResourceDataKey(key, { custody: 'content-root', purpose: 'session' }), 'base64') }
+            : {};
         const copy = await refreshOwnResourceKeyCopyV1({
-            purpose: 'session', dataKey, openedDataEncryptionKey: envelope, ownRecipient, randomBytes: getRandomBytes, signal: params.signal,
+            purpose: 'session', dataKey, openedDataEncryptionKey: envelope, ownRecipient, ...authorship, randomBytes: getRandomBytes, signal: params.signal,
             opensContent: async key => {
                 const [decryptedMetadata] = typeof row.metadata === 'string'
                     ? await new AES256Encryption(key).decrypt([decodeBase64(row.metadata, 'base64')]).catch(() => []) : [];
