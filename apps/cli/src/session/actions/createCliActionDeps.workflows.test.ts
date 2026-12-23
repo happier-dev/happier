@@ -2564,7 +2564,7 @@ describe('createCliActionDeps workflow boundary', () => {
             agentPath: 'relative/repo', machinePath: project.directory } }),
       }) } };
       if (url.endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine: {
-        id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+        id: 'machine-1', kind: 'persistent', accessClass: 'full', active: true, revokedAt: null, replacedByMachineId: null,
         metadata: JSON.stringify({ machineId: 'machine-1' }), metadataVersion: 1,
         daemonState: '{}', daemonStateVersion: 1,
         access: { custodian: { accountId: 'account-1', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
@@ -2647,7 +2647,7 @@ describe('createCliActionDeps workflow boundary', () => {
         id: sessionId, active: true, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-1', path: '/repo' }),
       }) } };
       if (url.endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine: {
-        id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+        id: 'machine-1', kind: 'persistent', accessClass: 'full', active: true, revokedAt: null, replacedByMachineId: null,
         metadata: JSON.stringify({ machineId: 'machine-1' }), metadataVersion: 1,
         daemonState: '{}', daemonStateVersion: 1,
         access: { custodian: { accountId: 'account-1', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
