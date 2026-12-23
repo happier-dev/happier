@@ -35,6 +35,7 @@ import { isMcpToolOutsideCatalog, prepareMcpToolCatalog, type McpToolPolicyConte
 import { applyNativePermissionImmediateDecision, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
 
 import {
+  deniesHostMediatedFsWrites,
   readToolPermissionFacts,
   resolveImmediateToolPermission,
   resolvePendingRunToolPermission,
@@ -263,9 +264,12 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     if (!effective.sourceAuthority && this.isGrantedForSessionForOwner(toolName, input, owner)) {
       // An MCP name is the whole approved subject: one server, one tool. Any other native prompt can ask for
       // more under the same name, and a catalog tool that doesn't resolve may be turned off, so those ask again.
+      // Read only and Plan refuse catalog tools that may write. Nothing says what this tool does, so it asks there.
+      const mode = facts.runMode?.ok ? facts.runMode.effectiveMode : effective.effectiveMode;
+      const grantsOwnTool = !deniesHostMediatedFsWrites(mode) && isMcpToolOutsideCatalog(toolName, mcpContext);
       return resolveNativePermissionImmediateDecision(
         { decision: context?.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE ? 'approved' : 'approved_for_session' },
-        context?.nativeChoices, mcpTool ?? (isMcpToolOutsideCatalog(toolName, mcpContext) ? 'session_grant' : null));
+        context?.nativeChoices, mcpTool ?? (grantsOwnTool ? 'session_grant' : null));
     }
     if (mcpTool?.decision.approval !== 'ask' && this.isAllowedBySessionToolPolicy(toolName, input)) {
       // Recording a birth-list approval as a session grant would replay it as a grant after reopen.

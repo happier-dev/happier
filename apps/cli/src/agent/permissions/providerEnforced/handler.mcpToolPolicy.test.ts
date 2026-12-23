@@ -94,6 +94,31 @@ describe('live MCP policy at the session permission owner', () => {
       }
     } finally { await f.handler.abortPendingRequestsAndFlush('test cleanup'); }
   });
+  it("doesn't use that Session answer in Read only or Plan, and uses it again afterwards", async () => {
+    const f = fixture({ default: 'ask', overrides: {} });
+    const ask = (id: string, context?: AcpPermissionCallContext) => {
+      const result = f.handler.handleToolCall(id, 'mcp__own__create', {}, { ...context, nativeChoices: createMcpPermissionChoices(id, null) });
+      void result.catch(() => {});
+      return result;
+    };
+    const guest: AcpPermissionCallContext = {
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' } };
+    try {
+      const first = ask('first');
+      const { requirementId } = f.session.__getAgentState().requests!.first!.nativeChoices!;
+      await f.answer('first', { nativeChoice: { requirementId, choiceId: 'approved_for_session' } });
+      await first;
+      for (const mode of ['read-only', 'plan'] as const) {
+        f.handler.setPermissionMode(mode);
+        void ask(mode);
+        expect(f.session.__getAgentState().requests?.[mode], mode).toBeDefined();
+      }
+      f.handler.setPermissionMode('default');
+      void ask('guest', guest);
+      expect(f.session.__getAgentState().requests?.guest).toBeDefined();
+      await expect(ask('back')).resolves.toMatchObject({ decision: 'approved_for_session' });
+    } finally { await f.handler.abortPendingRequestsAndFlush('test cleanup'); }
+  });
   it('rereads Off at answer time and never applies the pending Allow', async () => {
     const f = fixture({ default: 'ask', overrides: {} });
     const pending = f.handler.handleToolCall('pending', 'mcp__docs__read_page', {});
