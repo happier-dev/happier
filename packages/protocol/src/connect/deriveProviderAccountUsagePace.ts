@@ -462,8 +462,8 @@ export function deriveProviderAccountUsageUnusedCapacity(input: Readonly<{ histo
     const window = resolveProviderAccountUsagePaceWindow(snapshot, meter.meterId, operands);
     if (!window) continue;
     const key = providerAccountUsagePaceWindowScopeKey(window);
-    const group = groups.find(key, window.resetAtMs, window.windowDurationMs, ({ samples }) =>
-      readProviderAccountUsageWindowComparabilityReason({ previous: samples[0]!, current: snapshot, meterId: meter.meterId }, operands) === null)
+    // One ended window has one answer. Readings that cannot be compared make it insufficient below.
+    const group = groups.find(key, window.resetAtMs, window.windowDurationMs)
       ?? groups.add(key, window.resetAtMs, window.windowDurationMs, { meterId: meter.meterId, samples: [] });
     group.samples.push(snapshot);
   }
@@ -519,7 +519,8 @@ export function deriveProviderAccountUsageEarlierWindowCurves(input: Readonly<{ 
         || !sameProviderAccountUsageResetClock(window.resetAtMs, currentWindow.windowStartAtMs, currentWindow.windowDurationMs)))) continue;
     const key = providerAccountUsagePaceWindowScopeKey(window);
     const group = groups.find(key, window.resetAtMs, window.windowDurationMs, ({ samples }) =>
-      readProviderAccountUsageWindowComparabilityReason({ previous: samples[0]!, current: snapshot, meterId: input.meterId }, operands) === null)
+      // A witnessed plan change stays in the window, where the check below excludes it as a whole.
+      readProviderAccountUsageWindowComparabilityReason({ previous: samples[0]!, current: snapshot, meterId: input.meterId }, operands) !== 'denominator_changed')
       ?? groups.add(key, window.resetAtMs, window.windowDurationMs, { window, samples: [] });
     group.samples.push(snapshot);
   }
