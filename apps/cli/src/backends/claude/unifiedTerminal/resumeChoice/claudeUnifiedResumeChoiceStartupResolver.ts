@@ -1,4 +1,4 @@
-import type { ClaudeUnifiedTerminalResumeChoice } from '@happier-dev/agents';
+import { CLAUDE_RESUME_DIALOG_RESOLVED_IN_TERMINAL_REASON, type ClaudeUnifiedTerminalResumeChoice } from '@happier-dev/agents';
 import type { TerminalControlPort } from '@/integrations/terminalHost/controlTypes';
 
 import type { EnhancedMode } from '../../loop';
@@ -212,7 +212,7 @@ export function createClaudeUnifiedResumeChoiceStartupResolver(params: Readonly<
         if (recaptured.kind !== 'state' || recaptured.state.resumeChoiceDialogVisible) {
           return { status: 'waiting_for_user' };
         }
-        await params.broker.noteDialogResolvedInTerminal('resume_dialog_resolved_in_terminal');
+        await params.broker.noteDialogResolvedInTerminal(CLAUDE_RESUME_DIALOG_RESOLVED_IN_TERMINAL_REASON);
         return { status: 'handled' };
       }
       return pendingAnswerTask ? { status: 'waiting_for_user' } : { status: 'unhandled' };

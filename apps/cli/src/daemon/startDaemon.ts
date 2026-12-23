@@ -4,6 +4,8 @@ import { createLocalServerStormTracker, createRuntimeAuthRecoveryLocalServerGate
 export { shouldTreatRuntimeAuthRecoveryClassificationAsLocalServerFailure } from './serverWork/localServerStorm';
 import { matchesCurrentQuotaObservationCredential } from './connectedServices/quotas/proof/quotaProbeFreshProof';
 import fs from 'fs/promises';
+import { writeSync } from 'node:fs';
+import { DAEMON_STDERR_LOG_PATH_ENV, DAEMON_STDERR_PID_PREFIX } from '@/utils/logs/logRetention';
 import os from 'os';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn as spawnChildProcess } from 'node:child_process';
@@ -54,7 +56,7 @@ import { resolveCanonicalCodexBackendMode } from '@/rpc/handlers/codexBackendMod
 import { admitHerdrCore } from '@/integrations/herdrCore/adapter';
 import { resolveHerdrCoreSocketPath } from '@/integrations/herdrCore/endpoint';
 import { buildTrackedSpawnOptions, isTerminalPresentationHostable, resolveDaemonTerminalPresentation } from '@/daemon/spawnHooks';
-import { logger } from '@/ui/logger';
+import { logger, pruneDaemonLogsForCurrentLogger } from '@/ui/logger';
 import { authAndSetupMachineIfNeeded } from '@/ui/auth';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { startCaffeinate, stopCaffeinate } from '@/integrations/caffeinate';
@@ -1649,6 +1651,14 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
     resolvesWhenShutdownRequested,
   } = createDaemonShutdownController();
 
+  const stderrPath = process.env[DAEMON_STDERR_LOG_PATH_ENV];
+  if (stderrPath) {
+    try {
+      writeSync(2, `${DAEMON_STDERR_PID_PREFIX}${process.pid}\n`);
+    } catch {
+      logger.warn('[DAEMON RUN] Failed to write stderr capture PID');
+    }
+  }
   logger.debug('[DAEMON RUN] Starting daemon process...');
   logger.debugLargeJson('[DAEMON RUN] Environment', getEnvironmentInfo());
   const diagnosticSubsystemGates = resolveDaemonDiagnosticSubsystemGates(process.env);
@@ -1869,6 +1879,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       logger.debug('[DAEMON RUN] Daemon lock file already held, another daemon is running');
       process.exit(0);
     }
+
+    if (stderrPath) void pruneDaemonLogsForCurrentLogger(logger.getLogPath(), stderrPath);
 
     // Start caffeinate
     const caffeinateStarted = startCaffeinate();

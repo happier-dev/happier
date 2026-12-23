@@ -33,6 +33,18 @@ const git = (root, ...args) => execFileSync('git', args, { cwd: root, encoding: 
 const readJson = async (file) => JSON.parse(await readFile(file, 'utf8'));
 const operationPath = (operationId) => join(homedir(), '.happier', 'release-operations', operationId);
 
+// Every run makes its own source checkouts, about 15 GB each once installed. Nothing reads them afterwards.
+const checkoutPattern = /^(?:candidate|control|ota-control|docker-source)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\.tar)?$/u;
+async function removeCheckouts(operationDir) {
+  try {
+    for (const name of await readdir(operationDir)) {
+      if (checkoutPattern.test(name)) await rm(join(operationDir, name), { recursive: true, force: true });
+    }
+  } catch (error) {
+    console.warn(`[release] checkout cleanup: ${error.message}`);
+  }
+}
+
 function hasCommit(root, sha) {
   try {
     git(root, 'cat-file', '-e', `${sha}^{commit}`);
@@ -504,6 +516,9 @@ export async function runReleaseOperation(input, {
     const retry = await dispatchNodes(group, { ...context, admitted: { ...context.admitted, serverPromotionRetry: true } });
     return readResults(retry, group, context);
   };
+  // A killed run leaves its checkouts behind for the resume to remove.
+  const ownsCheckouts = mode === 'local' && !dryRun;
+  if (ownsCheckouts && existsSync(dir)) await removeCheckouts(dir);
   const result = await runRelease({
     mode, dryRun, operationDir: dir, resume, admittedNodeIds, requestedNodeIds: nodes?.flatMap((ids) => ids.split(',').map((id) => id.trim())),
     admit: async () => {
@@ -615,7 +630,7 @@ export async function runReleaseOperation(input, {
       }
       return readNodeResults(run, group, context);
     },
-  });
+  }).finally(() => ownsCheckouts && removeCheckouts(dir));
   const pending = result.surfaces.find(({ id, result: state }) => id === 'npm:publish' && state === 'pending');
   if (pending?.identity.hostedRun) console.log(`npm pending ${pending.identity.hostedRun.url}`);
   if (dryRun) for (const { id } of result.surfaces) console.log(`[release] dry-run ${id}`);

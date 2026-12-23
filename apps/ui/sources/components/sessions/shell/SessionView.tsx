@@ -5832,9 +5832,12 @@ function SessionViewLoaded({
                             presentRefusedArmedSend(attachmentSendDestination);
                             return;
                         }
-                        const { uploaded } = await uploadAttachmentDraftsToSession({
+                        const { uploaded, messageLocalId } = await uploadAttachmentDraftsToSession({
                             sessionId,
                             drafts: attachmentDrafts,
+                            ...(attachmentSendDestination.kind === 'armedAgentContinuation'
+                                ? { messageLocalId: attachmentSendDestination.localId }
+                                : {}),
                             config: attachmentsUploadConfig,
                             applyDraftPatch: applySessionAttachmentDraftPatch,
                         });
@@ -5926,6 +5929,7 @@ function SessionViewLoaded({
                         }
                         const result = await submitSessionUserMessage(sessionSubmitPort, {
                             sessionId,
+                            localId: messageLocalId,
                             session: sessionRuntimeStatusSource,
                             text: outbound.text,
                             displayText: outbound.displayText,

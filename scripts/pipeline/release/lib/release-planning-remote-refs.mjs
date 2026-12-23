@@ -84,7 +84,8 @@ export function resolveRemoteReleasePlanningRefs(opts) {
     ...advertisedBranchNames.map((name) => `refs/heads/${name}`),
     ...tagPrefixes.map((prefix) => `refs/tags/${prefix}*`),
   ];
-  const output = runGit(opts.repoRoot, ['ls-remote', remote, ...patterns]);
+  // Without a pattern Git lists every remote ref, and all of them would be fetched below.
+  const output = patterns.length > 0 ? runGit(opts.repoRoot, ['ls-remote', remote, ...patterns]) : '';
 
   /** @type {Record<string, string>} */
   const branches = {};

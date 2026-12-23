@@ -23,6 +23,22 @@ import { isLoopbackHostname } from '@/sync/domains/server/url/serverUrlClassific
 
 export { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
+/**
+ * The saved sign-in holds the Account's encryption key, so only the Home's own verdict on the
+ * token may remove it. A Home also answers 401 for its internal faults, and so can a proxy.
+ * Homes before 0.2 send the same error text without a code.
+ */
+async function isSignInRejection(response: Response): Promise<boolean> {
+    try {
+        const body: unknown = await response.clone().json();
+        if (typeof body !== 'object' || body === null) return false;
+        const { code, error } = body as { code?: unknown; error?: unknown };
+        return code === 'invalid-token' || code === 'account-not-found' || error === 'Invalid token';
+    } catch {
+        return false;
+    }
+}
+
 export class StaleServerGenerationError extends Error {
     constructor() {
         super('Ignored response from a stale server generation');
@@ -503,7 +519,7 @@ export async function serverFetch<T>(
 
             await observeUiClientUpgradeRequiredResponse(response);
 
-            if (!usedToken || response.status !== 401 || !isActiveOrigin) {
+            if (!usedToken || response.status !== 401 || !isActiveOrigin || !await isSignInRejection(response)) {
                 break;
             }
 

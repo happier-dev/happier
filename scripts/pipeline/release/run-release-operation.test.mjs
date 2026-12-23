@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
@@ -123,6 +123,12 @@ symlinkSync(join(process.cwd(), 'apps/ui/node_modules/react'), 'node_modules/rea
         await writeFile(requestFile, JSON.stringify({ ...request, nodes, upstream: {} }));
         await runHostedNodes({ repoRoot: root, requestFile, operationDir });
       } else {
+        // An earlier run of this operation was killed before it could clean up.
+        const killed = '00000000-0000-4000-8000-000000000000';
+        for (const name of [`candidate-${killed}`, `control-${killed}`, `ota-control-${killed}`, 'artifacts/kept']) {
+          await mkdir(join(operationDir, name), { recursive: true });
+        }
+        await writeFile(join(operationDir, `control-${killed}.tar`), 'archive');
         Object.defineProperty(process, 'platform', { value: 'darwin' });
         try {
           const run = runReleaseOperation(request, { repoRoot: root, mode: 'local', operationDir, admittedNodeIds: nodes });
@@ -150,9 +156,9 @@ symlinkSync(join(process.cwd(), 'apps/ui/node_modules/react'), 'node_modules/rea
       } else {
         assert.equal(new Set(roots).size, roots.length, 'each successful build sees a different checkout');
         assert.ok(roots.every((path) => path !== installed[0]), 'the install base cannot be a build root');
-        assert.deepEqual((await readdir(operationDir)).filter((name) => name.startsWith('candidate-')),
-          [basename(installed[0])], 'successful and failed copies are removed');
-        await assert.rejects(lstat(join(installed[0], 'apps/ui/node_modules/react/collision')), { code: 'ENOENT' });
+        assert.deepEqual((await readdir(operationDir)).sort(), ['artifacts', 'release-status.json'],
+          'a finished local run keeps its results and removes every source checkout');
+        assert.ok(existsSync(join(operationDir, 'artifacts/kept')));
       }
     });
   }

@@ -2,7 +2,12 @@ import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
 import { randomUUID } from 'node:crypto';
 
 import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
-import { configuration } from '@/configuration';
+import { configuration, resolveCliHappyHomeDir } from '@/configuration';
+import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { join } from 'node:path';
+import { writeConsoleErrorBestEffort } from '@/utils/writeConsoleBestEffort';
+import { DAEMON_STDERR_LOG_PATH_ENV, DAEMON_STDERR_LOG_SUFFIX } from '@/utils/logs/logRetention';
+import { createTimestampForFilename } from '@/utils/logs/logFileName';
 import type { DaemonStartupSource } from '@/daemon/ownership/daemonOwnershipMetadata';
 import {
   buildSystemdUserCriticalScopedLaunchSpec,
@@ -24,6 +29,7 @@ function buildWindowsDetachedDaemonCreateInvocation(params: Readonly<{
   args: string[];
   env: NodeJS.ProcessEnv;
   cwd: string;
+  stderrPath?: string;
 }>): Readonly<{ command: string; args: string[] }> {
   const forwardedEnvAssignments = Object.entries(params.env)
     .flatMap(([key, value]) => (
@@ -36,7 +42,7 @@ function buildWindowsDetachedDaemonCreateInvocation(params: Readonly<{
   const script = [
     '$ErrorActionPreference = "Stop";',
     ...forwardedEnvAssignments,
-    `$p = Start-Process -FilePath ${toPowerShellStringLiteral(params.filePath)} -ArgumentList ${argsArrayLiteral} -WorkingDirectory ${toPowerShellStringLiteral(params.cwd)} -WindowStyle Hidden -PassThru;`,
+    `$p = Start-Process -FilePath ${toPowerShellStringLiteral(params.filePath)} -ArgumentList ${argsArrayLiteral} -WorkingDirectory ${toPowerShellStringLiteral(params.cwd)} -WindowStyle Hidden${params.stderrPath ? ` -RedirectStandardOutput 'NUL' -RedirectStandardError ${toPowerShellStringLiteral(params.stderrPath)}` : ''} -PassThru;`,
     'Write-Output $p.Id;',
   ].join(' ');
 
@@ -51,6 +57,7 @@ async function spawnWindowsDetachedDaemonStartSync(params: Readonly<{
   args: string[];
   env: NodeJS.ProcessEnv;
   cwd?: string;
+  stderrPath?: string;
 }>): Promise<ChildProcess> {
   const workingDirectory = typeof params.cwd === 'string' && params.cwd.trim().length > 0
     ? params.cwd
@@ -60,6 +67,7 @@ async function spawnWindowsDetachedDaemonStartSync(params: Readonly<{
     args: params.args,
     env: params.env,
     cwd: workingDirectory,
+    stderrPath: params.stderrPath,
   });
 
   return await new Promise((resolve, reject) => {
@@ -132,16 +140,8 @@ export async function spawnDetachedDaemonStartSync(
     }
   }
 
-  if (process.platform === 'win32') {
-    return await spawnWindowsDetachedDaemonStartSync({
-      filePath: launchSpec.filePath,
-      args: launchSpec.args,
-      env,
-      cwd: typeof spawnOptions.cwd === 'string' ? spawnOptions.cwd : undefined,
-    });
-  }
-
-  const scopedLaunchSpec = await isSystemdUserCriticalResourceGovernorReady({ environment: env })
+  const scopedLaunchSpec = process.platform !== 'win32'
+    && await isSystemdUserCriticalResourceGovernorReady({ environment: env })
     ? buildSystemdUserCriticalScopedLaunchSpec({
       launchSpec: {
         filePath: launchSpec.filePath,
@@ -150,10 +150,38 @@ export async function spawnDetachedDaemonStartSync(
     })
     : launchSpec;
 
-  return spawn(scopedLaunchSpec.filePath, scopedLaunchSpec.args, {
-    ...spawnOptions,
-    env,
-    detached: true,
-    stdio: 'ignore',
-  });
+  const logsDir = join(resolveCliHappyHomeDir(env), 'logs');
+  // The launching PID can be a wrapper. The daemon appends its own PID on startup.
+  const stderrPath = join(logsDir, `${createTimestampForFilename()}-${randomUUID()}${DAEMON_STDERR_LOG_SUFFIX}`);
+  let stderrFd: number | undefined;
+  try {
+    mkdirSync(logsDir, { recursive: true, mode: 0o700 });
+    stderrFd = openSync(stderrPath, 'ax', 0o600);
+    env[DAEMON_STDERR_LOG_PATH_ENV] = stderrPath;
+  } catch {
+    delete env[DAEMON_STDERR_LOG_PATH_ENV];
+    writeConsoleErrorBestEffort('Daemon stderr capture unavailable, continuing without a capture.');
+  }
+  try {
+    if (process.platform === 'win32') {
+      // Windows Start-Process owns the child's inherited file handle. It stays
+      // writable after PowerShell exits and needs no pipe-forwarding process.
+      if (stderrFd !== undefined) closeSync(stderrFd);
+      return await spawnWindowsDetachedDaemonStartSync({
+        filePath: launchSpec.filePath,
+        args: launchSpec.args,
+        env,
+        cwd: typeof spawnOptions.cwd === 'string' ? spawnOptions.cwd : undefined,
+        stderrPath: env[DAEMON_STDERR_LOG_PATH_ENV],
+      });
+    }
+    return spawn(scopedLaunchSpec.filePath, scopedLaunchSpec.args, {
+      ...spawnOptions,
+      env,
+      detached: true,
+      stdio: ['ignore', 'ignore', stderrFd ?? 'ignore'],
+    });
+  } finally {
+    if (process.platform !== 'win32' && stderrFd !== undefined) closeSync(stderrFd);
+  }
 }
