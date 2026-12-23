@@ -642,6 +642,24 @@ describe('plugin states take the container they are mounted in (lab 5 host primi
     mount.unmount();
   });
 
+  it('takes the host line\'s place when a page empty state already offers the Machine recovery', () => {
+    let claims = 0;
+    const notice = { sentence: 'Offline · nothing cached yet', action: { label: 'Retry', onPress: () => undefined },
+      claim: () => { claims += 1; return () => { claims -= 1; }; } };
+    const offline = { code: 'unavailable', readinessCause: 'machine_not_ready', message: 'Resource execution is unavailable' } as const;
+    const page = (recoverable: boolean) => mountInHost(<PluginUiSurfaceNoticeContext.Provider value={notice}>
+      <EmptyState layout="page" title="Talk to your sessions" resourceError={offline} />
+    </PluginUiSurfaceNoticeContext.Provider>, { readMachineResourceRecovery: () => ({ description: 'Studio Mac is offline.',
+      ...(recoverable ? { action: { label: 'Retry', onPress: () => undefined } } : {}) }) });
+    const recovering = page(true);
+    expect(claims).toBe(1);
+    recovering.unmount();
+    // Without a way forward of its own the state leaves the host line, and its Retry, standing.
+    const stuck = page(false);
+    expect(claims).toBe(0);
+    stuck.unmount();
+  });
+
   it('heads a page empty state with the page hero headline, not a section heading', () => {
     const mount = mountSurface(<EmptyState layout="page" title="Design anything" description="Start from a starter or a blank page." />);
     const typeOf = (words: string) => [...mount.container.querySelectorAll<HTMLElement>('*')]

@@ -289,11 +289,13 @@ function EmptyStateView(props: EmptyStateProps): ReactElement {
   const stateSize = resolvedSize === 'line' ? undefined : resolvedSize;
   const widgetState = useContext(PluginUiQuietStateActionContext) && layout === 'centered' && !props.variant;
   const hostNotice = useContext(PluginUiSurfaceNoticeContext);
-  const claimed = useClaimedPluginUiSurfaceNotice(widgetState);
-  const precondition = claimed === null ? null : hostNotice?.replacement;
+  const resourceReadiness = useResourceReadinessFailure(props.resourceError, translate);
+  // A state that offers the Machine recovery says what the host's line says, so the page keeps one Retry.
+  const claimed = useClaimedPluginUiSurfaceNotice(widgetState || resourceReadiness?.action !== undefined);
+  const precondition = widgetState && claimed !== null ? hostNotice?.replacement : null;
   const scene = useStateScene(props.scene ?? (widgetState ? 'firstRun' : undefined), layout, stateSize, props.testID);
   const pageSheetInsetPx = useHappierColumnEdgeRemainder(HAPPIER_EMPTY_STATE_FRAME.page.marginHorizontal);
-  const readiness = useResourceReadinessFailure(props.resourceError, translate)
+  const readiness = resourceReadiness
     ?? (props.resourceError === undefined ? undefined
       : { description: translate('happier.plugin-ui.action.error.unavailable', 'This isn’t available right now.') });
   const unavailableReason = readiness?.description ?? resolveAuthorText(
