@@ -42,9 +42,12 @@ export const SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE = {
 /** The closed line for an issue without a more specific one. */
 export function presentSessionRuntimeIssueSourcePreview(
   source: SessionRuntimeIssueSourceV1,
-  failureCause?: Pick<NonNullable<SessionRuntimeIssueV1['failureCause']>, 'httpStatus' | 'phase' | 'providerErrorCode'>,
+  failureCause?: Pick<NonNullable<SessionRuntimeIssueV1['failureCause']>, 'httpStatus' | 'phase' | 'providerErrorCode' | 'failureReason'>,
 ): string {
   if (source === 'agent_session_error' || source === 'agent_status_error') {
+    if (failureCause?.httpStatus === 429 && failureCause.failureReason === 'rate_limit') {
+      return 'Too many requests. Try again shortly.';
+    }
     if (failureCause?.httpStatus === 402) {
       return 'The provider refused this for billing. Add credit there, or choose another model.';
     }

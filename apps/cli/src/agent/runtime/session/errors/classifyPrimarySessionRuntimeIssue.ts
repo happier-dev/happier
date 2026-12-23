@@ -449,8 +449,9 @@ function refineRuntimeAuthClassificationSource(
   const kind = normalizeNonEmptyString(classification?.kind);
   switch (kind) {
     case 'usage_limit':
-    case 'rate_limit':
       return 'usage_limit';
+    case 'rate_limit':
+      return 'agent_status_error';
     case 'auth_expired':
     case 'refresh_failed':
       return 'auth_error';
@@ -645,9 +646,10 @@ export function classifyPrimarySessionRuntimeIssue(
         ? readNativeConstructionFailure(input.error) : null
     : null;
   // Reconstruct only the closed code's policy; binding context and upstream prose stay private.
-  // A native turn whose decoded cause is the provider limiting requests is the Provider rate limit.
+  // Keep the native status and allowance reports distinct from a Provider endpoint refusal.
   const nativeRateLimit = input.cause === 'session_error' && !teamCredentialDenial && failureCause.success
-    && failureCause.data.failureReason === 'rate_limit';
+    && failureCause.data.failureReason === 'rate_limit' && declaredSource !== 'agent_status_error'
+    && declaredSource !== 'usage_limit';
   const providerFailure = providerCode?.success ? createProviderErrorV1(providerCode.data)
     : nativeConstructionFailure?.code === 'provider_endpoint_auth_required'
       ? createProviderErrorV1(nativeConstructionFailure.code)
@@ -772,7 +774,8 @@ export function classifyPrimarySessionRuntimeIssue(
       ?? (providerFailure ? presentProviderCliRefusal(providerFailure).slice(0, 2).join(' ') : null)
       ?? buildSafeModelNotFoundPreview(input.error)
       ?? (temporaryThrottle ? 'Provider is temporarily limiting requests'
-        : failureCause.success && failureCause.data.httpStatus === 402 ? presentSessionRuntimeIssueSourcePreview(source, failureCause.data)
+        : failureCause.success && (failureCause.data.httpStatus === 402 || failureCause.data.httpStatus === 429)
+          ? presentSessionRuntimeIssueSourcePreview(source, failureCause.data)
         : source === 'agent_session_error' || source === 'agent_status_error' ? nativeFailurePreview ?? diagnosticPreview ?? SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[source] : SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[source]),
     ...(usageLimit === null ? {} : { usageLimit }),
     ...(teamCredential === null ? {} : { teamCredential }),

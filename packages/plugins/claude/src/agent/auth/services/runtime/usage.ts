@@ -1,4 +1,4 @@
-import { resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/plugin-sdk/connected-accounts';
+import { classifyProviderLimitEvidence, resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
   parseClaudeProviderTimestampMs,
   parseClaudeUsageLimitReset,
@@ -240,7 +240,8 @@ function collectSyntheticApiErrorRecords(record: Record<string, unknown>): Recor
     if (isRecord(result.error)) records.push(result.error);
   }
   for (const source of [...records]) {
-    const apiErrorParams = isRecord(source.apiErrorParams) ? source.apiErrorParams : null;
+    const rawParams = source.apiErrorParams ?? source.api_error_params;
+    const apiErrorParams = isRecord(rawParams) ? rawParams : null;
     if (isRecord(apiErrorParams?.rate_limit_info)) records.push(apiErrorParams.rate_limit_info);
     if (isRecord(source.quotaLimits)) records.push(source.quotaLimits);
   }
@@ -340,7 +341,7 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
 
   const canBeAssistantApiError =
     (record.type === 'assistant' || record.type === 'assistant_response')
-    && (record.isApiErrorMessage === true || readString(record.error) !== null);
+    && (record.isApiErrorMessage === true || record.is_api_error_message === true || readString(record.error) !== null);
   const canBeResultApiError =
     (record.type === 'result' || knownProviderFailure)
     && (
@@ -356,7 +357,11 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
 
   const hasRateLimitEvidence = records.some(containsRateLimitEvidence);
   const organizationSpendLimit = hasOrganizationSpendLimitCode(records);
-  const hasDeclaredUsageLimit = organizationSpendLimit || records.some((source) => source.apiError === 'usage_limit_reached');
+  // The concrete refusal code and the coarse HTTP error type can disagree.
+  const nativeCode = readFirstField(records, ['apiError', 'api_error']);
+  const nativeType = readFirstField(records, ['apiErrorType', 'api_error_type']);
+  const declaredLimit = classifyProviderLimitEvidence({ code: nativeCode, error: { type: nativeType }, status });
+  const hasDeclaredUsageLimit = organizationSpendLimit || declaredLimit.category === 'usage_limit';
   const hasTransientThrottleEvidence = records.some(containsTransientThrottleEvidence);
   const hasProviderCapacityEvidence = status === 529 || records.some(containsProviderCapacityEvidence);
   const providerLimitId = hasProviderCapacityEvidence ? 'server_overloaded' : readSyntheticProviderLimitId(records);

@@ -464,7 +464,8 @@ function readSdkFailureUsageLimit(
 /** Claude may put a typed provider refusal inside its generic authentication wrapper. */
 function readStructuredProviderRefusal(
     message: SDKMessage,
-    rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
+    usageLimit: ClaudeSessionRuntimeUsageLimitDetails | null,
+    usesConfiguredProvider: boolean,
 ): ClaudeProviderFailureEvidence | null {
     const record = message as Readonly<Record<string, unknown>>;
     const nativeCode = record.api_error_type ?? record.apiErrorType;
@@ -476,30 +477,47 @@ function readStructuredProviderRefusal(
     // Classify the actual type without Claude's generic wrapper or an ambiguous HTTP 403.
     const decoded = projectProviderSessionFailureCause(undefined, 'turn', { code: providerErrorCode });
     if (decoded?.phase === 'authentication') return null;
+    const occurredAtMs = readClaudeJsonlRowTimestampMs(record) ?? Date.now();
+    if (usageLimit?.limitCategory === 'usage_limit') {
+        return {
+            code: 'claude.provider.usage_limit', source: 'usage_limit', occurredAtMs, preview: null, usageLimit,
+            failureCause: { phase: 'turn', failureReason: 'usage_limit', httpStatus, providerErrorCode },
+        };
+    }
+    if (httpStatus === 429) {
+        return {
+            code: usesConfiguredProvider ? 'provider_endpoint_rate_limited' : 'claude.provider.rate_limit',
+            occurredAtMs,
+            source: usesConfiguredProvider ? 'agent_session_error' : 'agent_status_error',
+            preview: usesConfiguredProvider ? null : 'Too many requests. Try again shortly.',
+            failureCause: { phase: 'turn', failureReason: 'rate_limit', httpStatus, providerErrorCode },
+            usageLimit,
+        };
+    }
     return {
         code: normalizeProviderErrorCode(providerErrorCode),
-        occurredAtMs: readClaudeJsonlRowTimestampMs(record) ?? Date.now(),
+        occurredAtMs,
         source: 'agent_session_error',
         preview: null,
-        failureCause: httpStatus === 429
-            ? projectProviderSessionFailureCause(undefined, 'turn', { code: providerErrorCode, httpStatus })
-            : { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus, providerErrorCode },
-        usageLimit: readSdkFailureUsageLimit(message, rejectedAllowance),
+        failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus, providerErrorCode },
+        usageLimit,
     };
 }
 
 function readProviderFailureEvidence(
     message: SDKMessage,
-    rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null = null,
+    rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
+    usesConfiguredProvider: boolean,
 ): ClaudeProviderFailureEvidence | null {
     if (!isSdkAssistantMessage(message)) return null;
     const record = message as Readonly<Record<string, unknown>>;
     const providerErrorCode = readString(record.error);
-    const isApiErrorMessage = record.isApiErrorMessage === true;
-    // Claude's specific organization refusal carries the generic HTTP permission type.
-    const refusal = isClaudeOAuthOrganizationRefusal(record) ? null : readStructuredProviderRefusal(message, rejectedAllowance);
-    if (!providerErrorCode && !isApiErrorMessage && !refusal) return null;
+    const isApiErrorMessage = record.isApiErrorMessage === true || record.is_api_error_message === true;
+    if (!providerErrorCode && !isApiErrorMessage && !record.api_error_type && !record.apiErrorType) return null;
     if (!shouldSurfaceClaudeAgentSdkRuntimeFailure(message)) return null;
+    const usageLimit = readSdkFailureUsageLimit(message, rejectedAllowance);
+    // Claude's specific organization refusal carries the generic HTTP permission type.
+    const refusal = isClaudeOAuthOrganizationRefusal(record) ? null : readStructuredProviderRefusal(message, usageLimit, usesConfiguredProvider);
     if (refusal) return refusal;
     const preview = sanitizeProviderErrorPreview(readAssistantText(message));
     const code = normalizeProviderErrorCode(providerErrorCode ?? 'provider_error');
@@ -516,15 +534,17 @@ function readProviderFailureEvidence(
         source: classifyFailureSource({ code, preview }),
         preview,
         ...(failureCause ? { failureCause } : {}),
-        usageLimit: readSdkFailureUsageLimit(message, rejectedAllowance),
+        usageLimit,
     };
 }
 
 function buildResultFailureEvidence(
     message: SDKResultMessage,
     rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
+    usesConfiguredProvider: boolean,
 ): ClaudeProviderFailureEvidence {
-    const refusal = readStructuredProviderRefusal(message, rejectedAllowance);
+    const usageLimit = readSdkFailureUsageLimit(message, rejectedAllowance);
+    const refusal = readStructuredProviderRefusal(message, usageLimit, usesConfiguredProvider);
     if (refusal) return refusal;
     const preview = sanitizeProviderErrorPreview(readClaudeAgentSdkResultFailure(message) ?? message.result);
     const code = normalizeProviderErrorCode(readClaudeAgentSdkResultFailureCode(message));
@@ -533,7 +553,7 @@ function buildResultFailureEvidence(
         occurredAtMs: readClaudeJsonlRowTimestampMs(message) ?? Date.now(),
         source: classifyFailureSource({ code, preview }),
         preview,
-        usageLimit: readSdkFailureUsageLimit(message, rejectedAllowance),
+        usageLimit,
     };
 }
 
@@ -2124,6 +2144,7 @@ export function createClaudeAgentSdkTurnOperations(
         let messageSequence = 0;
         let publishedTranscriptText = false;
         let rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null = null;
+        const usesConfiguredProvider = currentProviderModel !== undefined;
         let foregroundCompleted = false;
         const projectRetryProgress = createClaudeAgentSdkRetryProgress();
         const readForegroundTurnId = (): string | null => !foregroundCompleted
@@ -2259,7 +2280,7 @@ export function createClaudeAgentSdkTurnOperations(
                 }
                 const nextProviderFailure: ClaudeProviderFailureEvidence | null = providerRetryAuthCause
                     ? { code: 'claude_authentication_failed', source: 'auth_error', preview: null, failureCause: providerRetryAuthCause }
-                    : readProviderFailureEvidence(message, rejectedAllowance);
+                    : readProviderFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
                 observeSessionWorkStateMessage(message);
                 if (isSdkSystemMessage(message) && message.subtype === 'compact_boundary'
                     && !isReplayClaudeAgentSdkMessage(message)) {
@@ -2451,7 +2472,7 @@ export function createClaudeAgentSdkTurnOperations(
                     && !cancelledQueries.has(turnQuery)
                     && retainForeground
                 ) {
-                    const failure = isSuccessfulResultMessage ? null : buildResultFailureEvidence(message, rejectedAllowance);
+                    const failure = isSuccessfulResultMessage ? null : buildResultFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
                     publishResultEvidence(resultTurn, failure?.preview !== null);
                     completedMessageCandidate = null;
                     if (failure) {
@@ -2540,7 +2561,7 @@ export function createClaudeAgentSdkTurnOperations(
                     publishSteerAvailability();
                     providerActivityLedger.completeQueryObservation(turnQuery);
                     reconcileProviderTaskRuntimeActivityForCurrentQuery('result-error');
-                    const failure = buildResultFailureEvidence(message, rejectedAllowance);
+                    const failure = buildResultFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
                     publishProviderFailureTerminal(failure);
                     const resultError = createResultError(message, failure);
                     lastTurnCompletionFailure = resultError;

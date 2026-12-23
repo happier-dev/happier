@@ -169,7 +169,8 @@ export function projectClaudeRuntimeIssueQuotaWindows(
 ): ClaudeSessionRuntimeIssue {
   if (!issue.usageLimit) return issue;
   if (issue.usageLimit.limitCategory === 'rate_limit' && !issue.usageLimit.providerLimitId) {
-    return { ...issue, code: 'claude.provider.rate_limit', source: 'agent_status_error',
+    return { ...issue, ...(issue.code === 'provider_endpoint_rate_limited'
+      ? {} : { code: 'claude.provider.rate_limit', source: 'agent_status_error' as const }),
       usageLimit: { ...issue.usageLimit, utilization: null, resetAtMs: null } };
   }
   const resolved = resolveClaudeRuntimeQuotaWindows(issue.usageLimit, observedWindows);

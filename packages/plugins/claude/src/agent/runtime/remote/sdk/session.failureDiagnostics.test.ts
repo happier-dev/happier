@@ -226,7 +226,7 @@ describe('Claude SDK turn failure diagnostics', () => {
         } finally { await operations.disposeProviderSession(); }
     });
 
-    it('keeps an unnamed SDK rate rejection out of account quota and allowance recovery', async () => {
+    it.each([false, true])('keeps a plain SDK 429 out of account quota (configured Provider: %s)', async configuredProvider => {
         const exec = createSdkExecFixture();
         const snapshots: unknown[] = [];
         const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
@@ -235,6 +235,7 @@ describe('Claude SDK turn failure diagnostics', () => {
         });
         const operations = createClaudeAgentSdkTurnOperations({
             ctx, directory: '/tmp/claude-unnamed-rejection', launchEnv: {}, happierSessionId: 'rate-rejection', permissionMode: 'default',
+            ...(configuredProvider ? { providerModel: { id: 'configured-model', name: 'Configured model' } } : {}),
         });
         const issues: unknown[] = [];
         operations.subscribeProviderEvents(event => { if (event.kind === 'turn-failed') issues.push(event.issue); });
@@ -242,11 +243,15 @@ describe('Claude SDK turn failure diagnostics', () => {
             operations.beginProviderTurn('rate-rejection-turn');
             await operations.sendProviderTurnPrompt('prompt');
             const completion = expect(operations.waitForProviderTurnCompletion()).rejects.toThrow();
-            await exec.emit({ type: 'assistant', error: 'rate_limit_error', isApiErrorMessage: true, apiErrorStatus: 429,
+            await exec.emit({ type: 'assistant', error: 'rate_limit', is_api_error_message: true,
+                api_error_type: 'rate_limit_error', api_error_status: 429,
                 headers: { 'Retry-After': '2' }, message: { role: 'assistant', content: [{ type: 'text', text: 'Too many requests' }] } });
             await completion;
             expect(snapshots).toEqual([]);
-            expect(issues).toEqual([expect.objectContaining({ source: 'agent_status_error',
+            expect(issues).toEqual([expect.objectContaining({
+                source: configuredProvider ? 'agent_session_error' : 'agent_status_error',
+                ...(configuredProvider ? { code: 'provider_endpoint_rate_limited' } : { sanitizedPreview: 'Too many requests. Try again shortly.' }),
+                failureCause: expect.objectContaining({ failureReason: 'rate_limit' }),
                 usageLimit: expect.objectContaining({ limitCategory: 'rate_limit', quotaScope: 'unknown', utilization: null, resetAtMs: null, retryAfterMs: 2000 }) })]);
             expect(issues[0]).not.toHaveProperty('usageLimit.allWindows');
         } finally { await operations.disposeProviderSession(); }

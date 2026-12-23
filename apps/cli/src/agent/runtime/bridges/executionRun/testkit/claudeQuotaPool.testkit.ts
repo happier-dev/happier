@@ -6,6 +6,7 @@ import { buildClaudeCodeNativeAuthProvenance, CLAUDE_CODE_NATIVE_AUTH_PROVENANCE
 import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry, type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
+import { connectedServiceRecoveryScopeKey } from '@/daemon/connectedServices/runtimeRegistry/target';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { classifyConnectedServiceRuntimeFailureForTarget } from '@/daemon/connectedServices/catalogHooks';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
@@ -80,7 +81,7 @@ function createClaudeModelPool(directory: string) {
         },
     });
     const accountEnvironment = (profileId: string) => ({ CLAUDE_CONFIG_DIR: join(directory, profileId) });
-    return { readSelection, commits, nowMs, switchCoordinator, temporaryThrottleScheduler, accountEnvironment };
+    return { readSelection, commits, nowMs, switchCoordinator, temporaryThrottleScheduler, accountEnvironment, storedRepeats };
 }
 
 /** Keep the real selector and recovery owner over simulated Home and vendor boundaries. */
@@ -219,6 +220,7 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
     return {
         /** The logins an Account's pool has changed to, in order. */
         readChanges: (accountId: string) => [...pools.get(accountId)!.commits],
+        readRetry: (accountId: string, runId: string) => pools.get(accountId)!.storedRepeats.get(connectedServiceRecoveryScopeKey({ kind: 'run', runId })),
         loginDirectory: (accountId: string, login: 'primary' | 'backup') => pools.get(accountId)!.accountEnvironment(login).CLAUDE_CONFIG_DIR,
         async dispose() {
             for (const pool of pools.values()) pool.temporaryThrottleScheduler.dispose();

@@ -15,7 +15,8 @@ import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { withClaudeEngine } from './claude';
-import { resolveRunEngine } from './host';
+import { openSession, resolveRunEngine, startRun as openRun } from './host';
+import recording from './recordings/claude.json';
 import type { SimulatedEngine } from './types';
 
 const OWNER = 'computer-owner';
@@ -122,7 +123,7 @@ async function startAndHitLimit(computer: Computer, engine: SimulatedEngine, acc
   const runId = await startRun(ask, engine, claudeModelPoolBindings);
   await prompted(ask, engine, runId, 1);
   await vendor.say('Half the build is repaired');
-  await vendor.hitUsageLimit();
+  await vendor.replay!(recording.cases['the five-hour limit is used up'].frames);
   await prompted(ask, engine, runId, 2);
   // The other login takes up the same conversation; the task itself is not given twice.
   const [first, second] = vendor.prompts;
@@ -137,6 +138,38 @@ async function startAndHitLimit(computer: Computer, engine: SimulatedEngine, acc
 
 /** As the App sends into a Run that is working. */
 const sendWhileBusy = (ask: Ask, runId: string, message: string) => ask('execution.run.send', { runId, message, delivery: 'steer_if_supported' });
+
+function replayPlainRateLimit(engine: SimulatedEngine) {
+  const [, assistant, result] = recording.cases['the five-hour limit is used up'].frames;
+  return engine.vendor.replay!([
+    {
+      ...assistant, api_error: undefined, api_error_params: undefined,
+      message: { ...assistant?.message, content: [{ type: 'text', text: 'Too many requests' }] },
+    },
+    { ...result, api_error: undefined, result: 'Too many requests' },
+  ]);
+}
+
+it.each([['Session', openSession], ['Run', openRun]] as const)('shows a plain 429 as too many requests in a %s', (_surface, open) =>
+  withClaudeEngine(async engine => {
+    const conversation = await open(engine, 'Repair the build');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await replayPlainRateLimit(engine);
+      expect(await conversation.outcome()).toMatchObject({ status: 'failed', reason: expect.stringMatching(/too many requests/i) });
+    } finally { await conversation.dispose(); }
+  }));
+
+it('schedules a plain 429 retry for the same login without consuming the backup login', () =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    const runId = await startRun(ask, engine, claudeModelPoolBindings);
+    await prompted(ask, engine, runId, 1);
+    await replayPlainRateLimit(engine);
+    await vi.waitFor(() => expect(computer.daemon.readRetry(OWNER, runId)).toMatchObject({ profileId: 'primary' }),
+      { timeout: 5_000 });
+    expect(computer.daemon.readChanges(OWNER)).toEqual([]);
+  })), 60_000);
 
 /** Lets Claude finish; the Run then has this one answer, wherever the person looks. */
 async function finishWith(ask: Ask, engine: SimulatedEngine, runId: string, answer: string) {

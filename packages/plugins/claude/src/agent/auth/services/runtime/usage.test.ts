@@ -102,6 +102,26 @@ describe('mapClaudeRuntimeRateLimitsToUsageObservation', () => {
 });
 
 describe('mapClaudeRateLimitEventToUsageDetails', () => {
+  it('retains the declared quota and reset on a recorded assistant error without a separate rate-limit event', () => {
+    expect(mapClaudeProviderFailureToUsageDetails({
+      type: 'assistant', error: 'rate_limit', is_api_error_message: true,
+      api_error_status: 429, api_error_type: 'rate_limit_error', api_error: 'usage_limit_reached',
+      api_error_params: { rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: 1_793_444_400 } },
+      message: { content: [{ type: 'text', text: "You've hit your 5-hour limit" }] },
+    })).toMatchObject({
+      limitCategory: 'usage_limit', quotaScope: 'account', providerLimitId: 'five_hour', resetAtMs: 1_793_444_400_000,
+    });
+  });
+  it('retains the declared quota and reset on a recorded assistant error without a separate rate-limit event', () => {
+    expect(mapClaudeProviderFailureToUsageDetails({
+      type: 'assistant', error: 'rate_limit', is_api_error_message: true,
+      api_error_status: 429, api_error_type: 'rate_limit_error', api_error: 'usage_limit_reached',
+      api_error_params: { rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: 1_793_444_400 } },
+      message: { content: [{ type: 'text', text: "You've hit your 5-hour limit" }] },
+    })).toMatchObject({
+      limitCategory: 'usage_limit', quotaScope: 'account', providerLimitId: 'five_hour', resetAtMs: 1_793_444_400_000,
+    });
+  });
   it('recognizes a named allowance in a synthetic provider rejection', () => {
     expect(mapClaudeProviderFailureToUsageDetails({ status: 429, error: 'rate_limit_error', providerLimitId: 'five_hour', utilization: 95 }))
       .toMatchObject({ limitCategory: 'usage_limit', quotaScope: 'account', providerLimitId: 'five_hour', utilization: 95 });
