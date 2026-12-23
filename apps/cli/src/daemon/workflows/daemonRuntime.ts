@@ -675,7 +675,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               credentials: params.credentials, machineId: input.machineId, sessionId, localInputId,
             }),
           },
-          detachedRun: { actionExecutor, buildActionContext: execution => {
+          detachedRun: { actionExecutor, startHost: { machineId: input.machineId, installation: input.installationIdentity,
+            credentials: params.credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl() }, buildActionContext: execution => {
             // Rejoining durable input only observes/settles its accepted work.
             // A policy read (especially on an aborted claim) must not prevent
             // Stop; every new start/send still demands fresh host launch facts.

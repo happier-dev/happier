@@ -1292,9 +1292,8 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       lifecycles: ['completed'],
     });
     const successRow = successInvocations.find((row) => row.path.blockId === 'code-success');
-    expect(successRow?.reasonDetails).toMatchObject({
-      cleanupError: expect.stringContaining('EACCES: unlink runtime config failed'),
-    });
+    // Cleanup failures stay in the daemon log: these details accept one published shape only.
+    expect(successRow?.reasonDetails).toBeUndefined();
 
     const failureStore = createInMemoryWorkflowCoordinatorStore();
     const failureCoordinator = createTestWorkflowCoordinator({
@@ -1361,9 +1360,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     });
     const failedRow = failedInvocations.find((row) => row.path.blockId === 'code-fail');
     expect(failedRow?.reason).not.toContain('EACCES');
-    expect(failedRow?.reasonDetails).toMatchObject({
-      cleanupError: expect.stringContaining('EACCES: unlink runtime config failed'),
-    });
+    expect(failedRow?.reasonDetails).toBeUndefined();
   });
 
   it('D1-R6/R10: resolves outer-scope producers in their owning frame and supports pauseForReview on kind: code', async () => {

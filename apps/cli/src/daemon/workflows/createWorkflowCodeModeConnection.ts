@@ -376,12 +376,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         }, signal);
         return outcome.ok
           ? { ok: true, result: outcome.result ?? null }
-          : {
-              ok: false,
-              errorCode: outcome.errorCode,
-              error: outcome.error,
-              ...('failureCause' in outcome && outcome.failureCause ? { failureCause: outcome.failureCause } : {}),
-            };
+          : toScriptToolFailure(outcome);
       }
       // Qualified MCP server tool call routed through canonical `tools.call` (`SESSION_TOOLS_CALL_ACTION_ID_V1`).
       const outcome = await runAction(SESSION_TOOLS_CALL_ACTION_ID_V1, { source, tool, args }, signal);

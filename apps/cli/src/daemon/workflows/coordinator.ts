@@ -2950,7 +2950,6 @@ async function executeCodeBlock(
       ? [{ event: reference.event, path: reference.path, value: resolvedInputs[index]! }]
       : []),
   };
-  let cleanupErrorMessage: string | undefined;
   const codeResult = await context.holds.track(async () => {
     try {
       return await runWorkflowCodeStep({
@@ -2969,25 +2968,20 @@ async function executeCodeBlock(
       try {
         await ownedConnection?.close?.();
       } catch (error) {
-        cleanupErrorMessage = error instanceof Error ? error.message : String(error);
         logger.warn('[workflows] Code step broker cleanup failed; preserving step outcome', {
           runId: context.runId,
           blockId: block.id,
-          error: cleanupErrorMessage,
+          error: error instanceof Error ? error.message : String(error),
         });
       }
     }
   });
-  const cleanupReasonDetails = cleanupErrorMessage !== undefined
-    ? { cleanupError: cleanupErrorMessage }
-    : undefined;
   if (!codeResult.ok) {
     await context.deps.store.commitFact({
       key: admitted.key,
       lifecycle: 'failed',
       reason: codeResult.errorCode,
       reasonMessage: codeResult.error,
-      ...(cleanupReasonDetails ? { reasonDetails: cleanupReasonDetails } : {}),
       ...(codeResult.failureCause ? { failureCause: codeResult.failureCause } : {}),
     });
     throw new WorkflowLeafFailure('failed', codeResult.errorCode, true);
@@ -3056,7 +3050,6 @@ async function executeCodeBlock(
     key: admitted.key,
     lifecycle: 'completed',
     result: committedOutput,
-    ...(cleanupReasonDetails ? { reasonDetails: cleanupReasonDetails } : {}),
     ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
   });
 }
