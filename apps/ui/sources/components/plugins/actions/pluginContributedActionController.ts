@@ -2,6 +2,7 @@ import { DaemonPluginHostPresentedComposerCurrentIntentV1Schema, type DaemonPlug
 import { PluginActionPlacementV2Schema, PluginActionScopeV2Schema, type PluginActionExecutionV2, type PluginActionPlacementV2, type PluginActionScopeV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { PluginContributionIdentityV1Schema, buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedAccountActionFormSelectionV1Schema } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import { resolveQualifiedConnectedAccountLabel } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 import type { DaemonPluginActionFormConnectedAccountOption } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -42,6 +43,8 @@ import { createPluginSurfaceActionFailure, projectPluginActionFailure } from '@/
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import type { MachineDeclarationReadFailure } from '@/sync/ops/machineContributionRegistryProjection';
 import { storage } from '@/sync/domains/state/storageStore';
+import { readConnectedMetadataCatalogSnapshot } from '@/sync/engine/settings/connectedMetadataCatalogEngine';
+import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import type { PopoverAnchor } from '@/components/ui/popover';
@@ -131,6 +134,18 @@ function projectResolvedConnectedAccountOptions(
         options,
         ...(options.length === 0 ? { resolvedEmptyConnectedAccountOptions: true as const } : {}),
     };
+}
+
+/** The daemon labels an account with its provider's name; the name the person gave it, kept on their Account, comes first. */
+async function nameAccountOptions(host: PluginContributedActionCurrentSnapshot['host'],
+    result: MachinePluginActionFormConnectedAccountOptionsResult): Promise<MachinePluginActionFormConnectedAccountOptionsResult> {
+    const scope = host.accountLifetime?.scope;
+    if (!scope || !result.supported || !result.result.ok
+        || !result.result.options.some(option => 'accountId' in option.value)) return result;
+    const { labelsByKey } = await readConnectedMetadataCatalogSnapshot(scope, host.signal, 'presentation')
+        .catch(() => getConnectedMetadataCatalog(scope));
+    return { ...result, result: { ...result.result, options: result.result.options.map(option => 'accountId' in option.value
+        ? { ...option, label: resolveQualifiedConnectedAccountLabel({ labelsByKey, ...option.value }) ?? option.label } : option) } };
 }
 
 type NativeCredentialFormChoice = Readonly<{
@@ -1487,7 +1502,7 @@ export function createPluginContributedActionController(params: Readonly<{
         const nativeChoices: NativeCredentialFormChoice[] = [];
         const connectedAccountServices: Record<string, PluginContributionIdentityV1> = {};
         for (const field of dynamicFields) {
-            const result: MachinePluginActionFormConnectedAccountOptionsResult = await resolveConnectedAccountOptions(
+            const result = await nameAccountOptions(resolved.snapshot.host, await resolveConnectedAccountOptions(
                 host.machineId,
                 {
                     serverId: readRequiredString(resolved.snapshot.host.serverId) ?? null,
@@ -1496,7 +1511,7 @@ export function createPluginContributedActionController(params: Readonly<{
                     fieldPath: field.path,
                     ...(resolved.snapshot.host.signal ? { signal: resolved.snapshot.host.signal } : {}),
                 },
-            );
+            ));
             const current = resolveFormAction(resolved.descriptor, resolved.snapshot);
             if (current.kind !== 'resolved') return current;
             if (!result.supported) {
@@ -1698,13 +1713,13 @@ export function createPluginContributedActionController(params: Readonly<{
         const host = hostStatus(resolved.snapshot);
         if (host.kind !== 'ready') return host;
         if (!host.machineId) return { kind: 'unavailable', reason: 'host_unavailable' };
-        const result = await resolveConnectedAccountOptions(host.machineId, {
+        const result = await nameAccountOptions(resolved.snapshot.host, await resolveConnectedAccountOptions(host.machineId, {
             serverId: host.serverId,
             expectedOccurrenceId: resolved.expectedOccurrenceId,
             qualifiedActionId: buildQualifiedPluginContributionKey(resolved.identity),
             fieldPath: field.path,
             ...(resolved.snapshot.host.signal ? { signal: resolved.snapshot.host.signal } : {}),
-        });
+        }));
         const current = resolveCurrent();
         if ('kind' in current) return current;
         if (!result.supported) return { kind: 'unavailable', reason: 'host_unavailable' };

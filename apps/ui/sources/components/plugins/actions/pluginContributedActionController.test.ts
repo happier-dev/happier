@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { storage } from '@/sync/domains/state/storageStore';
 import { createHydratedPlainMachineFixture, createMachineFixture } from '@/dev/testkit';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { profileDefaults } from '@/sync/domains/profiles/profile';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { connectedAccountActionFormSelectionV1JsonSchema } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
@@ -12,6 +18,7 @@ import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/acti
 import { PluginInputTypeContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/inputTypes';
 import { projectedActionToDefinition } from '@/components/appShell/currentUiContext/contributedActionDefinition';
 
+installDisconnectedServerSocketBoundary();
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 import { MessageActionAvailableSnapshotV1Schema } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 
@@ -3011,6 +3018,41 @@ describe('plugin contributed Action controller', () => {
             technical?.onPress?.();
             expect(readActionFailureDetails(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1])).toMatchObject({ code: 'credential_scope_denied' });
         }
+    });
+
+    it('offers an account by the name the person gave it, not the provider name the daemon knows', async () => {
+        const named = { service: { pluginId: 'com.acme.accounts', localId: 'service' }, accountId: 'account-a' };
+        const unnamed = { ...named, accountId: 'account-b' };
+        const account = await restoreServerAccountForTest({ serverUrl: 'https://account-names.example.test', accountId: 'account-names',
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: 'account-names' });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1) return Response.json({ status: 'present', revision: 4,
+                    content: { t: 'plain', v: { v: 1, entries: [{ v: 1, subject: { kind: 'account', account: named }, label: 'Deploy bot' }] } } });
+                return createEmptyAccountBootstrapHttpResponse(path, init) ?? Response.json({ error: 'not_found' }, { status: 404 });
+            } });
+        onTestFinished(() => account.dispose());
+        const context = await captureLazyActionAccountContext(account.home.id);
+        onTestFinished(() => context.dispose());
+        await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
+        const current = snapshot([action({ id: 'configure-account', inputHints: { fields: [
+            { path: 'credentialRef', title: 'Account', widget: 'select', connectedAccountOptions: true },
+        ] } })]);
+        const controller = createPluginContributedActionController({
+            resolveCurrent: () => ({ ...current, host: { ...current.host, accountLifetime: context.accountLifetime } }),
+            dispatch: vi.fn(),
+            resolveConnectedAccountOptions: vi.fn().mockResolvedValue({ supported: true, result: { ok: true, options: [
+                { value: named, label: 'acme-bot' }, { value: unnamed, label: 'acme-other' },
+            ] } }),
+        });
+        const [entry] = controller.list({ placement: 'primary', scope: 'session' });
+        if (!entry) throw new Error('expected eligible Action');
+        const opened = await controller.open(entry);
+        if (opened.kind !== 'form') throw new Error('expected form Action');
+        expect(opened.form.presentation.inputHints.fields[0]?.options).toEqual([
+            { value: named, label: 'Deploy bot' }, { value: unnamed, label: 'acme-other' },
+        ]);
     });
 
     it('uses one host-resolved Connected Account option result and submits its exact ref through canonical dispatch', async () => {
