@@ -3235,6 +3235,8 @@ describe('ApprovalDetailScreen', () => {
     expect(artifactWrites()).toHaveLength(0);
     await screen.pressByTestIdAsync('approvals.approve');
 
+    await vi.waitFor(() => expect(JSON.parse(homes.artifacts(account.serverId).readPlainBody('daemon-approval-1')!).status)
+      .toBe('executed'), { timeout: 5_000 });
     const settled = JSON.parse(homes.artifacts(account.serverId).readPlainBody('daemon-approval-1')!);
     expect(settled, JSON.stringify(settled.execution)).toMatchObject({
       status: 'executed', execution: { ok: true, result: { sessionId: 'session-1', title: 'Current title' } },
@@ -3249,8 +3251,8 @@ describe('ApprovalDetailScreen', () => {
       const written = decodedArtifactWrite(index).body;
       return { status: written.status, decision: written.decision?.kind, executed: written.execution?.ok };
     });
+    // The approval and its claim are one write, so no other host can take an approved request in between.
     expect(transitions).toEqual([
-      { status: 'approved', decision: 'approve', executed: undefined },
       { status: 'executing', decision: 'approve', executed: undefined },
       { status: 'executed', decision: 'approve', executed: true },
     ]);
@@ -3316,9 +3318,9 @@ describe('ApprovalDetailScreen', () => {
 
     expect(readRenderedText(screen)).toContain(t('detailPages.approval.origin.api'));
     // The Home has no name of its own, but this device is signed in to it: the sentence names it.
-    expect(readRenderedText(screen)).toContain(
+    await vi.waitFor(() => expect(readRenderedText(screen)).toContain(
       t('detailPages.approval.sessionOnHome', { home: 'Provider settings' }),
-    );
+    ), { timeout: 5_000 });
     expect(readRenderedText(screen)).not.toContain('principal-1');
     expect(readRenderedText(screen)).not.toContain('credential-1');
   });
@@ -3415,6 +3417,8 @@ describe('ApprovalDetailScreen', () => {
       <ApprovalDetailScreen artifactId="daemon-approval-1" />,
     );
 
+    // The requester line holds a placeholder until the asking Session has been looked up.
+    await vi.waitFor(() => expect(screen.findByTestId('approvals.requester-title')).not.toBeNull(), { timeout: 5_000 });
     const text = readRenderedText(screen);
     // The Home has no name of its own but is this device's Home: the session is on "this Home", never "on <address>"
     // and never "not on this device".
@@ -4884,7 +4888,7 @@ describe('ApprovalDetailScreen', () => {
     expect(screen.findByTestId('approvals.approve')).not.toBeNull();
   });
 
-  it('places the primary approve action before the reject action', async () => {
+  it('places the primary approve action after the decline, at the footer’s end', async () => {
     const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
 
     const screen = await renderScreen(
@@ -4895,7 +4899,7 @@ describe('ApprovalDetailScreen', () => {
 
     expect(testIdOrder.indexOf('approvals.approve')).toBeGreaterThanOrEqual(0);
     expect(testIdOrder.indexOf('approvals.reject')).toBeGreaterThanOrEqual(0);
-    expect(testIdOrder.indexOf('approvals.approve')).toBeLessThan(
+    expect(testIdOrder.indexOf('approvals.approve')).toBeGreaterThan(
       testIdOrder.indexOf('approvals.reject'),
     );
   });
