@@ -1971,7 +1971,7 @@ describe('automationWorker', () => {
       );
 
       let resolveOlderAssignments!: (value: {
-        data: { assignments: never[]; settings: typeof DEFAULT_WORKER_SETTINGS };
+        data: { assignments: never[]; settings: typeof DEFAULT_WORKER_SETTINGS; runLifecycleSources: never[] };
       }) => void;
       let resolveNewerAssignments!: (value: {
         data: {

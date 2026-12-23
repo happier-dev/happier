@@ -1,3 +1,4 @@
+import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -159,7 +160,7 @@ for (const owner of ['api', 'http'] as const) {
       }));
       const api = await ApiClient.create(credentials);
       let settled = false;
-      const pending = operations.observeExecution({ actionId: 'session.spawn_new', input: { creationKey: 'creation-key' },
+      const pending = operations.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('creation-key'),
         execute: async operation => ({ ok: true, result: await commitDaemonLaunchSession({ api, credentials,
           options: { directory: '/workspace', projectSetupOperation: operation }, directory: '/workspace', accountSettings: {} }) }),
       });
