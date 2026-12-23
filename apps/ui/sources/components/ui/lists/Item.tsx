@@ -2300,8 +2300,9 @@ function ItemRow(props: ItemProps & Readonly<{
                     || (middleDetail && !detailBeneath)) ? styles.rightSectionField : null,
                 detailInlineMaxWidthPx !== null ? { maxWidth: detailInlineMaxWidthPx } : null,
                 isMenuRow && !stackContentAccessory ? MENU_ROW_TRAILING : null,
-                // An empty trailing cell takes no gap, so a directory row's own end stands on its section's edge.
-                directoryEdges && !(detail && !detailBeneath) && !loading && !(includeRightAccessory && rightAccessory != null)
+                // An empty trailing cell takes no gap, so a directory row's own end stands on its section's edge and a
+                // title line's meta (a Machine's readings) ends where a trailing control would.
+                (directoryEdges || titleMetaCell !== null) && !(detail && !detailBeneath) && !loading && !(includeRightAccessory && rightAccessory != null)
                     && chevronAccessory == null ? EMPTY_TRAILING_CELL_STYLE : null,
                 stackContentAccessory || !pageRowStyles ? firstLineTrailingStyle : firstLineBleedTrailingStyle ?? firstLineTrailingStyle]}>
                 {copyFeedback.isCopied() ? (
