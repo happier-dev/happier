@@ -197,7 +197,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
             serverUrl: actionServerApiUrl, scope: 'user' }, { onConnected: resolve, onError: reject });
           disposals.push(() => automationObserver.dispose());
         });
-        const createCliActions = async (cliCredentials: StoredCredentials) => {
+        const openInvocationContext = async (cliCredentials: StoredCredentials) => {
           const observation = acquireRequesterAccountEncryptionCurrentness({ accountId,
             token: cliCredentials.token, serverBaseUrl: actionServerApiUrl });
           disposals.push(() => observation.dispose());
@@ -207,14 +207,15 @@ export async function startProjectDaemonFixture(params: Readonly<{
             expectedAccountEncryptionMode: currentness.mode, minSettingsVersion: currentness.settingsVersion,
             honorAccountSettingsModeEnv: false,
           }));
+          const isCurrent = async (signal?: AbortSignal) => {
+            if (!live || signal?.aborted) return false;
+            if (observation.isCurrent(currentness)) return true;
+            const observed = await observation.read(signal);
+            return live && !signal?.aborted && sameRequesterAccountEncryptionCurrentness(observed, currentness);
+          };
           const savedSecretOperationContext = runWithServerHttpBaseUrl(actionServerApiUrl,
             () => createInvocationSavedSecretOperationContextV1({ credentials: cliCredentials, snapshot,
-              serverHttpBaseUrl: actionServerApiUrl, isCurrent: async signal => {
-                if (!live || signal?.aborted) return false;
-                if (observation.isCurrent(currentness)) return true;
-                const observed = await observation.read(signal);
-                return live && !signal?.aborted && sameRequesterAccountEncryptionCurrentness(observed, currentness);
-              } }));
+              serverHttpBaseUrl: actionServerApiUrl, isCurrent }));
           disposals.push(async () => { savedSecretOperationContext.withdrawCatalog(); await savedSecretOperationContext.isCurrent(); });
           const settingsPublication = createRequesterAccountSettingsPublication({ observation, currentness,
             operationContext: savedSecretOperationContext });
@@ -235,9 +236,23 @@ export async function startProjectDaemonFixture(params: Readonly<{
           const executorOptions = { credentials: cliCredentials, readCredentials: async () => cliCredentials,
             serverId, serverIdentityId: serverId, serverApiUrl: actionServerApiUrl,
             actionsSettingsProvider, savedSecretOperationContext };
-          const executor = createCliActionExecutorFromCredentials(executorOptions);
+          return { isCurrent, ensureSettingsCurrent, executorOptions,
+            executor: createCliActionExecutorFromCredentials(executorOptions) };
+        };
+        const createCliActions = async (cliCredentials: StoredCredentials) => {
+          let invocation = await openInvocationContext(cliCredentials);
+          // The product admits each request at the Account's present encryption identity. A predecessor
+          // Account's write policy changes after this sign-in, so a later call opens a new context.
+          const admit = async (signal?: AbortSignal) => {
+            if (live && !signal?.aborted && !await invocation.isCurrent(signal)) {
+              invocation = await openInvocationContext(cliCredentials);
+            }
+            const admitted = invocation;
+            await admitted.ensureSettingsCurrent(signal);
+            return admitted;
+          };
           const execute = async (actionId: ActionId, input: unknown, context: Partial<ActionExecutorContext> = {}) => {
-            await ensureSettingsCurrent(context.signal);
+            const { executor } = await admit(context.signal);
             return await executor.execute(actionId, input, { surface: 'cli', authority: 'present_user',
               actionCaller: { kind: 'host' }, serverId, serverIdentityId: serverId,
               actionRequestId: randomUUID(), ...context });
@@ -246,7 +261,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
           async function executeWithApproval(actionId: ActionId, input: unknown,
             onApprovalRequested: NonNullable<Parameters<typeof createCliActionExecutorFromCredentials>[0]['onApprovalRequested']>,
             context: Partial<ActionExecutorContext> = {}) {
-            await ensureSettingsCurrent(context.signal);
+            const { executorOptions } = await admit(context.signal);
             const lifetime = new AbortController();
             const signal = context.signal ? AbortSignal.any([context.signal, lifetime.signal]) : lifetime.signal;
             const liveExecutor = createCliActionExecutorFromCredentials({ ...executorOptions, onApprovalRequested })
@@ -261,7 +276,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
             execute,
             executeWithApproval,
             async replayApprovedApprovalRequest(artifactId: string) {
-              await ensureSettingsCurrent();
+              const { executor } = await admit();
               return await executor.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user' });
             },
             /** The real UI person answers the Ask, and the CLI retains the final result. */

@@ -96,6 +96,7 @@ async function mintRequesterToken(home: ProjectDaemonFixture, account: TestAccou
 
 it.each([
     { mode: 'e2ee', machineOwner: 'requester' },
+    { mode: 'e2ee', machineOwner: 'custodian' },
     { mode: 'plain', machineOwner: 'custodian' },
 ] as const)('publishes the approved $mode Setup from the $machineOwner Machine using the member’s Account', async ({ mode, machineOwner }) => {
     const home = await startProjectDaemonFixture({
@@ -111,7 +112,9 @@ it.each([
     const accountOptions = mode === 'plain' ? { encryptionMode: 'plain' as const } : undefined;
     const owner = await home.createAccount('source-team-owner', accountOptions);
     await home.claimHomeOwner(owner);
-    const member = await home.createAccount('source-team-admin-member', accountOptions);
+    const foreignEncryptedRequester = mode === 'e2ee' && machineOwner === 'custodian';
+    const member = await home.createAccount('source-team-admin-member',
+        foreignEncryptedRequester ? { encryption: 'predecessor' } : accountOptions);
     const ownerAccountId = readAccountIdFromToken(owner.auth.token);
     const memberAccountId = readAccountIdFromToken(member.auth.token);
     if (!ownerAccountId || !memberAccountId) throw new Error('Missing fixture Account id');
@@ -139,14 +142,18 @@ it.each([
         const grant = MachineAccessMutationResultV1Schema.parse(value(await owner.executeAsPerson('machines.access.grant.set', {
             ...machine.target, principal: { kind: 'account', accountId: memberAccountId }, level: 'view', accessClass: 'full',
         })));
-        expect(grant).toMatchObject({ kind: 'saved', readiness: 'ready' });
+        expect(grant).toMatchObject({ kind: 'saved' });
+        if (grant.kind === 'saved' && grant.readiness === 'key_pending') {
+            expect(await owner.executeAsPerson('machines.access.prepareKeys', machine.target))
+                .toMatchObject({ ok: true, result: { kind: 'prepared' } });
+        }
         const accessResponse = await fetch(`${homeUrl}/v1/machines/${encodeURIComponent(machine.target.machineId)}/access`, {
             headers: { authorization: `Bearer ${member.auth.token}` },
         });
         expect(accessResponse.status).toBe(200);
         expect(MachineAccessGrantsListResultV1Schema.parse(await accessResponse.json())).toMatchObject({
             ownDirectGrant: true,
-            access: { custodian: { accountId: ownerAccountId }, accessState: 'ready', resourceMode: 'plain', role: 'use' },
+            access: { custodian: { accountId: ownerAccountId }, accessState: 'ready', resourceMode: mode, role: 'use' },
         });
     }
     const manifest = ProjectManifestV1Schema.parse({ version: 1,
@@ -159,22 +166,27 @@ it.each([
     }) : ArtifactActionOutputSchemasV1['artifact.create'].parse(value(await member.executeAsPerson('artifact.create', setupInput)));
     const localRead = ArtifactActionOutputSchemasV1['artifact.get'].parse(value(await member.execute('artifact.get', { artifactId: setup.artifactId })));
     expect(localRead.artifact).toMatchObject({ artifactId: setup.artifactId, revision: setup.revision });
-    const { token, tokenId } = await mintRequesterToken(home, member, memberAccountId, mode);
-    const client = connect({ endpoint: home.actionServerApiUrl, token });
+    const apiToken = foreignEncryptedRequester ? null : await mintRequesterToken(home, member, memberAccountId, mode);
+    const client = apiToken ? connect({ endpoint: home.actionServerApiUrl, token: apiToken.token }) : null;
     try {
         const ref = { kind: 'doc' as const, artifactId: setup.artifactId, serverId: home.serverId };
         const attachment = { purpose: 'setup' as const, ref, contentRevision: setup.revision };
         const update = { ...address, expectedRevision: created.revision, patch: { attachment: { kind: 'attach', attachment } } };
         const target = { kind: 'machine' as const, machineId: machine.target.machineId };
-        const submitFromApiToken = () => client.actions.execute('projects.sources.update', update, { target });
+        const submitFromApiToken = () => {
+            if (!client) throw new Error('This fixture uses the signed terminal');
+            return client.actions.execute('projects.sources.update', update, { target });
+        };
         const submitFromTerminal = (requester: TestAccount) => dispatchOriginalAccountAction({
             actionId: 'projects.sources.update', input: update, target, requestId: randomUUID(),
             credentials: requester.credentials, serverHttpBaseUrl: home.actionServerApiUrl, serverIdentityId: home.serverId,
         });
         let submitted: unknown;
         if (machineOwner === 'custodian') {
-            await expect(submitFromApiToken()).rejects.toMatchObject({ code: 'requester_account_context_unavailable',
-                details: { phase: 'target_requester_context' } });
+            if (mode === 'plain') {
+                await expect(submitFromApiToken()).rejects.toMatchObject({ code: 'requester_account_context_unavailable',
+                    details: { phase: 'target_requester_context' } });
+            }
             const afterPlacementRefusal = readSource(value(await member.executeAsPerson('projects.sources.read', address))).source;
             expect(afterPlacementRefusal.revision).toBe(created.revision);
             expect(afterPlacementRefusal.attachments ?? []).toHaveLength(0);
@@ -221,7 +233,7 @@ it.each([
         expect(persisted).toMatchObject({ revision: created.revision + 1,
             attachments: [{ ...attachment, publishedBy: { accountId: memberAccountId } }] });
     } finally {
-        await client.close();
+        if (client) await client.close();
     }
-    value(await member.executeAsPerson('account.apiTokens.revoke', { tokenId }));
+    if (apiToken) value(await member.executeAsPerson('account.apiTokens.revoke', { tokenId: apiToken.tokenId }));
 });
