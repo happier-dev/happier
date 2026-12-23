@@ -32,11 +32,9 @@ describe('resolveActionTitle', () => {
         expect(lowercaseTitles).toEqual([]);
     });
 
-    it('names the recovery-key approval with the UI name for the act the Security row starts, not the catalog title (R3-18)', () => {
+    it('names the recovery-key approval with the UI name for the act the Security row starts (R3-18)', () => {
         const spec = getActionSpec(ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1);
         const title = resolveActionTitle(ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1, spec);
-        // The catalog title is agent-facing English; the person approving reads the localized UI name.
-        expect(title).not.toBe(spec.title);
         expect(title).toBe(t('actionPresentation.titles.account_recoveryKey_rotate'));
     });
 });

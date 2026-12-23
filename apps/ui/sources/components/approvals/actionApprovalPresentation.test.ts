@@ -185,6 +185,13 @@ describe('the shared Action approval presentation owner', () => {
             input: { kind: 'account_settings_history_purge', versions: [3] } } };
         expect(describeApprovalActionFields(other).rows.some(row => row.path.startsWith('input'))).toBe(true);
     });
+    it.each(['en', 'fr'] as const)('names replacing the recovery key the same in its title and button (%s)', async language => {
+        await preloadTranslations(language);
+        setPreferredLanguageFromSettings(language);
+        const shown = presentActionApproval({ actionId: 'account.recoveryKey.rotate', kind: 'confirmation' });
+        expect(shown.title).toBe(shown.confirmLabel);
+    });
+
     it.each(['en', 'fr'] as const)('names turning encryption off in the title and button, and keeps its consequence (%s)', async language => {
         await preloadTranslations(language);
         setPreferredLanguageFromSettings(language);

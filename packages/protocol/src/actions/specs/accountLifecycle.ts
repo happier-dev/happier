@@ -47,7 +47,7 @@ export const ACCOUNT_LIFECYCLE_ACTION_SPECS: readonly AccountLifecycleActionSpec
     inputSchema: inputs['account.delete'], outputSchema: outputs['account.delete'] },
   { ...common, id: ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1, approval: { result: 'required' },
     approvalPolicy: { uiConfirmation: 'policy' }, irreversible: true,
-    accountAuthorityRetirementStatuses: ['rotated'], title: 'Rotate recovery key',
+    accountAuthorityRetirementStatuses: ['rotated'], title: 'Replace recovery key',
     description: 'Replace your recovery key after you save the new backup. This signs out existing devices and revokes Account API tokens.',
     inputHints: { ...common.inputHints, description: 'Replace your recovery key after you save its new backup. Existing devices are signed out and Account API tokens are revoked.', },
     safety: 'danger', sideEffectClass: 'danger', bindings: { mcpToolName: 'account_recovery_key_rotate' },
