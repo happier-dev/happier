@@ -670,8 +670,8 @@ describe('default Action executor mode and catalog contracts', () => {
     const sessionId = `withdrawn-machine-${kind.replace('_', '-')}`;
     const metadata = { path: '/repo', host: 'bob.local', machineId: 'machine-a', flavor: 'claude' } as const;
     installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false, metadata }));
-    // The composer shows the Session as stopped.
-    storage.setState(state => ({ sessions: { ...state.sessions, [sessionId]: { ...state.sessions[sessionId]!, active: false } } }));
+    // The message goes out through the Home's own copy of the Session, so it doesn't depend on a mounted one.
+    storage.setState({ sessions: {} });
     await answerSessionSendInputSchema();
     // The app still lists the Machine; the Home's exact read no longer shows it.
     await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob',
