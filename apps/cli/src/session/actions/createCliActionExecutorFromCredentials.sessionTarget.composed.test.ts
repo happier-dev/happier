@@ -4,7 +4,7 @@ import axios, { AxiosError } from 'axios';
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { deriveAccountMachineKeyFromRecoverySecret, deriveBoxPublicKeyFromSeed, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { deriveAccountMachineKeyFromRecoverySecret, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema, openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -16,7 +16,7 @@ import { writeDaemonState } from '@/persistence';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { reconcileExternalActionTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { createAccountEncryptionCurrentnessFixture, createCurrentSessionProjectionRecordFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { decryptSessionPayload, encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
@@ -222,21 +222,6 @@ describe('original CLI Session Action delivery', () => {
                         envelope, binding, material: { type: 'dataKey', machineKey } })?.input).toEqual(input);
                     return { status: 403, data: { error: 'credential_scope_denied' } };
                 }
-                if (role === 'owner') {
-                    expect(url).toBe(`https://home.test/v1/actions/${actionId}`);
-                    const envelope = ExternalActionRequestEnvelopeSchema.parse(body);
-                    if (envelope.v !== 2) throw new Error('Expected encrypted Machine delivery');
-                    const target = { kind: 'session' as const, sessionId };
-                    expect(envelope.target).toEqual(target);
-                    const binding = { serverIdentityId: 'srv_home', accountId,
-                        authentication: { kind: 'account' as const, tokenEpoch: 4 }, actionId, requestId: envelope.requestId, target };
-                    const material = { type: 'dataKey' as const, machineKey };
-                    expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-                        envelope, binding, material })?.input).toEqual(input);
-                    return { status: 200, data: prepareExternalActionResponseV2({ request: envelope, binding, material,
-                        executedMachineId: 'alice-machine', randomBytes: length => new Uint8Array(length).fill(6),
-                        execution: { ok: true, result: { status: 'accepted', localId: input.localId } } }).response };
-                }
                 expect(url).toBe(`https://home.test/v2/sessions/${sessionId}/pending`);
                 expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
                 if (machineUseWithdrawn) throw Object.assign(new Error('Publisher binding unavailable'), { response: {
@@ -247,7 +232,8 @@ describe('original CLI Session Action delivery', () => {
                     requestedAction: { v: 1, kind: replyWait ? 'steer_if_active' : 'enqueue' } });
                 if (replyWait) expect(body).toHaveProperty('reply.mode', 'wait');
                 expect(body).not.toHaveProperty('e2eeTag');
-                if (withdrawn) expect(body).toHaveProperty('targetMachineId', 'alice-machine');
+                // The owner's own sign-in names the Machine that runs the Session; a shared member can't choose one.
+                if (owner) expect(body).toHaveProperty('targetMachineId', 'alice-machine');
                 else expect(body).not.toHaveProperty('targetMachineId');
                 const opened = decryptSessionPayload({ ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' },
                     ciphertextBase64: body.ciphertext });
@@ -454,8 +440,7 @@ describe('original CLI Session Action delivery', () => {
             // Substitute HTTP only: keep credentials, Session opening, origin routing,
             // encrypted envelope production and receiver reconciliation real.
             vi.spyOn(axios, 'get').mockImplementation(async url => {
-                if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode, version: 1,
-                    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+                if (url.endsWith('/v1/account/encryption/currentness')) return createAccountEncryptionCurrentnessRequestFixture(credentials)();
                 if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
                 if (url.endsWith('/v2/sessions/remote-board')) return { status: 404, data: { error: 'not_found' } };
                 if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 1 } };
@@ -531,8 +516,7 @@ describe('original CLI Session Action delivery', () => {
             // Substitute network I/O, keeping Session resolution, routing and the encrypted Action carrier real.
             network.observe = () => createApiSessionSocketStub();
             vi.spyOn(axios, 'get').mockImplementation(async url => {
-                if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'e2ee', version: 1,
-                    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+                if (url.endsWith('/v1/account/encryption/currentness')) return createAccountEncryptionCurrentnessRequestFixture(credentials)();
                 if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
                 if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
                 if (url.endsWith(`/v1/machines/${machineId}`)) return { status: 200, data: { machine: { id: machineId, active: true,
@@ -583,7 +567,7 @@ describe('original CLI Session Action delivery', () => {
                 provenance: terminal ? { v: 1, kind: 'terminal', authority: 'account_automation' }
                     : { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
             const machineKey = new Uint8Array(32).fill(34);
-            const publicKey = deriveBoxPublicKeyFromSeed(machineKey);
+            const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
             const credentials = { token, credentialProvenance: 'stored_session' as const,
                 encryption: { type: 'dataKey' as const, machineKey, publicKey } };
             const sessionId = 'cmwiqxdcs00r2mcnz01awx7f5';
@@ -657,23 +641,26 @@ describe('original CLI Session Action delivery', () => {
                     if (pathname === `/v2/sessions/${sessionId}/pending`) {
                         return { status: 200, data: { pending: pending ? [{ localId, deliveryStatus: { status: 'queued' } }] : [] } };
                     }
-                    if (pathname === `/v1/sessions/${sessionId}/turns`) {
-                        readUnansweredTurn = true;
-                        return { status: 404, data: {} };
-                    }
                     if (pathname === `/v1/sessions/${sessionId}/messages`) {
                         expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+                        // The wait reads the accepted turn's tool events, then keeps listening for its answer.
+                        if (searchParams.get('role') === 'event') {
+                            readUnansweredTurn = true;
+                            return { status: 200, data: { hasMore: false, messages: [] } };
+                        }
                         const assistant = (id: string, seq: number, text: string) => row(id, seq, {
                             role: 'agent', content: { type: 'text', text },
                         });
+                        if (searchParams.get('messageId') === answerId) {
+                            return { status: 200, data: { hasMore: false, messages: [assistant(answerId, 2, 'Exact Muse reply')] } };
+                        }
                         return { status: 200, data: { hasMore: false, messages: [
                             ...(answered ? [assistant(answerId, 2, 'Exact Muse reply')] : []),
                             assistant('unrelated-answer', 3, 'Unrelated assistant text'),
                         ] } };
                     }
                 }
-                if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'e2ee', version: 1,
-                    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+                if (pathname === '/v1/account/encryption/currentness') return createAccountEncryptionCurrentnessRequestFixture(credentials)();
                 if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
                 if (pathname === '/v2/sessions' || pathname === '/v2/sessions/archived') {
                     return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
@@ -723,11 +710,11 @@ describe('original CLI Session Action delivery', () => {
                 actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({
                     v: 1, approvalWaivedSurfaces: { [actionId]: ['cli'] },
                 }) } });
-            expect(await executor.execute('session.status.get', { sessionId, live: false }, { surface: 'cli' }))
-                .toMatchObject({ ok: true, result: { session: { id: sessionId } } });
+            const status = await executor.execute('session.status.get', { sessionId, live: false }, { surface: 'cli' });
+            expect(status, JSON.stringify(status)).toMatchObject({ ok: true, result: { session: { id: sessionId } } });
             if (reply === 'none') {
-                expect(await executor.execute(actionId, input, { surface: 'cli' }))
-                    .toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+                const sent = await executor.execute(actionId, input, { surface: 'cli' });
+                expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
                 expect(delivered.mock.calls.filter(([url]) => !url.endsWith('/lookup-by-tags'))).toHaveLength(1);
                 return;
             }
@@ -750,7 +737,8 @@ describe('original CLI Session Action delivery', () => {
                 await vi.waitFor(() => expect(readUnansweredTurn || completed).toBe(true));
                 if (timeoutSeconds !== undefined) {
                     await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'session_reply_timeout' });
-                    expect(disposition).toBe('released');
+                    // The wait's own time is over, so it makes no further request; the message stays accepted.
+                    expect(disposition).toBe('observing');
                 } else {
                     expect(completed).toBe(false);
                     expect(disposition).toBe('observing');

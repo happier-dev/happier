@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { AccountSettingsSchema, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { ClientToServerEvents } from '@/api/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -19,10 +20,11 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { configuration } from '@/configuration';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { registerAccountHomeHttp, registerAccountArtifactRoutes, registerMachineActionAuthorizationHomeHttp } from './widgetApproval.testkit';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions';
@@ -53,7 +55,7 @@ it.each(([
                 : { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
         const machineKey = new Uint8Array(32).fill(37);
         const credentials = { token, encryption: encryptionMode === 'e2ee' ? { type: 'dataKey' as const,
-            machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey) } : null, credentialProvenance: 'stored_session' as const };
+            machineKey, publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey } : null, credentialProvenance: 'stored_session' as const };
         const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: encryptionMode });
         const detail = createDeploymentEnvironmentDetailV1();
         const environment = { ...detail.environment, serverId: 'srv_home', controllerMachineId: 'controller',
@@ -120,7 +122,13 @@ it.each(([
                         actionId, input: actionArgs, target, privateKey: installationKeys.secretKey }),
                 } : {}) } });
         const app = Fastify();
-        const features = registerAccountHomeHttp(app, { accountId, serverId: 'srv_home', encryptionMode });
+        const { data: { contentKeyFingerprint } } = await createAccountEncryptionCurrentnessRequestFixture(credentials)();
+        const features = registerAccountHomeHttp(app, { accountId, serverId: 'srv_home', encryptionMode,
+            ...(contentKeyFingerprint ? { contentKeyFingerprint } : {}),
+            // Another person's Machine receives this Account's own Action choices, read from its sealed settings.
+            ...(credentials.encryption ? { settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
+                material: credentials.encryption, payload: {}, randomBytes: nacl.randomBytes }) } } : {}) });
         const artifacts = registerAccountArtifactRoutes(app, accountId, { encryptionMode });
         const seal = (value: unknown) => resource.mode === 'e2ee'
             ? encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64') : encodePlainArtifactStoredContent(value);
