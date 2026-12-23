@@ -447,7 +447,7 @@ export function TriageDetailSpread({ tiles, trend, locale, nowMs }: Readonly<{
   if (tiles.length === 0 && chart === null) return null;
   const tileRow = tiles.length === 0 ? null : <Row gap="large" wrap align="flex-start">
     {tiles.map((tile) => <Stack key={tile.id} style={SPREAD_TILE_STYLE}>
-      <HappierDataMetric theme={theme} size="stat" label={tile.label} value={tile.value ?? null} pending={tile.pending === true}
+      <HappierDataMetric theme={theme} size="stat" label={tile.label} value={tile.value ?? ''} pending={tile.pending === true}
         caption={tile.kind === 'count' ? `${tile.label} · ${tile.windowLabel}` : tile.label}>
         {tile.kind === 'text' ? <Text variant="heading" value={tile.value} /> : undefined}
       </HappierDataMetric>
