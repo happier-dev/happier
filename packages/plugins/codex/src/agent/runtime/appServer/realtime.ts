@@ -786,6 +786,12 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
         params.onThreadAccepted?.(target.threadId);
         maybeSettleStarted(target);
       });
+      // The canonical timeline names the exact turn a spoken request started. A steer joins someone else's turn.
+      register('thread/realtime/item/completed', (record) => {
+        const item = readRecord(record.item);
+        if (target.phase !== 'terminal' && item?.type === 'turnInputAccepted' && item.mode === 'start'
+          && typeof item.turnId === 'string') options?.onSpeechTurnStarted?.(item.turnId);
+      });
       register('thread/realtime/sdp', (record) => {
         if (target.phase === 'terminal' || target.phase === 'active') return;
         if (!isGeneratedRealtimeSdpNotification(record)) {

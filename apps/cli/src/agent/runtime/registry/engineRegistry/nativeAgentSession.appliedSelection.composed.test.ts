@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readClientActionRequesterRefusal } from '@/session/actions/actionPrincipalAccount';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionRealtimeConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createActionExecutor, UsageEventIngestRequestSchema, type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
@@ -326,6 +327,50 @@ describe('native accepted-open applied selection', () => {
             complete('next-native-voice-turn');
             start('after-end');
             expect(created.operations.readActiveTurnAdmissionWitness?.()).toBeNull();
+        } finally { unsubscribe(); await created.operations.resetOrDisposeRuntime(); }
+    });
+    it('names the owner only on turns their speech started while voice is open', async () => {
+        const conversation: AgentSessionRealtimeConversation = { inspect: async () => ({ status: 'available', transport: 'webrtc' }),
+            start: async () => ({ status: 'busy' }) };
+        const { created, hookRuntime, emit } = await openSession(undefined, [], undefined, false, conversation);
+        const unsubscribe = created.operations.subscribeRuntimeEvents(() => undefined);
+        const sessionId = 'applied-reader';
+        const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+        const asked = (accountId: string) => ({ requestRef: `asked-by-${accountId}`, requester: { serverId: 'home', accountId },
+            persona: { serverId: 'home', sessionId }, origin: null });
+        let sequence = 0;
+        const base = (turnId: string) => ({ sequence: ++sequence, sessionId, emittedAtMs: sequence, turnId });
+        const refusal = () => {
+            const witness = created.operations.readActiveTurnAdmissionWitness?.();
+            if (!witness) throw new Error('Expected an active turn');
+            return readClientActionRequesterRefusal({ runtimeAccountId: 'owner', actionCaller: witness.agentStartCaller,
+                actionRequestAttributionV1: witness.actionRequestAttributionV1 })?.errorCode ?? 'runs';
+        };
+        try {
+            const voice = hookRuntime.admitAgentSessionRealtimeInput?.({ conversation, agentStartCaller: caller, signal: new AbortController().signal,
+                admission: { admissionId: 'voice', occurrenceId: 'occurrence', attemptId: 'attempt' }, actionRequestAttributionV1: asked('owner') });
+            if (!voice) throw new Error('Voice was not admitted');
+            // A goal a contributor set continues by itself while the owner's voice is open.
+            emit({ kind: 'turn-start', ...base('goal-turn'), agentTurnId: 'agent-goal', startedBy: 'provider' });
+            expect(refusal()).toBe('client_not_available');
+            // Speech that started another turn says nothing about this one.
+            voice.recordSpeechTurn('agent-speech');
+            expect(refusal()).toBe('client_not_available');
+            emit({ kind: 'turn-complete', ...base('goal-turn') });
+            emit({ kind: 'turn-start', ...base('speech-turn'), agentTurnId: 'agent-speech', startedBy: 'provider' });
+            expect(refusal()).toBe('runs');
+            emit({ kind: 'turn-complete', ...base('speech-turn') });
+            // The report can also arrive just after the turn began.
+            emit({ kind: 'turn-start', ...base('late-report'), agentTurnId: 'agent-late', startedBy: 'provider' });
+            expect(refusal()).toBe('client_not_available');
+            voice.recordSpeechTurn('agent-late');
+            expect(refusal()).toBe('runs');
+            emit({ kind: 'turn-complete', ...base('late-report') });
+            await created.operations.sendTurnPrompt('open the database', { localId: 'contributor-text', turnId: 'contributor-turn',
+                agentStartCaller: caller, userMessageSeq: 1, userMessageSeqs: [1], actionRequestAttributionV1: asked('contributor') });
+            emit({ kind: 'turn-start', ...base('contributor-turn'), agentTurnId: 'agent-text', startedBy: 'host' });
+            expect(created.operations.readActiveTurnAdmissionWitness?.()).toMatchObject({ actionRequestAttributionV1: asked('contributor') });
+            expect(refusal()).toBe('client_not_available');
         } finally { unsubscribe(); await created.operations.resetOrDisposeRuntime(); }
     });
     it('keeps native realtime reachable through the real host adapter and retires it with the Session', async () => {

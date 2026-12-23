@@ -42,5 +42,13 @@ export type AgentSessionRealtimeStartResult =
 
 export interface AgentSessionRealtimeConversation {
     inspect(options?: Readonly<{ signal?: AbortSignal }>): Promise<AgentSessionRealtimeAvailability>;
-    start(input: AgentSessionRealtimeStartInput, options?: Readonly<{ signal?: AbortSignal }>): Promise<AgentSessionRealtimeStartResult>;
+    start(input: AgentSessionRealtimeStartInput, options?: Readonly<{
+        signal?: AbortSignal;
+        /**
+         * Report the Agent's own id of each turn that the person's speech started, and only those: not a turn that
+         * speech joined, a goal, or other work the Agent continues by itself. The host acts for the person only on
+         * reported turns, so leave this out when the Agent cannot tell.
+         */
+        onSpeechTurnStarted?: (agentTurnId: string) => void;
+    }>): Promise<AgentSessionRealtimeStartResult>;
 }

@@ -14,11 +14,11 @@ export async function admitNativeRealtimeInput(input: Readonly<{
     conversation: AgentSessionRealtimeConversation;
     sessionId: string;
     starterDepth: number | undefined;
-    /** The Session owner. Realtime Start refuses anyone else, and speech has no message of its own to name its sender. */
+    /** The Session owner, named on turns their speech started. Realtime Start refuses anyone else. */
     owner: Readonly<{ serverId: string; accountId: string }> | null;
     admission: NativeRealtimeInputAdmissionV1;
     signal: AbortSignal;
-}>): Promise<Readonly<{ dispose(): Promise<void> }>> {
+}>): Promise<Readonly<{ dispose(): Promise<void>; recordSpeechTurn(agentTurnId: string): void }>> {
     const path = sessionProcessEnvironment()[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
     // A person turn has cause depth zero, independently of this Session's starter depth.
     const caller = AgentStartSessionCallerV1Schema.safeParse({ kind: 'session', sessionId: input.sessionId,
@@ -68,7 +68,8 @@ export async function admitNativeRealtimeInput(input: Readonly<{
         if (!native || native.signal.aborted) throw new Error('Native Realtime Session retired');
         native.signal.addEventListener('abort', onAbort, { once: true });
         if (native.signal.aborted) { await dispose(); throw new Error('Native Realtime Session retired'); }
-        return Object.freeze({ dispose });
+        const { recordSpeechTurn } = native;
+        return Object.freeze({ dispose, recordSpeechTurn });
     } catch (error) {
         await dispose();
         throw error;

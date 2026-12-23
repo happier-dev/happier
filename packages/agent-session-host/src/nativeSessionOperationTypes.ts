@@ -50,10 +50,10 @@ export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
         conversation: AgentSessionRealtimeConversation;
         admission: NativeRealtimeInputAdmissionV1;
         agentStartCaller: import('@happier-dev/protocol').AgentStartSessionCallerV1;
-        /** The Session owner whose authenticated Start admitted this speech. */
+        /** The Session owner whose authenticated Start admitted this speech. Named only on turns speech started. */
         actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionSchemaV1').ActionRequestAttributionV1;
         signal: AbortSignal;
-    }>) => Readonly<{ signal: AbortSignal; dispose(): void }> | null;
+    }>) => Readonly<{ signal: AbortSignal; dispose(): void; recordSpeechTurn(agentTurnId: string): void }> | null;
     /** null proves native custody; undefined means the applied identity is unavailable. */
     readAppliedTeamCredentialModel?: () => import('@happier-dev/protocol').TeamCredentialProviderModelSelectionV1 | null | undefined;
     /** Called once after this runtime opened, never used to infer subsequent auth state. */

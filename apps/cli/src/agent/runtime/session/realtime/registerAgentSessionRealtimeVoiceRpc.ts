@@ -24,7 +24,7 @@ import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { VoicePromptPreparation } from '@/agent/voice/agent/voiceAgentTypes';
 import type { NativeRealtimeInputAdmissionV1 } from '../process/agentRuntimeDaemonServiceTurnWitness';
 
-type NativeInputAdmission = Readonly<{ dispose(): Promise<void> }>;
+type NativeInputAdmission = Readonly<{ dispose(): Promise<void>; recordSpeechTurn?(agentTurnId: string): void }>;
 
 type ConversationDeclaration = Extract<
   VoiceProviderContribution,
@@ -516,6 +516,7 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
           if (pendingAttempt.stopRequested || startOptions.signal?.aborted || input.getHappierSessionId() !== happierSessionId
             || !input.isOccurrenceCurrent(parsed.data.provider)) return { ok: true as const, status: 'aborted' as const };
         }
+        const inputAdmission = pendingInputAdmission;
         let started;
         try {
           started = await resolved.conversation.start(
@@ -523,7 +524,8 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
               HAPPIER_ACTION_DISCOVERY_GUIDANCE_V1,
               ...(preparation?.systemAppendBlocks ?? []),
             ] },
-            startOptions,
+            { ...startOptions, ...(inputAdmission?.recordSpeechTurn
+              ? { onSpeechTurnStarted: agentTurnId => inputAdmission.recordSpeechTurn?.(agentTurnId) } : {}) },
           );
         } catch (error) {
           if (pendingAttempt.stopRequested || startOptions.signal?.aborted) {

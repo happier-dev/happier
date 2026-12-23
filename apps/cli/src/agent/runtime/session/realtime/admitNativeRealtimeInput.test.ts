@@ -70,10 +70,11 @@ describe('native Realtime Start input admission', () => {
         if (!address || typeof address === 'string') throw new Error('Expected daemon fixture address');
         const published = await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: address.port, capability: 'A'.repeat(43) });
         let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+        let reportSpeechTurn: ((agentTurnId: string) => void) | undefined;
         const stop = vi.fn(async () => ({ status: 'stopped' as const }));
         const conversation: AgentSessionRealtimeConversation = { inspect: async () => ({ status: 'available', transport: 'webrtc' }),
-            start: async () => ending === 'end'
-                ? { status: 'started', transport: { kind: 'webrtc', answerSdp: 'answer' },
+            start: async (_input, options) => ending === 'end'
+                ? (reportSpeechTurn = options?.onSpeechTurnStarted) && { status: 'started', transport: { kind: 'webrtc', answerSdp: 'answer' },
                     handle: { stop, watch: () => ({ dispose() {} }), dispose() {} } }
                 : { status: 'busy' } };
         const provider: AgentSessionRuntime & { realtimeConversation: AgentSessionRealtimeConversation } = {
@@ -125,7 +126,10 @@ describe('native Realtime Start input admission', () => {
                 }
                 admitted = await admitting;
             }
-            listener?.({ kind: 'turn-start', sequence: 1, sessionId, emittedAtMs: 1, turnId: 'provider-native-turn', startedBy: 'provider' });
+            listener?.({ kind: 'turn-start', sequence: 1, sessionId, emittedAtMs: 1, turnId: 'provider-native-turn', agentTurnId: 'agent-turn', startedBy: 'provider' });
+            expect(native.readActiveTurnAdmissionWitness?.()).not.toHaveProperty('actionRequestAttributionV1');
+            if (admitted) admitted.recordSpeechTurn('agent-turn');
+            else reportSpeechTurn?.('agent-turn');
             const witness = native.readActiveTurnAdmissionWitness?.();
             expect(witness).toMatchObject({ inputId: admission.admissionId, turnId: 'provider-native-turn',
                 agentStartCaller: { kind: 'session', sessionId, starterDepth: 2, turnDepth: 0 },

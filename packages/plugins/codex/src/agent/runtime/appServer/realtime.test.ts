@@ -657,6 +657,7 @@ describe('Codex app-server realtime V3 adapter', () => {
     expect(fixture.registeredMethods()).toEqual([
       'thread/realtime/closed',
       'thread/realtime/error',
+      'thread/realtime/item/completed',
       'thread/realtime/sdp',
       'thread/realtime/started',
     ]);
@@ -2139,6 +2140,24 @@ describe('Codex app-server realtime V3 adapter', () => {
     const late: AgentSessionRealtimeLifecycleEvent[] = [];
     started.handle.watch((event) => late.push(event));
     expect(late).toEqual(events);
+  });
+
+  it('reports only the turn a spoken request started, never one it joined', async () => {
+    const fixture = createClientFixture();
+    const speechTurns: string[] = [];
+    const startPromise = createConversation(fixture).start({ transport: { kind: 'webrtc', offerSdp: 'offer' } },
+      { onSpeechTurnStarted: agentTurnId => { speechTurns.push(agentTurnId); } });
+    await vi.waitFor(() => expect(fixture.request).toHaveBeenCalledWith('thread/realtime/start', expect.any(Object)));
+    await settleSuccessfulStart(fixture, startPromise);
+    // Shapes from `codex app-server generate-ts --experimental`, Codex 0.177.3.
+    const accepted = { id: 'item', realtimeSessionId: 'realtime', type: 'turnInputAccepted', handoffId: 'handoff',
+      sourceEventIds: [], inputItemId: 'input', input: 'open the database' };
+    const publish = (threadId: string, item: unknown) => fixture.publish('thread/realtime/item/completed', { threadId, item });
+    publish('thread-1', { id: 'spoken', realtimeSessionId: 'realtime', type: 'transcriptSegment', role: 'user', text: 'open the database' });
+    publish('thread-1', { ...accepted, turnId: 'goal-turn', mode: 'steer' });
+    publish('another-thread', { ...accepted, turnId: 'foreign-turn', mode: 'start' });
+    publish('thread-1', { ...accepted, turnId: 'speech-turn', mode: 'start' });
+    expect(speechTurns).toEqual(['speech-turn']);
   });
 
   it('stop during negotiation settles start and session disposal remains terminal-only', async () => {
