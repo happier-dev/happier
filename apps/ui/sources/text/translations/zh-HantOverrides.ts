@@ -13934,6 +13934,11 @@ settingsSession: {
         accountServiceLinkedHomes: "已連結的 Home",
         accountServiceRefreshedAt: ({ time }: { time: string }) => `已於 ${time} 重新整理`,
         accountServiceAdvancedSummary: "服務識別 · 診斷",
+        firstKeyRecovery: {
+            keyInUse: "你的帳戶已在使用此金鑰，因此無法捨棄。請選擇「完成加密設定」。",
+            homeUnreachable: "Happier 目前無法向此 Home 確認。你的復原金鑰已保留。請在 Home 可連線時重試。",
+            homeUnreachableWarning: "無法連線到此 Home，因此我們無法確認你的帳戶是否在使用此金鑰。如果正在使用，你將無法存取你的加密內容。",
+        },
         deviceSignIns: {
             newSignIn: "新的登入",
             itWasMe: "是我本人",

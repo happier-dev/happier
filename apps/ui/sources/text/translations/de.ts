@@ -17296,6 +17296,7 @@ settingsSession: {
             abandonConfirmTitle: 'Den Wiederherstellungsschlüssel verwerfen?',
             keyInUse: 'Dein Konto verwendet diesen Schlüssel bereits, deshalb kannst du ihn nicht verwerfen. Wähl „Einrichtung der Verschlüsselung abschließen“.',
             homeUnreachable: 'Happier kann das gerade nicht bei diesem Home prüfen. Dein Wiederherstellungsschlüssel bleibt erhalten. Versuch es noch einmal, wenn das Home erreichbar ist.',
+            homeUnreachableWarning: 'Dieses Home ist nicht erreichbar, deshalb können wir nicht prüfen, ob dein Konto diesen Schlüssel verwendet. Falls ja, verlierst du den Zugriff auf deine verschlüsselten Inhalte.',
             failed:
                 'Der Wiederherstellungszustand hat sich geändert oder ließ sich nicht löschen. Deine Zugangsdaten und der Wiederherstellungsschlüssel wurden behalten. Versuch es noch einmal.',
         },

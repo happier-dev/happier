@@ -19587,6 +19587,7 @@ const enSettingsAccount = {
     abandonConfirmTitle: 'Discard the recovery key?',
     keyInUse: 'Your Account already uses this key, so it can’t be discarded. Choose Finish encryption setup.',
     homeUnreachable: 'Happier can’t check with this Home right now. Your recovery key is kept. Try again when the Home is reachable.',
+    homeUnreachableWarning: 'This Home can’t be reached, so we can’t check whether your Account uses this key. If it does, you’ll lose access to your encrypted content.',
     failed:
       'The recovery state changed or could not be cleared. Your credentials and recovery key were kept. Please try again.',
   },

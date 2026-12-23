@@ -298,6 +298,10 @@ export async function guardAccountEncryptionFirstKeyCredentialMutation(
 
 export async function abandonAccountEncryptionFirstKeyExternalAuth(
     recovery: AccountEncryptionFirstKeyRecoveryHandle,
+    options?: Readonly<{
+        /** The person was told that this key can't be checked, and still wants to leave this Home. */
+        acceptUnreachableHome?: true;
+    }>,
 ): Promise<AccountEncryptionFirstKeyAbandonResult> {
     if (
         recovery?.[firstKeyRecoveryHandleBrand] !== true
@@ -308,7 +312,7 @@ export async function abandonAccountEncryptionFirstKeyExternalAuth(
     try {
         if (await isPendingFirstKeyCommitted(recovery)) return { kind: 'key_in_use' };
     } catch {
-        return { kind: 'home_unreachable' };
+        if (!options?.acceptUnreachableHome) return { kind: 'home_unreachable' };
     }
     const removed =
         await TokenStorage.clearPendingExternalAuth({

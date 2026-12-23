@@ -16680,6 +16680,7 @@ settingsSession: {
       abandonConfirmTitle: 'Odrzucić klucz odzyskiwania?',
       keyInUse: 'Twoje konto już używa tego klucza, więc nie można go odrzucić. Wybierz „Dokończ konfigurację szyfrowania”.',
       homeUnreachable: 'Happier nie może teraz tego sprawdzić w tym Home. Twój klucz odzyskiwania został zachowany. Spróbuj ponownie, gdy Home będzie dostępny.',
+      homeUnreachableWarning: 'Nie można połączyć się z tym Home, więc nie możemy sprawdzić, czy Twoje konto używa tego klucza. Jeśli tak, utracisz dostęp do zaszyfrowanych treści.',
       failed: 'Stan odzyskiwania zmienił się lub nie można go było wyczyścić. Twoje poświadczenia i klucz odzyskiwania zostały zachowane. Spróbuj ponownie.',
     },
       ...accountEncryptionRecoveryTranslations['pl'],

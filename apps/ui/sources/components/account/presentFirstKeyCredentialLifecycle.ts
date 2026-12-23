@@ -8,10 +8,30 @@ import {
 import { Modal } from '@/modal';
 import { presentSharedReadersEncryptionNotice } from '@/components/settings/account/presentSharedReadersEncryptionNotice';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { decodeBase64 } from '@/encryption/base64';
+import { t } from '@/text';
+import { SecretKeyBackupModal } from './SecretKeyBackupModal';
 import {
     FirstKeyRecoveryModal,
     type FirstKeyRecoveryActionResult,
 } from './FirstKeyRecoveryModal';
+
+/** The Home may be gone for good. Offer the key first, then ask once more with what is at stake. */
+async function confirmUnreachableHomeDiscard(secret: string | undefined): Promise<boolean> {
+    if (secret) await new Promise<void>((resolve) => {
+        Modal.show({
+            component: SecretKeyBackupModal,
+            props: { secret: decodeBase64(secret, 'base64url'), onSaved: resolve, onDefer: resolve },
+            onRequestClose: () => resolve(),
+            onHostUnmount: () => resolve(),
+        });
+    });
+    return await Modal.confirm(
+        t('settingsAccount.firstKeyRecovery.abandonConfirmTitle'),
+        t('settingsAccount.firstKeyRecovery.homeUnreachableWarning'),
+        { cancelText: t('common.cancel'), confirmText: t('settingsAccount.firstKeyRecovery.abandon'), destructive: true },
+    );
+}
 
 export async function presentFirstKeyCredentialLifecycle(
     params: Readonly<{
@@ -99,10 +119,13 @@ export async function presentFirstKeyCredentialLifecycle(
                     FirstKeyRecoveryActionResult
                 > => {
                     if (!exactCustodyAbandoned) {
-                        const abandoned =
+                        let abandoned =
                             await abandonAccountEncryptionFirstKeyExternalAuth(
                                 result.recovery,
                             );
+                        if (abandoned.kind === 'home_unreachable' && await confirmUnreachableHomeDiscard(result.recovery.pending.secret)) {
+                            abandoned = await abandonAccountEncryptionFirstKeyExternalAuth(result.recovery, { acceptUnreachableHome: true });
+                        }
                         if (abandoned.kind !== 'abandoned') return abandoned;
                         exactCustodyAbandoned = true;
                     }

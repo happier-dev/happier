@@ -16956,6 +16956,7 @@ settingsSession: {
       abandonConfirmTitle: 'Descartar a chave de recuperação?',
       keyInUse: 'Sua conta já usa esta chave, por isso ela não pode ser descartada. Escolha “Concluir configuração da criptografia”.',
       homeUnreachable: 'O Happier não consegue verificar com este Home agora. Sua chave de recuperação foi mantida. Tente novamente quando o Home estiver acessível.',
+      homeUnreachableWarning: 'Não é possível acessar este Home, então não podemos verificar se sua conta usa esta chave. Se usar, você perderá o acesso ao seu conteúdo criptografado.',
       failed: 'O estado de recuperação mudou ou não pôde ser limpo. Suas credenciais e sua chave de recuperação foram mantidas. Tente novamente.',
     },
       ...accountEncryptionRecoveryTranslations['pt'],

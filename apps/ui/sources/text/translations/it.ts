@@ -17076,6 +17076,7 @@ settingsSession: {
       abandonConfirmTitle: 'Eliminare la chiave di recupero?',
       keyInUse: 'Il tuo account usa già questa chiave, quindi non può essere eliminata. Scegli «Completa la configurazione della crittografia».',
       homeUnreachable: 'Al momento Happier non può verificare con questo Home. La tua chiave di recupero è conservata. Riprova quando il Home è raggiungibile.',
+      homeUnreachableWarning: 'Questo Home non è raggiungibile, quindi non possiamo verificare se il tuo account usa questa chiave. Se la usa, perderai l’accesso ai tuoi contenuti crittografati.',
       failed: 'Lo stato di recupero è cambiato o non è stato possibile cancellarlo. Le tue credenziali e la chiave di recupero sono state conservate. Riprova.',
     },
     providerCatalogUnavailable: 'Impossibile verificare le connessioni di accesso disponibili.',

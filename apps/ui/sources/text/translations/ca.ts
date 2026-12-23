@@ -16264,6 +16264,7 @@ settingsSession: {
             warning: 'Pot ser que el xifratge ja s’hagi aplicat. Descartar aquesta clau de recuperació pot fer que perdis l’accés al compte permanentment.', finish: 'Acaba de configurar el xifratge', keep: 'Conserva la clau de recuperació', abandon: 'Descarta la clau de recuperació', abandonConfirmTitle: 'Vols descartar la clau de recuperació?',
             keyInUse: 'El teu compte ja fa servir aquesta clau, així que no es pot descartar. Tria «Acaba de configurar el xifratge».',
             homeUnreachable: 'Ara mateix Happier no ho pot comprovar amb aquest Home. La clau de recuperació es conserva. Torna-ho a provar quan el Home estigui disponible.',
+            homeUnreachableWarning: 'No es pot accedir a aquest Home, així que no podem comprovar si el teu compte fa servir aquesta clau. Si la fa servir, perdràs l’accés al teu contingut xifrat.',
             failed: 'L’estat de recuperació ha canviat o no s’ha pogut esborrar. S’han conservat les credencials i la clau de recuperació. Torna-ho a provar.',
         },
         restoreRequiredTitle: 'Cal restaurar',

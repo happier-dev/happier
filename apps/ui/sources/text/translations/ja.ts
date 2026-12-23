@@ -17127,6 +17127,7 @@ settingsSession: {
       abandonConfirmTitle: '復旧キーを破棄しますか？',
       keyInUse: 'アカウントはすでにこのキーを使用しているため、破棄できません。「暗号化の設定を完了」を選択してください。',
       homeUnreachable: '現在この Home に確認できません。復旧キーは保持されています。Home に接続できるようになったら、もう一度お試しください。',
+      homeUnreachableWarning: 'この Home に接続できないため、アカウントがこのキーを使用しているか確認できません。使用している場合、暗号化されたコンテンツにアクセスできなくなります。',
       failed: '復旧状態が変わったか、解除できませんでした。認証情報と復旧キーは保持されています。もう一度お試しください。',
     },
       ...accountEncryptionRecoveryTranslations['ja'],
