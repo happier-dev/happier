@@ -740,7 +740,7 @@ export async function refreshOwnSessionOwnerMetadata(params: Readonly<{
   ctx: SessionEncryptionContext;
   history: ResourceDataKeyHistory;
   signal?: AbortSignal;
-}>): Promise<Pick<LayoutAwareRawSession, 'ownerMetadata' | 'metadataVersion' | 'agentStateVersion' | 'displayProjectionV1'> | null> {
+}>): Promise<Pick<V2SessionRecord, 'ownerMetadata' | 'metadataVersion' | 'agentStateVersion' | 'displayProjectionV1'> | null> {
   const { credentials, rawSession, accountEncryptionCurrentness, history } = params;
   if (!hasRetiredSessionOwnerMetadata({ credentials, rawSession, accountEncryptionMode: accountEncryptionCurrentness.mode })) return null;
   const predecessorHistory = await history.read();
