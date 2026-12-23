@@ -2080,10 +2080,15 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.filter.remove'
     | 'plugins.database.filter.value'
     | 'plugins.database.find.bindingUnavailable'
+    | 'plugins.database.find.fileMissing'
     | 'plugins.database.find.looked'
     | 'plugins.database.find.noAddress'
     | 'plugins.database.find.noCheckout'
+    | 'plugins.database.find.noDeclaredConfig'
+    | 'plugins.database.find.noDiscoveryDetails'
     | 'plugins.database.find.none'
+    | 'plugins.database.find.read'
+    | 'plugins.database.find.workspaceMissing'
     | 'plugins.database.forgotten.body'
     | 'plugins.database.forgotten.title'
     | 'plugins.database.insights.activity'
@@ -2123,8 +2128,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.failed'
     | 'plugins.database.insights.findingBlockers'
     | 'plugins.database.insights.findingCalls'
+    | 'plugins.database.insights.findingDeadRows'
     | 'plugins.database.insights.findingExpired'
     | 'plugins.database.insights.findingGroup'
+    | 'plugins.database.insights.findingNoFigures'
+    | 'plugins.database.insights.findingTablesOrder'
     | 'plugins.database.insights.findings'
     | 'plugins.database.insights.findingsUnavailable'
     | 'plugins.database.insights.firstLook'
@@ -8560,10 +8568,15 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.filter.remove",
   "plugins.database.filter.value",
   "plugins.database.find.bindingUnavailable",
+  "plugins.database.find.fileMissing",
   "plugins.database.find.looked",
   "plugins.database.find.noAddress",
   "plugins.database.find.noCheckout",
+  "plugins.database.find.noDeclaredConfig",
+  "plugins.database.find.noDiscoveryDetails",
   "plugins.database.find.none",
+  "plugins.database.find.read",
+  "plugins.database.find.workspaceMissing",
   "plugins.database.forgotten.body",
   "plugins.database.forgotten.title",
   "plugins.database.insights.activity",
@@ -8603,8 +8616,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.failed",
   "plugins.database.insights.findingBlockers",
   "plugins.database.insights.findingCalls",
+  "plugins.database.insights.findingDeadRows",
   "plugins.database.insights.findingExpired",
   "plugins.database.insights.findingGroup",
+  "plugins.database.insights.findingNoFigures",
+  "plugins.database.insights.findingTablesOrder",
   "plugins.database.insights.findings",
   "plugins.database.insights.findingsUnavailable",
   "plugins.database.insights.firstLook",
