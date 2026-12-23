@@ -5,6 +5,7 @@ import type { ConcurrentSessionListCacheByServerId } from '../../domains/session
 import type { SessionListIndexItem } from '../../domains/sessionList/sessionListIndex';
 import type { Session } from '../../domains/state/storageTypes';
 import type { StoreGet, StoreSet } from './_shared';
+import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import type { MessagesDomain } from './messages';
 import type { SessionPending } from './pending';
 import type { SessionListRenderableDelta } from './sessionListIndexFinalization';
@@ -148,6 +149,21 @@ beforeEach(() => {
 });
 
 describe('messages domain: session list finalization', () => {
+    it('publishes the activity that belongs to a committed message with that message, and ignores older activity', async () => {
+        const { domain, get } = await createHarness();
+        const answer = { id: 'm11', seq: 11, localId: null, createdAt: 3_000, role: 'agent', isSidechain: false,
+            content: [{ type: 'text', text: 'Done', uuid: 'u11', parentUUID: null }] } as NormalizedMessage;
+        const activity = { seq: 11, updatedAt: 3_000, meaningfulActivityAt: 3_000, latestTurnStatus: 'completed' as const,
+            latestTurnStatusObservedAt: 3_000, latestReadyEventSeq: 11, latestReadyEventAt: 3_000,
+            lastViewedSessionSeq: 10, unreadSince: 3_000 };
+
+        domain.applyMessages('s1', [answer], { sessionActivity: activity });
+        expect(get().sessions.s1).toMatchObject(activity);
+
+        domain.applyMessages('s1', [], { sessionActivity: { ...activity, seq: 9, latestTurnStatus: 'in_progress' } });
+        expect(get().sessions.s1).toMatchObject(activity);
+    });
+
     it('updates server-scoped row state when agent-state messages do not advance the session seq', async () => {
         const { domain, get } = await createHarness();
 
