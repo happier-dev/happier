@@ -11353,7 +11353,10 @@ describe('createOpenCodeServerRuntime', () => {
   );
 
   it.each([true, false])('does not give a new child execution’s outcome to an earlier run after reconnect (witnessed start: %s)', async (witnessedStart) => {
-    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    vi.stubEnv('HAPPIER_STREAM_INITIAL_CHECKPOINT_MS', '1000000');
+    const session = createFakeSession();
+    session.sendAgentMessageEphemeral = vi.fn(() => ({ accepted: true, epoch: 1 }));
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ session });
     const childId = 'ses_history_running';
     const emit = (type: string, data: Record<string, unknown>) => client.__emitAndWait({
       directory: '/tmp', payload: normalizeOpenCodeV2Event(type, data),
@@ -11376,7 +11379,14 @@ describe('createOpenCodeServerRuntime', () => {
         { info: { role: 'idle', outcome: 'failed', time: { created: 25 }, error: { message: 'Later execution failed' } } },
       ] : []);
       await client.__emitAndWait({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+      const childMessageId = 'resumed-child-text';
+      await emitAssistantMessageUpdated(client, { sessionId: childId, messageId: childMessageId, completed: null });
+      await emit('session.text.delta', { sessionID: childId, assistantMessageID: childMessageId, ordinal: 0, delta: 'Buffered child text' });
+      const committedChildText = () => getCommittedTranscriptRows(session, { type: 'message', sidechainId: childId })
+        .map((row) => row.body.message);
+      expect(committedChildText()).toEqual([]);
       await emit('session.execution.failed', { sessionID: childId, error: { message: 'Uncorrelated terminal' } });
+      expect(committedChildText()).toEqual(['Buffered child text']);
       expect(childResults()).toMatchObject(witnessedStart ? [
         { output: { status: 'unknown', sidechainId: childId } },
       ] : []);
@@ -11385,6 +11395,7 @@ describe('createOpenCodeServerRuntime', () => {
       await emit('session.execution.succeeded', { sessionID: childId });
       expect(childResults().at(-1)).toMatchObject({ output: { status: 'completed', sidechainId: childId } });
     } finally {
+      vi.unstubAllEnvs();
       await runtime.reset();
       await promptPromise.catch(() => undefined);
     }

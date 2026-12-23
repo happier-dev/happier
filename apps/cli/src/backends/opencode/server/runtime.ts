@@ -2117,16 +2117,19 @@ export function createOpenCodeServerRuntime(params: {
     status: 'completed' | 'failed' | 'cancelled' | 'unknown',
     error?: unknown,
   ): Promise<void> => {
-    const run = child.run;
-    if (status !== 'unknown') child.run = undefined;
-    if (!run || run.observationLost) return;
-    // Losing the outcome witness does not revoke a native request the user can still answer.
-    if (status === 'unknown') run.observationLost = true;
+    const run = child.run?.observationLost ? undefined : child.run;
+    if (status !== 'unknown') {
+      child.run = undefined;
+    } else if (run) {
+      // Keep native requests answerable when the outcome witness is lost.
+      run.observationLost = true;
+    }
+    // Flush the child transcript even when its execution start was missed.
     await flushStreamWritersForSidechainBoundary(child.sidechainId).catch((flushError) => {
       logger.infoFile('[OpenCodeServer] opencode_child_settlement_flush_failed');
       logger.debug('[OpenCodeServer] child settlement transcript flush failed', flushError);
     });
-    if (nativeChildByRemoteSessionId.get(child.remoteSessionId) !== child) return;
+    if (!run || nativeChildByRemoteSessionId.get(child.remoteSessionId) !== child) return;
     params.session.sendAgentMessage(provider, {
       type: 'tool-result', callId: run.callId, id: randomUUID(), ...(error ? { isError: true } : {}),
       output: {
