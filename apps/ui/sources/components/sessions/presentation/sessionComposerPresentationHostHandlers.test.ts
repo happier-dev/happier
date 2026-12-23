@@ -8,6 +8,8 @@ import type { PluginUiComposerAttachmentProjection } from '@/sync/domains/plugin
 import type { PluginUiHostApiRequestEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+
 import type { pickAndStageComposerMedia } from '@/sync/domains/transfers/ops/pickAndStageComposerMedia';
 import type {
     claimComposerContent,
@@ -53,8 +55,10 @@ import {
     applyComposerPresentationTransaction,
     createComposerPresentationTransactionApplier,
     createComposerPresentationHostHandlers,
+    flushPendingRegisteredSessionComposerFocus,
     registerComposerPresentationTarget,
     registerSessionComposerPresentationTarget,
+    registerSessionPresentationOnlyTarget,
     type ComposerPresentationDocumentMutation,
     type ComposerPresentationTarget,
 } from './sessionComposerPresentationTargets';
@@ -190,6 +194,7 @@ function createIssueAttachmentTransactionApplier() {
 
 function createHandlers(options: Readonly<{
     isCurrent?: () => boolean;
+    scope?: ServerAccountScope;
 }> = {}) {
     return createComposerPresentationHostHandlers({
         owner: {
@@ -933,6 +938,31 @@ describe('composer presentation host handlers', () => {
         cleanups.pop()?.();
         expect(handlers.focusComposer!(request('focusComposer', { ref: sessionRef })))
             .toEqual({ status: 'unavailable', reason: 'scopeClosed' });
+        handlers.dispose();
+    });
+
+    it('brings the chat forward when the composer stands behind another phone surface, and focuses it there', () => {
+        const target = createTarget(createSnapshot());
+        let chatShown = false;
+        target.focus.mockImplementation(() => chatShown);
+        const address = { serverId: 'home', sessionId: sessionRef.sessionId };
+        cleanups.push(registerSessionComposerPresentationTarget(address, target));
+        const present = vi.fn((_intent: unknown, _observe?: unknown) => { chatShown = true; return { status: 'applied' as const }; });
+        cleanups.push(registerSessionPresentationOnlyTarget(address, {
+            applySessionPresentationIntent: present, isCurrent: () => !chatShown,
+        }));
+        const handlers = createHandlers({ scope: { serverId: 'home', accountId: 'account' } });
+
+        expect(handlers.focusComposer!(request('focusComposer', { ref: sessionRef })))
+            .toEqual({ status: 'focused' });
+        expect(present).toHaveBeenCalledExactlyOnceWith({ kind: 'chat.return' }, undefined);
+        // The Chat surface settles the retained request once it is the one on screen.
+        flushPendingRegisteredSessionComposerFocus(address);
+        expect(target.focus).toHaveReturnedWith(true);
+
+        // Beside the composer nothing is covered, so nothing moves.
+        handlers.focusComposer!(request('focusComposer', { ref: sessionRef }));
+        expect(present).toHaveBeenCalledTimes(1);
         handlers.dispose();
     });
 

@@ -524,7 +524,7 @@ async function loadCockpitHarness(): Promise<React.ComponentType<Readonly<{
             setSurface(next);
         }, [props.events]);
         const content = (
-            <SessionBoardContinuityProvider sessionId="session-1" serverId="server-1">
+            <SessionBoardContinuityProvider sessionId="session-1" serverId={props.routeServerId ?? "server-1"}>
                 <SessionCockpitSurfaceScreen
                     catalog={resolveSessionCockpitMobileCatalog({ terminalTabAvailable: false,
                         pluginPlacements: cockpitPluginProjectionState.value.pluginUiProjection
@@ -578,30 +578,34 @@ async function primeSessionBoardFeature(enabled: boolean, serverId = 'server-1')
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
 }
 
+async function restoreCockpitAccount() {
+    const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+    const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+    return restoreServerAccountForTest({ serverUrl: 'https://cockpit-keys.test', serverIdentityId: 'srv_cockpit_keys',
+        request: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                const features = createRootLayoutFeaturesResponse();
+                return Response.json({ ...features, capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: 'srv_cockpit_keys' } } });
+            }
+            if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: 'account-a' }));
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
+            return createEmptyAccountBootstrapHttpResponse(path, init);
+        } });
+}
+
 describe('SessionCockpitSurfaceScreen navigation surface', () => {
     it('opens phone-only detail destinations through assigned keyboard commands', async () => {
         const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
         let command: ReturnType<typeof useKeyboardCommand>;
         function Commands() { command = useKeyboardCommand(); return null; }
         const Harness = await loadCockpitHarness();
-        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
-        const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
-        const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
-        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
-        const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
-        const account = await restoreServerAccountForTest({ serverUrl: 'https://cockpit-keys.test', serverIdentityId: 'srv_cockpit_keys',
-            request: async (url, init) => {
-                const path = new URL(String(url)).pathname;
-                if (path === '/v1/features' || path === '/v1/features/authenticated') {
-                    const features = createRootLayoutFeaturesResponse();
-                    return Response.json({ ...features, capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: 'srv_cockpit_keys' } } });
-                }
-                if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: 'account-a' }));
-                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
-                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-                if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
-                return createEmptyAccountBootstrapHttpResponse(path, init);
-            } });
+        const account = await restoreCockpitAccount();
         await primeSessionBoardFeature(true);
         vi.stubGlobal('window', new EventTarget());
         const events: string[] = [];
@@ -1052,6 +1056,82 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         board = screen.tree.findByType('SessionBoardPane' as never);
         expect(board.props.focusedItemId).toBeNull();
         expect(screen.findByTestId('session-board-screen')).toBeTruthy();
+    });
+
+    it.each([
+        ['the full-screen Board', 'board', 'session-board-screen'],
+        ['a Details page', 'tabs', 'session-details-screen'],
+    ] as const)('reveals Chat with the Explore draft staged from %s', async (_name, initialSurface, screenTestID) => {
+        const { createComposerPresentationHostHandlers, createComposerPresentationTransactionApplier, readSessionDraftComposerSnapshot } =
+            await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { PluginUiReadComposerResultV1Schema, PluginUiApplyComposerResultV1Schema, PluginUiFocusComposerResultV1Schema } =
+            await import('@happier-dev/protocol/plugins/ui/client');
+        const { createDesignExploreComposer } = await import('../../../../../../packages/plugins/design/src/ui/designExploreComposer');
+        const { DESIGN_MIX_ATTACHMENT_ID } = await import('../../../../../../packages/plugins/design/src/actions/designAttachmentIds');
+        const { DESIGN_PLUGIN_ID } = await import('@happier-dev/plugins-design/action-ids');
+        const { DesignExploreAttachmentValueSchema } = await import('../../../../../../packages/plugins/design/src/artifacts/designExplore');
+        const account = await restoreCockpitAccount();
+        const scope = getActiveServerAccountScope();
+        if (!scope) throw new Error('Expected the signed-in Cockpit fixture');
+        const { prepareLocalSessionDraftScope } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        await prepareLocalSessionDraftScope(scope);
+        const session = createSessionFixture();
+        storage.setState({ sessions: { [session.id]: session } });
+        await primeSessionBoardFeature(true, scope.serverId);
+        const ref = { kind: 'session' as const, sessionId: session.id };
+        const events: string[] = [];
+        const CockpitHarness = await loadCockpitHarness();
+        const screen = await renderScreen(<CockpitHarness events={events} initialSurface={initialSurface} routeServerId={scope.serverId} />);
+        const attachment = { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_MIX_ATTACHMENT_ID };
+        const attachmentKey = `${attachment.pluginId}/${attachment.localId}`;
+        const handlers = createComposerPresentationHostHandlers({
+            scope,
+            owner: { identity: { pluginId: DESIGN_PLUGIN_ID, localId: 'design-page' }, occurrenceId: 'design-installed', surfaceInstanceKey: 'card-1' },
+            transactionApplier: createComposerPresentationTransactionApplier({ composerAttachmentsById: {
+                [attachmentKey]: {
+                    id: attachmentKey, pluginId: DESIGN_PLUGIN_ID, identity: attachment, occurrenceId: 'design-installed',
+                    definition: { id: attachment.localId, title: 'Design selection', icon: 'file', cardinality: 'one', valueSchema: { type: 'object' } },
+                    valueValidator: value => DesignExploreAttachmentValueSchema.safeParse(value).success,
+                },
+            } }),
+        });
+        function request(
+            method: import('@happier-dev/protocol/plugins/ui').PluginUiHostApiRequestEnvelopeV1['method'],
+            payload: import('@happier-dev/protocol/plugins/ui').PluginUiJsonValueV1,
+        ): import('@happier-dev/protocol/plugins/ui').PluginUiHostApiRequestEnvelopeV1 {
+            return { version: 1, requestId: `request:${method}`, method, payload,
+                surface: { pluginId: DESIGN_PLUGIN_ID, contributionId: 'design-page', surfaceId: 'card:mounted', placement: 'sessionWidget',
+                    platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] } };
+        }
+        const focusResults: Array<ReturnType<typeof PluginUiFocusComposerResultV1Schema.parse>> = [];
+        const explore = createDesignExploreComposer({
+            async readComposer(requested) {
+                return PluginUiReadComposerResultV1Schema.parse(await handlers.readComposer!(request('readComposer', { ref: requested })));
+            },
+            async applyComposer(requested, transaction) {
+                return PluginUiApplyComposerResultV1Schema.parse(await handlers.applyComposer!(request('applyComposer', { ref: requested, transaction })));
+            },
+            async focusComposer(requested) {
+                const result = PluginUiFocusComposerResultV1Schema.parse(await handlers.focusComposer!(request('focusComposer', { ref: requested })));
+                focusResults.push(result);
+                return result;
+            },
+        }, session.id, { signal: new AbortController().signal });
+        const draft = { intent: 'explore' as const, mode: 'approaches' as const, parts: [],
+            previous: { runId: 'c0dd63be-eb6b-47b6-9c75-4f1439f529ab', round: 1 } };
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId(screenTestID)).toBeTruthy());
+            await act(async () => { await explore.write(draft, { note: 'Try a different layout' }); });
+            expect(readSessionDraftComposerSnapshot(ref, scope)).toMatchObject({
+                text: 'Try a different layout', attachments: [{ attachment, value: draft }],
+            });
+            expect(events).toEqual(['surface:chat']);
+            expect(screen.findByTestId(screenTestID)).toBeNull();
+            expect(focusResults).toEqual([{ status: 'focused' }]);
+        } finally { handlers.dispose(); await screen.unmount(); await account.dispose(); }
     });
 
     it('reveals the exact Companion item when switching to the mobile Board', async () => {

@@ -2953,12 +2953,25 @@ export function createComposerPresentationHostHandlers(
             if (refusal) return refusal;
             const parsed = PluginUiFocusComposerRequestV1Schema.safeParse(request.payload);
             if (!parsed.success) return composerHostInvalidPayload('composer_focus_payload_invalid');
-            const target = readHostTarget(parsed.data.ref);
-            if (!target?.focusComposer) return { status: 'unavailable', reason: 'scopeClosed' };
-            if (readComposerSnapshot(target)?.state.editable === false) {
+            const ref = parsed.data.ref;
+            const target = readHostTarget(ref);
+            if (target && readComposerSnapshot(target)?.state.editable === false) {
                 return { status: 'notEditable' };
             }
             try {
+                // On a phone another surface of the Session can stand in the composer's place: it hands over to Chat,
+                // which takes the retained focus once it is on screen.
+                const address = target && ref.kind === 'session' && capturedScope
+                    ? { serverId: capturedScope.serverId, sessionId: ref.sessionId } : null;
+                const covering = address ? readSessionPresentationAdapterAtAddress(address) : null;
+                if (address && covering?.kind === 'presentedSurface') {
+                    const { status } = covering.apply({ kind: 'chat.return' });
+                    if (status === 'applied' || status === 'unchanged') {
+                        requestRegisteredSessionComposerFocus(address);
+                        return { status: 'focused' };
+                    }
+                }
+                if (!target?.focusComposer) return { status: 'unavailable', reason: 'scopeClosed' };
                 const focused = target.focusComposer();
                 // Focus can synchronously trigger an unmount, account retirement,
                 // or target replacement. Its success is not valid for a scope that
@@ -3422,13 +3435,18 @@ export function registerSessionPresentationOnlyTarget(
  */
 export function readSessionPresentationAdapterAtAddress(
     addressRaw: SessionAddress,
-): Readonly<{ apply: SessionPresentationOnlyTarget['applySessionPresentationIntent'] }> | null {
+): Readonly<{
+    /** Whether a composer-less surface stands in Chat's place, or the composer itself answers. */
+    kind: 'presentedSurface' | 'composer';
+    apply: SessionPresentationOnlyTarget['applySessionPresentationIntent'];
+}> | null {
     const address = normalizeSessionAddress(addressRaw.serverId, addressRaw.sessionId);
     if (!address) return null;
     const addressKey = sessionAddressKey(address);
     const presented = qualifiedSessionPresentationOnlyTargetByAddress.get(addressKey) ?? null;
     if (presented && isSessionPresentationOnlyTargetCurrent(presented)) {
         return Object.freeze({
+            kind: 'presentedSurface' as const,
             apply: (intent: CurrentSessionPresentationIntentV1, onCompanionMutation?: SessionCompanionMutationObserver) => (
                 qualifiedSessionPresentationOnlyTargetByAddress.get(addressKey) === presented
                     && isSessionPresentationOnlyTargetCurrent(presented)
@@ -3439,7 +3457,7 @@ export function readSessionPresentationAdapterAtAddress(
     }
     const composer = readSessionComposerPresentationTargetAtAddress(address);
     return composer?.applySessionPresentationIntent
-        ? Object.freeze({ apply: composer.applySessionPresentationIntent })
+        ? Object.freeze({ kind: 'composer' as const, apply: composer.applySessionPresentationIntent })
         : null;
 }
 

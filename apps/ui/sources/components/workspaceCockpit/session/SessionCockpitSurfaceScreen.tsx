@@ -1034,6 +1034,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
 
     return renderSessionChrome(
         <View testID="session-details-screen" style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+            {presentedSurfaceTarget}
             {/* The working capsule floats over the File page, so it reads which bottom bar the page keeps. */}
             <PageBottomBarSeatProvider>
             {/* The File scene is this Session's Details: a page opened from it is a Details opener, which a
