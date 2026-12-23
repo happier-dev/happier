@@ -1355,7 +1355,8 @@ incomplete to the report.
 Priority waiters keep arrival order within their rank. An eligible priority
 head pledges releases immediately. A managed compiler below its memory
 requirement keeps its arrival and waits without a pledge. Fitting work does not need a duration estimate
-to pass this waiter.
+to pass this waiter. When that compiler is queue-first, no later waiter pledges
+memory ahead of it, including an overdue one.
 The Expo dev-startup web UI build also ranks as a shared producer because
 borrowed-UI lanes wait on its output. Waiting clients reconnect to a successor
 with their original arrival and first acknowledged order within that

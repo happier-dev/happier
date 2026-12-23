@@ -9203,6 +9203,33 @@ for (const constraint of ['cold start', 'late peak']) test(`a managed compiler y
   await holder.release();
 });
 
+// linux1 2026-12-23: an overdue waiter pledged the memory a queue-first CLI build
+// was waiting for, so the build sat in later-turn behind every overdue waiter.
+test('a queue-first compiler short of memory keeps its turn ahead of an overdue waiter', { ...linux, timeout: 10_000 }, async t => {
+  const gib = 1024 * 1024;
+  const { root } = await fixture(t, {
+    readCpuPressure: () => 0,
+    readMemory: () => ({ availableMemoryKiB: 64 * gib, totalMemoryKiB: 100 * gib,
+      hostAvailableMemoryKiB: 80 * gib, hostTotalMemoryKiB: 125 * gib }),
+  });
+  const holder = await (await acquire(root, 40 * gib, t, { cpuCost: 1, pid: 23000 })).admit();
+  const overdue = await acquire(root, 40 * gib, t, { cpuCost: 1, pid: 23001, arrivedAt: Date.now() - 30 * 60_000 });
+  const compiler = await acquire(root, 30 * gib, t, {
+    className: 'compilation', resourceClass: 'compilation-cli', pid: 23002, cpuCost: 1, queueFirst: true,
+    compilerBudget: { reserveKiB: 25 * gib, scopeLimitKiB: 30 * gib },
+  });
+  const pending = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.equal(pending.waitingCount, 2);
+  assert.equal(pending.head, null, 'no later waiter may pledge the memory a queue-first compiler waits for');
+  assert.notEqual(pending.queue.waiting.find(item => item.queueFirst)?.waitCheck, 'later-turn');
+  await holder.release();
+  await compiler.admit();
+  const after = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.equal(after.waitingCount, 1);
+  assert.equal(after.queue.waiting[0].queueFirst, undefined);
+  overdue.socket.destroy();
+});
+
 for (const elapsed of [false, true]) test(`a host-blocked compiler yields without borrowing a holder’s ${elapsed ? 'elapsed' : 'unknown'} duration`, { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
   let now = Date.now();

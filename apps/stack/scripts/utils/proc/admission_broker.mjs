@@ -929,11 +929,18 @@ export function createAdmissionBroker({ root,
     return !item.slot && canHoldHead(item, budget)
       && (protectedTurn(item, now) || minimumCpuCores(item) <= totalCpuCores - pressure);
   }
+  // A queue-first compiler short of memory lets fitting work pass, but no later
+  // waiter may pledge the memory it waits for (linux1 2026-12-23).
+  function yieldsToQueueFirstCompiler(item, budget, items) {
+    return !item.queueFirst && items.some(other => other.queueFirst && !other.slot && retainsCompilerMemoryFloor(other)
+      && eligibleForHead(other) && !hasMemoryForTurn(other, budget));
+  }
   function selectServiceHead(pressure, now, budget, items = waiting) {
-    const first = items.find(item => canReserveHead(item, pressure, now, budget));
+    const pledges = item => canReserveHead(item, pressure, now, budget) && !yieldsToQueueFirstCompiler(item, budget, items);
+    const first = items.find(pledges);
     const current = headPledge?.item;
     if (current && current !== first && (!first || !protectedTurn(first, now)) && items.includes(current)
-      && canReserveHead(current, pressure, now, budget)
+      && pledges(current)
       && (!first || minimumFloor(first) < minimumFloor(current))) {
       return current;
     }
@@ -2237,7 +2244,7 @@ export function createAdmissionBroker({ root,
         foundCapacityWaiter = true;
         if (protectedTurn(item, now)) backfillBlockedBy = waitingForMemory ? 'HSTACK_MEMORY_BUSY' : 'HSTACK_CPU_BUSY';
       }
-      if (!head) {
+      if (!head && !yieldsToQueueFirstCompiler(item, budget, items)) {
         assignHead(item);
         if (waitingForMemory) backfillBlockedBy = 'HSTACK_MEMORY_BUSY';
       }
