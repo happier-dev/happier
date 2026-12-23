@@ -140,8 +140,8 @@ describe('ConnectAssistantScreen', () => {
     });
 
     it.each([
-        ['codex', "codex mcp add happier --url 'https://terminal.example/mcp'", 'codex mcp login happier'],
-        ['claudeCode', "claude mcp add --transport http happier 'https://terminal.example/mcp'", 'claude mcp login happier'],
+        ['codex', 'codex mcp add happier --url https://terminal.example/mcp', 'codex mcp login happier'],
+        ['claudeCode', 'claude mcp add --transport http happier https://terminal.example/mcp', 'claude mcp login happier'],
     ] as const)('offers %s native sign-in before the manual token setup', async (id, add, login) => {
         const home = await addHome('Studio');
         harness.answer(home.serverId, ENDPOINT, { body: endpointBody('https://terminal.example') });

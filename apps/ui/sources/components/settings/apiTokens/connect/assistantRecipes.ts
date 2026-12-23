@@ -49,9 +49,17 @@ export function claudeConnectUrl(address: string): string {
     return `https://claude.ai/customize/connectors?${query.toString()}`;
 }
 
+/**
+ * The address as one command argument. Windows' Command Prompt keeps single quotes as part of the address, so an address
+ * no shell reads specially goes in bare.
+ */
+function commandAddress(address: string): string {
+    return /^[A-Za-z0-9:/._-]+$/.test(address) ? address : safeBashSingleQuote(address);
+}
+
 /** Commands for a terminal assistant that can register and sign in through Home. */
 export function assistantNativeSetup(id: 'codex' | 'claudeCode', address: string): Readonly<{ add: string; login: string }> {
-    const endpoint = safeBashSingleQuote(address);
+    const endpoint = commandAddress(address);
     return id === 'codex'
         ? { add: `codex mcp add happier --url ${endpoint}`, login: 'codex mcp login happier' }
         : { add: `claude mcp add --transport http happier ${endpoint}`, login: 'claude mcp login happier' };
@@ -66,10 +74,10 @@ export function cursorOAuthSetup(address: string): string {
 export function assistantTokenSetup(id: 'cursor' | 'codex' | 'claudeCode', address: string): Readonly<{ code: string; language: string }> {
     switch (id) {
         case 'codex':
-            return { language: 'bash', code: `codex mcp add happier --url ${safeBashSingleQuote(address)} --bearer-token-env-var ${ASSISTANT_TOKEN_ENV}` };
+            return { language: 'bash', code: `codex mcp add happier --url ${commandAddress(address)} --bearer-token-env-var ${ASSISTANT_TOKEN_ENV}` };
         case 'claudeCode':
             // Single quotes: Claude Code stores the reference and reads the variable when it connects.
-            return { language: 'bash', code: `claude mcp add --transport http happier ${safeBashSingleQuote(address)} --header 'Authorization: Bearer \${${ASSISTANT_TOKEN_ENV}}'` };
+            return { language: 'bash', code: `claude mcp add --transport http happier ${commandAddress(address)} --header 'Authorization: Bearer \${${ASSISTANT_TOKEN_ENV}}'` };
         case 'cursor':
             return { language: 'json', code: JSON.stringify({ mcpServers: { happier: {
                 url: address, headers: { Authorization: `Bearer \${env:${ASSISTANT_TOKEN_ENV}}` },

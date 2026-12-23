@@ -190,7 +190,7 @@ happier workflow run wait \\
         file: 'terminal',
         lang: 'shell',
         code: `# Copy the address from API tokens → Connect an assistant
-codex mcp add happier --url 'https://api.your-home.example/mcp'
+codex mcp add happier --url https://api.your-home.example/mcp
 # If adding the server didn't start sign-in
 codex mcp login happier`,
         note: 'In 0.3 development. Approve an OAuth sign-in in Happier and choose what the assistant can do. Hosted assistants such as Claude and ChatGPT need a public HTTPS address.',

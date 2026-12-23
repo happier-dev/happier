@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { assistantTokenSetup, claudeConnectUrl, isOutOfReachForHostedAssistants, resolveAssistantReach } from './assistantRecipes';
+import { assistantNativeSetup, assistantTokenSetup, claudeConnectUrl, isOutOfReachForHostedAssistants, resolveAssistantReach } from './assistantRecipes';
 
 describe('resolveAssistantReach', () => {
     it.each([
@@ -24,6 +24,14 @@ describe('assistant hand-offs', () => {
         expect(url.origin).toBe('https://claude.ai');
         expect(url.searchParams.get('connectorUrl')).toBe(address);
         expect(url.searchParams.get('modal')).toBe('add-custom-connector');
+    });
+
+    // Command Prompt passes single quotes on, so a quoted address registers a server that can't be reached.
+    it('gives a plain address without quotes, so the command also works in Windows Command Prompt', () => {
+        const address = 'https://home.example:3005/base/mcp';
+        expect(assistantNativeSetup('codex', address).add).toBe(`codex mcp add happier --url ${address}`);
+        expect(assistantNativeSetup('claudeCode', address).add).toBe(`claude mcp add --transport http happier ${address}`);
+        expect(assistantTokenSetup('codex', address).code).toBe(`codex mcp add happier --url ${address} --bearer-token-env-var HAPPIER_MCP_TOKEN`);
     });
 
     it('never writes a token into what is copied: each assistant reads it from the environment', () => {
