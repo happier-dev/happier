@@ -50,9 +50,11 @@ function ensureApplicationAppGroupEntitlement(entitlements, appBundleIdentifier)
   return entitlements;
 }
 
+const ACTIVITY_APP_GROUP_PLIST_KEY = 'HappierActivityNotificationAppGroup';
+
 function ensureApplicationAppGroupInfoPlist(info, appBundleIdentifier) {
   if (!appBundleIdentifier) throw new Error('Activity notifications require an iOS bundle identifier.');
-  info.AppGroup = `group.${appBundleIdentifier}`;
+  info[ACTIVITY_APP_GROUP_PLIST_KEY] = `group.${appBundleIdentifier}`;
   return info;
 }
 
@@ -68,7 +70,7 @@ function buildNotificationServiceInfoPlist({ displayName, version, buildNumber, 
     CFBundlePackageType: '$(PRODUCT_BUNDLE_PACKAGE_TYPE)',
     CFBundleShortVersionString: version || '1.0.0',
     CFBundleVersion: buildNumber || '1',
-    AppGroup: appGroup,
+    [ACTIVITY_APP_GROUP_PLIST_KEY]: appGroup,
     NSExtension: {
       NSExtensionPointIdentifier: EXTENSION_POINT_IDENTIFIER,
       NSExtensionPrincipalClass: PRINCIPAL_CLASS,

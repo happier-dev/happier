@@ -15,7 +15,7 @@ enum ActivityNotificationStorageLocation {
   }
 
   static func appGroupRoot(bundle: Bundle, fileManager: FileManager) -> URL? {
-    let appGroup = (bundle.object(forInfoDictionaryKey: "AppGroup") as? String)
+    let appGroup = (bundle.object(forInfoDictionaryKey: "HappierActivityNotificationAppGroup") as? String)
       ?? (bundle.object(forInfoDictionaryKey: "ExpoWidgetsAppGroupIdentifier") as? String)
     guard let appGroup, !appGroup.isEmpty else { return nil }
     return fileManager.containerURL(forSecurityApplicationGroupIdentifier: appGroup)

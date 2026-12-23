@@ -196,9 +196,15 @@ test('the containing application is entitled to the exact App Group shared with 
   assert.throws(() => ensureApplicationAppGroupEntitlement({}, undefined));
 });
 
-test('the containing application publishes the exact App Group used by the narrow prepared projection', () => {
+test('notification App Group metadata preserves the released app-private MMKV location', () => {
+  const appGroup = 'group.dev.happier.app';
   const info = { Existing: true };
   ensureApplicationAppGroupInfoPlist(info, 'dev.happier.app');
-  assert.deepEqual(info, { Existing: true, AppGroup: 'group.dev.happier.app' });
+  const extensionInfo = buildNotificationServiceInfoPlist({ appGroup });
+
+  // react-native-mmkv treats this plist key as a request to relocate its files.
+  assert.equal(info.AppGroup, undefined);
+  assert.deepEqual(info, { Existing: true, HappierActivityNotificationAppGroup: appGroup });
+  assert.equal(extensionInfo.HappierActivityNotificationAppGroup, appGroup);
   assert.throws(() => ensureApplicationAppGroupInfoPlist({}, undefined));
 });
