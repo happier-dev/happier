@@ -2171,7 +2171,7 @@ describe('Account plugin Data storage host', () => {
                         if (url === CLAIM_URL) {
                             claims += 1;
                             return available ? { status: 200, data: {} }
-                                : { status: 503, data: { error: 'database_transaction_timeout' } };
+                                : { status: 503, data: {} };
                         }
                         return { status: 200, data: { row: null, absenceEpoch: 0 } };
                     },

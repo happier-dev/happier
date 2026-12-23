@@ -170,6 +170,13 @@ A few rules keep that claim predictable:
   unchanged; a later operation can retry. Data erasure is not an upgrade step.
   A compatible newer reader can continue reading while the upgrade is pending,
   including when a static query only widens a string operand's byte bound.
+  If Home refuses the layout change because of a quota or a database transaction
+  timeout, the daemon logs the plugin, Collection, reason, and any reported limit.
+  Writes that need the newer layout receive that reason. After a quota refusal,
+  reload the plugin or restart the daemon to try again once it fits. After a
+  database transaction timeout, the next write makes one attempt using any
+  retained staged rows. Changes to the declaration, Account, or plugin
+  availability can also trigger a new attempt.
   A migration can carry forward an active Session link on the same source row
   revision. Candidate promotion refuses new or retargeted host links.
   Schema-proven widenings use the same atomic identity adoption for release and

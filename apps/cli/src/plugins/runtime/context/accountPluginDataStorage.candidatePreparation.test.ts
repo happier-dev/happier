@@ -835,6 +835,119 @@ describe('Account Data Collection candidate preparation', () => {
         expect(requests.filter(url => url.includes('/candidate-preparation/'))).toHaveLength(preparationsBeforeSettlement);
     });
 
+    it.each([
+        { status: 409, data: { error: 'collection_quota_incompatible', dimension: 'maxAccountBytes', effectiveMaximum: 1024 } },
+        { status: 503, data: { error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' } },
+    ])('retains a final writer claim refusal ($data.error) while reading and publishing', async refusal => {
+        const warning = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        try {
+            const manifest = PluginManifestV2Schema.parse({
+                schemaVersion: 2, id: pluginId, version: '2.0.0', displayName: 'Refused Collection',
+                engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
+                contributes: { accountCollections: [targetContribution] },
+            });
+            let preparations = 0;
+            let finalClaims = 0;
+            let stageWrites = 0;
+            let staged = false;
+            let homeAcceptsClaim = false;
+            let promoted = false;
+            const host = createAccountPluginDataStorageHost({
+                contracts: [targetContract], readCredentials: async () => credentials, isCurrentAccount: () => true,
+                resolveAccountScopeKey: () => 'refused-writer-claim', resolveBaseUrl: () => 'https://data.example.test',
+                resolveAccountEncryptionCurrentness: currentEncryption,
+                resolveReleaseLessDeclaration: id => id === pluginId ? manifest : null,
+                resolveReleaseLessCollectionMigrations: async () => ({
+                    tasks: [{ ...targetContribution.migrations[0]!, migrate: value => ({ ...value, status: 'open' }) }],
+                }),
+                http: { get: async () => { throw new Error('Unexpected GET'); }, post: async (url, encoded) => {
+                    if (url.endsWith('/collection-writers/claim')) {
+                        const claim = PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(JSON.parse(encoded));
+                        if (claim.prepare) {
+                            preparations += 1;
+                            return { status: 200, data: {
+                                intent: { pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled',
+                                    writableCollections: [binding.source], revision: '0' },
+                                preparation: [{ source: sourceContribution, binding: { ...binding,
+                                    candidate: { ...binding.candidate, releaseLessManifest: manifest },
+                                } }],
+                            } };
+                        }
+                        if (!staged) return { status: 409, data: { error: 'plugin_intent_writable_collections_not_ready' } };
+                        finalClaims += 1;
+                        if (!homeAcceptsClaim) return refusal;
+                        promoted = true;
+                        return { status: 200, data: {} };
+                    }
+                    if (url.endsWith('/source-page')) return { status: 200, data: { rows: [sourceRow('task-secret', 1, 'secret title', staged)] } };
+                    if (url.endsWith('/stage')) {
+                        stageWrites += 1;
+                        staged = true;
+                        return { status: 200, data: { results: [{ status: 'staged' }] } };
+                    }
+                    if (url.endsWith('/retire')) {
+                        staged = false;
+                        return { status: 200, data: { status: 'retired' } };
+                    }
+                    if (url.endsWith('/mutate')) {
+                        return promoted ? { status: 200, data: {
+                            status: 'updated', results: [{ rowId: 'task-other', revision: 2, deleted: true }], changeCursor: 1,
+                        } } : { status: 409, data: { error: 'collection_writer_contract_unavailable' } };
+                    }
+                    return { status: 200, data: { row: null, absenceEpoch: 0 } };
+                } },
+            });
+            const definition = { ...targetContribution, migrations: [{ ...targetContribution.migrations[0]!,
+                migrate: (value: Readonly<Record<string, JsonValue>>) => ({ ...value, status: 'open' }),
+            }] };
+            const lifecycle = (occurrenceId: string) => ({ pluginId, occurrenceId,
+                signal: new AbortController().signal, isOccurrenceCurrent: () => true });
+            const bind = (occurrenceId: string) => {
+                const account = host.bind(lifecycle(occurrenceId));
+                if (!account) throw new Error('Expected bound Collection');
+                return account.collection(definition);
+            };
+            const collection = bind('original');
+            for (let read = 0; read < 10; read += 1) {
+                await expect(collection.get('task-secret')).resolves.toBeNull();
+            }
+            await host.claimReleaseLessDeclaration(lifecycle('original'));
+            expect.soft(preparations).toBe(1);
+            expect.soft(finalClaims).toBe(1);
+            expect.soft(stageWrites).toBe(1);
+            expect(warning).toHaveBeenCalledExactlyOnceWith(expect.any(String), {
+                pluginId, collectionId, code: refusal.data.error,
+                ...('dimension' in refusal.data ? {
+                    dimension: refusal.data.dimension, effectiveMaximum: refusal.data.effectiveMaximum,
+                } : {}),
+            });
+
+            await expect(collection.delete('task-other', { expectedRevision: 1 })).rejects.toMatchObject({
+                code: refusal.data.error,
+                ...('dimension' in refusal.data ? {
+                    details: expect.objectContaining({ dimension: refusal.data.dimension, effectiveMaximum: refusal.data.effectiveMaximum }),
+                } : {}),
+            });
+            if (refusal.data.error === 'database_transaction_timeout') {
+                expect(finalClaims).toBe(2);
+                homeAcceptsClaim = true;
+                await expect(collection.delete('task-other', { expectedRevision: 1 })).resolves.toEqual({
+                    rowId: 'task-other', revision: 2, deleted: true,
+                });
+                expect(finalClaims).toBe(3);
+                expect(preparations).toBe(1);
+                expect(stageWrites).toBe(1);
+            } else {
+                expect(finalClaims).toBe(1);
+                await bind('reloaded').get('task-secret');
+                expect(finalClaims).toBe(2);
+            }
+            expect(warning).toHaveBeenCalledTimes(2);
+        } finally {
+            warning.mockRestore();
+        }
+    });
+
     it.each(['transient', 'source-changed'] as const)('resumes an interrupted writer upgrade with the copies it already staged (%s)', async failureKind => {
         vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
         const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});

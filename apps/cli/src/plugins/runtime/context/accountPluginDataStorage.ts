@@ -25,6 +25,7 @@ import { PluginAccountKvRowError, assertPluginAccountKvExpectedVersionV1, cloneP
 import type { PluginAccountStorageEntryV1, AccountEncryptionCurrentnessResponse, AccountScopedCryptoMaterial, NormalizedPluginAccountCollectionContractV1, PluginCollectionLogicalDecodeFailureReasonV1, PluginAccountCollectionContributionV1, PluginCollectionCandidatePreparationBindingV1, PluginCollectionContractRefV1, PluginDataCollectionsCapabilities, PluginCollectionMutationOperationV1, PluginCollectionMutationRequestMeasurementV1, PluginCollectionMutationRequestV1, PluginCollectionMutationResultV1, PluginCollectionRowV1, PluginCollectionLogicalValueV1, PluginAccountStorageRowV1 } from '@happier-dev/protocol';
 import { PLUGIN_COLLECTION_CANDIDATE_PREPARATION_RETIRE_HTTP_PATH_V1, PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1, PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, PluginCollectionCandidatePreparationBindingV1Schema, PluginCollectionCandidatePreparationErrorV1Schema, PluginCollectionCandidatePreparationRetireRequestV1Schema, PluginCollectionCandidatePreparationRetireResultV1Schema, PluginCollectionCandidatePreparationSourcePageRequestV1Schema, PluginCollectionCandidatePreparationSourcePageResultV1Schema, PluginCollectionCandidatePreparationStageRequestV1Schema, PluginCollectionCandidatePreparationStageResultV1Schema, PluginCollectionGetRequestV1Schema, PluginCollectionGetResultV1Schema, PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, PluginCollectionForgetRequestV1Schema, PluginCollectionForgetResultV1Schema, PluginCollectionMutationErrorV1Schema, PluginCollectionMutationResultV1Schema, PluginCollectionQueryRequestV1Schema, PluginCollectionQueryResultV1Schema, PluginCollectionReadErrorV1Schema, normalizePluginAccountCollectionContractV1, resolveEffectivePluginCollectionLimitsV1, resolvePluginCollectionIdentityTagV1, splitPluginCollectionCandidatePreparationStageRequestsForKnownLimitsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PLUGIN_COLLECTION_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
+import { PluginCollectionQuotaIncompatibleErrorV1Schema } from '@happier-dev/protocol/plugins/data/collectionRowV1';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
@@ -395,6 +396,10 @@ function writerClaimRefusal(code: string, collectionId?: string, retryable = fal
         false, collectionId === undefined ? undefined : { collectionId });
 }
 
+function isWriterClaimLayoutRefusal(code: string): boolean {
+    return code === 'collection_quota_incompatible' || code === 'database_transaction_timeout';
+}
+
 function accountKvOutcomeUnknown(message: string): PluginError {
     return new PluginError({ code: 'plugin_account_storage_outcome_unknown', message, effectAttempted: true });
 }
@@ -608,6 +613,7 @@ function parseCollectionError(
     // no matching writer. An existing writer may still admit the operation.
     if (kind === 'mutation' && parsed.data.error === 'collection_writer_contract_unavailable' && writerRefusal
         && (writerRefusal.code === 'plugin_intent_writable_collections_not_ready'
+            || isWriterClaimLayoutRefusal(writerRefusal.code)
             || PluginCollectionCandidatePreparationErrorV1Schema.safeParse({
                 ...asJsonObject(writerRefusal.details ?? null),
                 error: writerRefusal.code,
@@ -1173,7 +1179,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     const refusal = asJsonObject(value as JsonValue);
                     if (!refusal || typeof refusal.error !== 'string') return null;
                     if (refusal.error === 'plugin_collection_contract_conflict' && status !== 409) return null;
-                    return writerClaimRefusal(refusal.error,
+                    return parseCandidatePreparationError(value) ?? writerClaimRefusal(refusal.error,
                         typeof refusal.collectionId === 'string' ? refusal.collectionId : undefined);
                 },
                 unavailableMessage: 'Account Collection writer claim',
@@ -1278,13 +1284,14 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
          * Collection, webhook, and Event admission stay the only authorities,
          * so transient failures remain retryable by the next real operation,
          * without replaying a failed batch on background publication. A
-         * contract conflict is retained for the exact declaration and live
-         * Account/occurrence inputs, and stays visibly unavailable.
+         * quota refusal or contract conflict stays settled for the exact
+         * declaration, live Account, occurrence and availability inputs.
+         * A confirmed transaction timeout retries only on a later write.
          */
         const ensureWriterClaim = async (
             credentials: StoredCredentials,
-            operationSignal?: AbortSignal,
-            triggerKind: CandidatePreparationTriggerKind = 'collection-operation',
+            operationSignal: AbortSignal | undefined,
+            trigger: 'read' | 'mutation' | 'key-preparation' | 'declaration-publication',
             publication?: DeclarationClaimPublication,
         ): Promise<PluginError | null> => {
             const manifest = resolveReleaseLessDeclaration(lifecycle.pluginId);
@@ -1292,7 +1299,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             if (!manifest || scopeKey === null) return null;
             const key = JSON.stringify([accountBaseUrl(), scopeKey, lifecycle.pluginId]);
             const availabilityChangeKey = readPluginAccountAvailabilityChangeKey(scopeKey, lifecycle.pluginId);
-            const realDemand = triggerKind === 'collection-operation';
+            const realDemand = trigger !== 'declaration-publication';
+            const triggerKind = realDemand ? 'collection-operation' : trigger;
             const readClaimOutcome = (receipt: AccountPluginWriterClaim) => {
                 const { result, diagnosticClaimAttemptId } = receipt;
                 if (result === null || isPluginError(result)) return result;
@@ -1309,6 +1317,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             };
             const isTransientRefusal = (refusal: PluginError | null): boolean => refusal !== null
                 && refusal.code !== 'plugin_collection_contract_conflict'
+                && !isWriterClaimLayoutRefusal(refusal.code)
                 && refusal.code !== COLLECTION_WRITERS_CLAIM_SETTLED_REFUSAL;
             let claim = writerClaimsByScope.get(key);
             // Reload replaces storage hosts and may reparse an unchanged manifest.
@@ -1349,11 +1358,13 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 break;
             }
             // Only a new real Collection demand retries a settled transient
-            // failure. Callers joining an in-flight batch do not replay its failure.
+            // failure. A rolled-back promotion waits for a new write. Callers
+            // joining an in-flight batch do not replay its failure.
             if (realDemand && claim?.manifest === manifest
                 && claim.occurrenceId === lifecycle.occurrenceId
                 && claim.accountLifetimeToken === lifecycle.accountLifetimeToken
-                && isPluginError(claim.result) && isTransientRefusal(claim.result)) {
+                && isPluginError(claim.result) && (isTransientRefusal(claim.result)
+                    || (trigger === 'mutation' && claim.result.code === 'database_transaction_timeout'))) {
                 writerClaimsByScope.delete(key);
                 claim = undefined;
             }
@@ -1400,7 +1411,21 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         : dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account Collection writer claim failed', true);
                 }).then(outcome => {
                     const current = writerClaimsByScope.get(key);
-                    if (current?.result === result) current.result = outcome;
+                    if (current?.result !== result) return outcome;
+                    current.result = outcome;
+                    const collections = manifest.contributes.accountCollections;
+                    if (outcome && isWriterClaimLayoutRefusal(outcome.code) && collections.length > 0) {
+                        const quota = PluginCollectionQuotaIncompatibleErrorV1Schema.safeParse({
+                            ...asJsonObject(outcome.details ?? null), error: outcome.code,
+                        });
+                        logger.warnLocalFile('[PLUGIN DATA] Collection writer layout change stalled', {
+                            pluginId: lifecycle.pluginId,
+                            ...(collections.length === 1 ? { collectionId: collections[0]!.id }
+                                : { collectionIds: collections.map(collection => collection.id) }),
+                            code: outcome.code,
+                            ...(quota.success ? { dimension: quota.data.dimension, effectiveMaximum: quota.data.effectiveMaximum } : {}),
+                        });
+                    }
                     return outcome;
                 }) };
                 claim = { manifest, occurrenceId: lifecycle.occurrenceId,
@@ -1426,7 +1451,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
         }>): Promise<unknown> => {
             let writerRefusal: PluginError | null = null;
             try {
-                writerRefusal = await ensureWriterClaim(input.credentials, input.operationSignal);
+                writerRefusal = await ensureWriterClaim(input.credentials, input.operationSignal, input.kind);
             } catch (error) {
                 if (input.kind !== 'read' || !isPluginError(error) || error.code !== 'plugin_collection_contract_conflict') throw error;
                 // A retained exact ref may still be readable. Data's server
@@ -2942,12 +2967,12 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     }
                 };
 
-                const sharingClient = async (operationSignal?: AbortSignal, mutation = false) => {
+                const sharingClient = async (operationSignal?: AbortSignal, writerDemand?: 'key-preparation' | 'mutation') => {
                     const credentials = await currentCredentials(operationSignal);
                     const encryption = await currentEncryption(credentials, operationSignal);
                     const accountId = readAccountIdFromToken(credentials.token);
                     if (!accountId) throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Collection sharing requires an authenticated Account identity');
-                    const writerRefusal = mutation ? await ensureWriterClaim(credentials, operationSignal) : null;
+                    const writerRefusal = writerDemand ? await ensureWriterClaim(credentials, operationSignal, writerDemand) : null;
                     return createPluginCollectionSharingClientV1<PluginAccountCollectionValue<TDefinition>>({
                         accountId,
                         readHomeId: async () => readServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
@@ -2987,12 +3012,12 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     });
                 };
                 const sharing: PluginCollectionSharing<PluginAccountCollectionValue<TDefinition>> = Object.freeze({
-                    async setGrant(rowId, input, options) { return await (await sharingClient(options?.signal, true)).setGrant(rowId, input); },
+                    async setGrant(rowId, input, options) { return await (await sharingClient(options?.signal, 'mutation')).setGrant(rowId, input); },
                     async listGrants(rowId, options) { return await (await sharingClient(options?.signal)).listGrants(rowId); },
-                    async revokeGrant(rowId, input, options) { return await (await sharingClient(options?.signal, true)).revokeGrant(rowId, input); },
+                    async revokeGrant(rowId, input, options) { return await (await sharingClient(options?.signal, 'mutation')).revokeGrant(rowId, input); },
                     async sharedWithMe(input, options) { return await (await sharingClient(options?.signal)).sharedWithMe(input); },
                     async get(address, options) { return await (await sharingClient(options?.signal)).get(address); },
-                    async put(input, options) { return await (await sharingClient(options?.signal, true)).put(input); },
+                    async put(input, options) { return await (await sharingClient(options?.signal, 'mutation')).put(input); },
                 });
 
                 const bound: PluginAccountCollectionForDefinition<TDefinition> = Object.freeze({

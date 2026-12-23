@@ -1,9 +1,15 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
+    AccountEncryptionCurrentnessResponseSchema,
     encodePlainArtifactStoredContent,
+    normalizePluginAccountCollectionContractV1,
+    PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1,
+    PluginAvailabilityCollectionWritersClaimActionOutputV1Schema,
+    PluginAvailabilityActionHttpPathsV1,
     PluginManifestV2Schema,
 } from "@happier-dev/protocol";
+import type { JsonValue } from "@happier-dev/plugin-sdk";
 import {
     computePluginUiArtifactFileSetSha256DigestV1,
     computePluginUiArtifactSha256DigestV1,
@@ -11,7 +17,12 @@ import {
     encodePluginUiArtifactArchiveBodyV1,
 } from "@happier-dev/protocol/plugins/ui";
 import { eventRouter } from "@/app/events/connectionEventRouter";
-import { stagePluginCollectionCandidatePreparation } from "@/app/plugins/data/collections/candidatePreparation";
+import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
+import { pluginDataRoutes } from "@/app/api/routes/plugins/data/pluginDataRoutes";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { retirePluginCollectionCandidatePreparation, stagePluginCollectionCandidatePreparation } from "@/app/plugins/data/collections/candidatePreparation";
+import { mutatePluginCollection } from "@/app/plugins/data/collections/mutation";
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { measurePluginCollectionStoredRowEncodedBytes } from "@/app/plugins/data/collections/storedRowUsage";
 import { backfillPluginCollectionUsageTotalsInTx } from "@/app/plugins/data/collections/usageTotals";
 import { createLightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -20,7 +31,9 @@ import { db } from "@/storage/db";
 import * as prismaStorage from "@/storage/prisma";
 import * as inTxModule from "@/storage/inTx";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
+import { createAccountPluginDataStorageHost } from "../../../../../cli/src/plugins/runtime/context/accountPluginDataStorage";
 import { createPluginAvailabilityOperations } from "./operations";
+import { registerPluginAvailabilityRoutes } from "./routes";
 
 const PLUGIN_ID = "com.acme.hosted-perf";
 const RELEASE = { pluginId: PLUGIN_ID, version: "1.0.0" } as const;
@@ -583,6 +596,77 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
             await expect(ops.claimCollectionWriters({ accountId, input: { manifest: second.manifest } })).rejects.toMatchObject({
                 code: "collection_quota_incompatible", dimension: quotaCase, effectiveMaximum: quota,
             });
+        }
+        if (quotaCase === "maxAccountBytes") {
+            const pluginId = second.manifest.id;
+            const declaration = second.manifest.contributes.accountCollections[0]!;
+            const contract = normalizePluginAccountCollectionContractV1({ pluginId, contribution: declaration });
+            const scope = { pluginId, collectionId: contract.collectionId };
+            // Give the CLI the original retained row, so its real migration must stage it again.
+            const prepared = await ops.claimCollectionWriters({ accountId, input: { manifest: second.manifest, prepare: true } });
+            await retirePluginCollectionCandidatePreparation({ accountId, request: { binding: prepared.preparation![0]!.binding } });
+            await withAuthenticatedTestApp(app => {
+                registerPluginAvailabilityRoutes(app, { operations: ops });
+                registerAccountEncryptionRoutes(app);
+                pluginDataRoutes(app);
+            }, async app => {
+                const claimPath = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.collectionWriters.claim"];
+                let preparations = 0;
+                let mutationReply: unknown;
+                const migration = { ...declaration.migrations[0]!, migrate: (value: Readonly<Record<string, JsonValue>>) => ({ ...value, title }) };
+                const host = createAccountPluginDataStorageHost({
+                    contracts: [contract], readCredentials: async () => ({ token: "fixture-account-token", encryption: null }),
+                    isCurrentAccount: () => true, resolveAccountScopeKey: () => accountId,
+                    resolveBaseUrl: () => "http://collection.test",
+                    resolveReleaseLessDeclaration: () => second.manifest,
+                    resolveReleaseLessCollectionMigrations: async () => ({ [contract.collectionId]: [migration] }),
+                    resolveAccountEncryptionCurrentness: async () => {
+                        const response = await app.inject({ method: "GET", url: "/v1/account/encryption/currentness",
+                            headers: { "x-test-user-id": accountId } });
+                        expect(response.statusCode).toBe(200);
+                        return AccountEncryptionCurrentnessResponseSchema.parse(response.json());
+                    },
+                    http: {
+                        get: async () => { throw new Error("Unexpected Collection GET"); },
+                        post: async (url, body, config) => {
+                            const path = new URL(url).pathname;
+                            const supplied = config.headers;
+                            const headers = { "x-test-user-id": accountId,
+                                ...(supplied !== null && typeof supplied === "object"
+                                    ? Object.fromEntries(Object.entries(supplied).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
+                                    : {}) };
+                            const response = await app.inject({ method: "POST", url: path, headers, payload: body });
+                            const data: unknown = response.json();
+                            if (path === claimPath && response.statusCode === 200
+                                && PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(data).preparation) preparations += 1;
+                            if (path === PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1) mutationReply = data;
+                            return { status: response.statusCode, data };
+                        },
+                    },
+                });
+                const account = host.bind({ pluginId, occurrenceId: "refused-v2", signal: new AbortController().signal,
+                    isOccurrenceCurrent: () => true });
+                if (!account) throw new Error("Expected CLI Collection binding");
+                const collection = account.collection({ ...declaration, migrations: [migration] });
+                for (let read = 0; read < 10; read += 1) {
+                    await expect(collection.get(rowId)).resolves.toMatchObject({ rowId, revision: 1, value: { id: rowId, status: "open" } });
+                }
+                expect.soft(preparations).toBe(1);
+                // The CLI's fresh staging request exceeds the batch limit before it can promote.
+                await expect.soft(collection.delete(rowId, { expectedRevision: 1 })).rejects.toMatchObject({
+                    code: "collection_quota_incompatible", details: { dimension: "maxBatchBytes", effectiveMaximum: targetBytes },
+                });
+                expect(mutationReply).toEqual({ error: "collection_writer_contract_unavailable" });
+            });
+            const operations = [{ kind: "delete", rowId, expectedRevision: 1 }] as const;
+            const authentication = createPresentUserSessionAccessAuthentication();
+            await expect(mutatePluginCollection({
+                accountId, authentication, request: {
+                    ...scope, operations, writerContext: {
+                        schemaVersion: second.row.schemaVersion, contractDigest: second.row.contractDigest,
+                    },
+                },
+            })).resolves.toMatchObject({ status: "updated", results: [{ rowId, deleted: true }] });
         }
         console.info("claim promotion statement groups", JSON.stringify({ quotaCase, sql: captured.summary?.sqlCount, censusReads }));
         if (quotaCase === "within quota") expect(censusReads).toBe(3);
