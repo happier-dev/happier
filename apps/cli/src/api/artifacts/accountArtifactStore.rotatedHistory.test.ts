@@ -170,9 +170,16 @@ async function pairedHome(home: string) {
     opened: { type: 'rotatedContent', contentRoot: account.contentRoot, recoveryLocator: account.locator, authenticated: true } });
   const restored = await readStoredCredentialsForServerId(configuration.activeServerId);
   expect(restored?.encryption?.type).toBe('rotatedContent');
+  // Pairing read the history once, to keep the original key; every case counts its own reads.
+  expect(boundary.historyReads).toBe(1);
+  boundary.historyReads = 0;
   const store = (credentials: NonNullable<typeof restored>) => createAccountArtifactStore({
     credentials, serverIdentityId: homeId, getAccountEncryptionMode: async () => 'e2ee' });
-  return { account, boundary, restored: restored!, store,
+  if (restored?.encryption?.type !== 'rotatedContent') throw new Error('Expected the current root');
+  // Pairing went on without the history, so this sign-in holds only the current root.
+  const { legacyContentKey: _original, ...currentRoot } = restored.encryption;
+  const withoutOriginal = { ...restored, encryption: currentRoot };
+  return { account, boundary, restored, withoutOriginal, store,
     originalStore: store({ token: token('original'), encryption: { type: 'legacy', secret: account.original } }),
     pairedStore: store(restored!) };
 }
@@ -248,9 +255,9 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
 describe('accountArtifactStore private source ids through the Home recovery history', () => {
   it('reaches the original Artifacts from a re-paired terminal after two replacements, with one history read per operation', async () => {
     await withTempDir('rotated-source-ids-', async home => {
-      const { boundary, restored, store, originalStore, pairedStore } = await pairedHome(home);
+      const { boundary, withoutOriginal, store, originalStore, pairedStore } = await pairedHome(home);
 
-      // Each operation derives its ids once; the original custody needs no history.
+      // Each operation derives its ids once; a sign-in that holds the original key needs no history.
       const ids = async (target: ReturnType<typeof store>) => {
         boundary.artifactIds.length = 0;
         const sourceId = await target.resolvePrivateSourceId('approval-occurrence');
@@ -262,13 +269,15 @@ describe('accountArtifactStore private source ids through the Home recovery hist
       expect(boundary.historyReads).toBe(0);
       expect(before.requests.at(-1)).toHaveLength(2);
       await expect(ids(pairedStore)).resolves.toEqual(before);
+      expect(boundary.historyReads).toBe(0);
+      await expect(ids(store(withoutOriginal))).resolves.toEqual(before);
       expect(boundary.historyReads).toBe(3);
 
       // No authorized original history: the typed cause, and no Artifact request.
-      const refusals: Array<[string, () => void, typeof restored]> = [
-        ['missing history', () => { boundary.historyStatus = 404; }, restored],
-        ['another Home', () => { boundary.historyStatus = 200; boundary.servedHome = 'srv_00000000000000000000000000000000'; }, restored],
-        ['an API token', () => { boundary.servedHome = homeId; }, Object.defineProperty({ ...restored }, 'credentialProvenance', { value: 'api_token' })],
+      const refusals: Array<[string, () => void, typeof withoutOriginal]> = [
+        ['missing history', () => { boundary.historyStatus = 404; }, withoutOriginal],
+        ['another Home', () => { boundary.historyStatus = 200; boundary.servedHome = 'srv_00000000000000000000000000000000'; }, withoutOriginal],
+        ['an API token', () => { boundary.servedHome = homeId; }, Object.defineProperty({ ...withoutOriginal }, 'credentialProvenance', { value: 'api_token' })],
       ];
       for (const [, arrange, credentials] of refusals) {
         arrange();
@@ -282,7 +291,7 @@ describe('accountArtifactStore private source ids through the Home recovery hist
 
   it('creates an absent notice under the original id after a creation conflict, on one history read', async () => {
     await withTempDir('rotated-notice-create-', async home => {
-      const { boundary, originalStore, pairedStore } = await pairedHome(home);
+      const { boundary, store, withoutOriginal, originalStore } = await pairedHome(home);
       await expect(originalStore.writeNotice(openNotice)).rejects.toBe(request);
       const [[originalId]] = boundary.artifactIds;
 
@@ -298,7 +307,7 @@ describe('accountArtifactStore private source ids through the Home recovery hist
           : { status: 404, data: {} };
       };
       boundary.artifactIds.length = 0;
-      await expect(pairedStore.writeNotice(openNotice)).rejects.toBe(created);
+      await expect(store(withoutOriginal).writeNotice(openNotice)).rejects.toBe(created);
       expect(reads.get(originalId!)).toBe(4);
       expect(new Set(boundary.artifactIds.flat())).toEqual(new Set([originalId]));
       expect(boundary.createdIds).toEqual([originalId]);

@@ -33,6 +33,8 @@ export async function pairReplacedRecoveryMachine(input: Readonly<{
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.sig`;
   await persistTerminalEnrollmentCredential({ token, runtimeOrigin: home.origin,
     opened: { type: 'rotatedContent', contentRoot: account.contentRoot, recoveryLocator: account.locator, authenticated: true } });
+  // Pairing read the history once, to keep the original key; every case counts its own reads.
+  home.state.historyReads = 0;
   const credentials = await persistence.readStoredCredentialsForServerId(configuration.activeServerId);
   if (credentials?.encryption?.type !== 'rotatedContent') throw new Error('Expected the re-paired rotated credential');
   const original = { token, encryption: { type: 'legacy' as const, secret: account.original } };

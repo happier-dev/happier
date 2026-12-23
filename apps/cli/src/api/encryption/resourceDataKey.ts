@@ -201,7 +201,7 @@ export async function openPredecessorResourceDataKeyEnvelope(params: Readonly<{
   const tag = readPredecessorEnvelopeTag(params.dataEncryptionKey);
   // History is read only for an envelope it can open: BOX without a recovered original key, SELF, or OTHER.
   const needsHistory = !!encryption && (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG
-    ? !(encryption.type === 'legacy' && encryption.legacyContentKey)
+    ? !(encryption.type !== 'dataKey' && encryption.legacyContentKey)
     : tag === ENCRYPTED_DATA_KEY_SELF_TAG || tag === ENCRYPTED_DATA_KEY_OTHER_TAG);
   return openPredecessorResourceDataKeyEnvelopeFromHistory({ ...params,
     history: needsHistory ? await params.history?.read() ?? null : null });
@@ -219,7 +219,7 @@ export function openPredecessorResourceDataKeyEnvelopeFromHistory(params: Readon
   if (!encryption || !envelope) return null;
   const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope);
   if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
-    const recovered = encryption.type === 'legacy' ? encryption.legacyContentKey : undefined;
+    const recovered = encryption.type === 'dataKey' ? undefined : encryption.legacyContentKey;
     const recipientSecretKeyOrSeed = recovered ?? params.history?.legacyContentKey;
     return recipientSecretKeyOrSeed ? openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed }) : null;
   }

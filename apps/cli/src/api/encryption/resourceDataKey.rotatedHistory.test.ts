@@ -16,7 +16,7 @@ const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'paired',
  * A terminal paired again after two recovery-key replacements (real enrollment persistence, rotatedContent custody)
  * reads an Artifact sealed to the Account's original recipient. The sign-in paths are in recoveryKeyLogin.rotatedHistory.
  */
-async function pairedTerminal(dir: string) {
+async function pairedTerminal(dir: string, historyWhilePairing: { historyStatus?: number; unansweredHistory?: boolean } = {}) {
   const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
   const home = await startReplacedRecoveryHome({ homeId, accountId, account });
   onTestFinished(async () => { await home.close(); });
@@ -42,10 +42,14 @@ async function pairedTerminal(dir: string) {
     kindHint: header.kind, publicAudience: 'none', header: encode(header), body: encode({ body: 'original body' }),
     dataEncryptionKey: key.dataEncryptionKey, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
 
-  await persistTerminalEnrollmentCredential({ token, runtimeOrigin: home.origin,
+  Object.assign(home.state, historyWhilePairing);
+  await persistTerminalEnrollmentCredential({ token, runtimeOrigin: home.origin, timeoutMs: 3_000,
     opened: { type: 'rotatedContent', contentRoot: account.contentRoot, recoveryLocator: account.locator, authenticated: true } });
   const paired = await readStoredCredentialsForServerId(configuration.activeServerId);
   expect(paired?.encryption?.type).toBe('rotatedContent');
+  // Pairing read the history once, to keep the original key; every case counts its own reads.
+  expect(home.state.historyReads).toBe(1);
+  Object.assign(home.state, { historyReads: 0, historyStatus: 200, unansweredHistory: false });
   const store = createAccountArtifactStore({ credentials: paired!, serverIdentityId: homeId, getAccountEncryptionMode: async () => 'e2ee' });
   return { account, home, header, original, credentials: paired!, store, read: () => store.read('document') };
 }
@@ -57,13 +61,20 @@ describe('a re-paired terminal after two recovery-key replacements', () => {
       const artifact = await f.read();
       expect(artifact?.header).toMatchObject(f.header);
       expect(f.home.state.historyReads).toBe(1);
-
-      // Read access only: the replaced key never seals a new revision. Its sign-in may renew itself; no Artifact write is sent.
-      const stored = f.home.state.artifacts.get('document');
-      await expect(f.store.update({ artifactId: 'document', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
-        header: { ...f.header, title: 'Changed' }, body: 'changed' })).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+      // Reading writes nothing. The first edit refreshes the owner's copies (accountArtifactStore.rotatedHistory.test.ts).
       expect(f.home.state.unexpected.filter(request => !request.startsWith('GET ') && request.includes('/v1/artifacts'))).toEqual([]);
-      expect(f.home.state.artifacts.get('document')).toBe(stored);
+    });
+  });
+
+  it.each([
+    ['never answers', { unansweredHistory: true }],
+    ['cannot serve', { historyStatus: 503 }],
+  ])('pairs without the original key when the Home %s the history, and reads it when an older item needs it', async (_case, whilePairing) => {
+    await withTempDir('rotated-terminal-no-history-', async dir => {
+      const f = await pairedTerminal(dir, whilePairing);
+      expect(f.credentials.encryption).not.toHaveProperty('legacyContentKey');
+      expect((await f.read())?.header).toMatchObject(f.header);
+      expect(f.home.state.historyReads).toBe(1);
     });
   });
 

@@ -7,8 +7,17 @@ import type { MachineEnrollmentCorrelationV1, ManagedEnrollmentMachineMetadataV1
 import { readMachineRolesV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { matchesRotatedTerminalProvisioningCurrentness } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { ApiClient } from '@/api/api';
+import axios from '@/api/client/credentialAxios';
+import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
+import { readCliAccountRecoveryContentHistory } from '@/auth/readCliAccountRecoveryContentHistory';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
+import { logger } from '@/ui/logger';
 import { fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/accountEncryptionCurrentness';
 import { configuration } from '@/configuration';
 import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
@@ -55,8 +64,8 @@ export async function persistTerminalEnrollmentCredential(
 export async function prepareTerminalEnrollmentCredential(
   params: TerminalEnrollmentCredentialInput,
 ): Promise<TerminalEnrollmentCredential & Readonly<{ persist: () => Promise<StoredCredentials> }>> {
-  const prepared = createTerminalEnrollmentCredential(params);
-  const { encryption } = prepared.credentials;
+  let prepared = createTerminalEnrollmentCredential(params);
+  let { encryption } = prepared.credentials;
   const serverId = configuration.activeServerId;
   if (encryption?.type === 'rotatedContent') {
     // OOB authentication establishes the approver; this exact claimed Home
@@ -68,6 +77,12 @@ export async function prepareTerminalEnrollmentCredential(
     });
     if (currentness.mode !== 'e2ee' || !await matchesRotatedTerminalProvisioningCurrentness(encryption, currentness)) {
       throw new PairingContentRelinkRequiredError();
+    }
+    const legacyContentKey = await readPairedOriginalContentKey({ ...params, runtimeOrigin: params.runtimeOrigin, encryption,
+      rotatedContentKeyFingerprint: currentness.rotatedContentKeyFingerprint });
+    if (legacyContentKey) {
+      encryption = { ...encryption, legacyContentKey };
+      prepared = { ...prepared, credentials: { ...prepared.credentials, encryption } };
     }
   }
   params.signal?.throwIfAborted();
@@ -92,6 +107,45 @@ export async function prepareTerminalEnrollmentCredential(
       ...(params.timeoutMs === undefined ? {} : { timeoutMs: params.timeoutMs }),
     }) ?? credentials;
   } };
+}
+
+/**
+ * The Account's original content key from its signed history, as a recovery-key sign-in keeps it. Pairing goes on
+ * without it: the current root opens everything newer, and readers of older content ask the history again.
+ */
+async function readPairedOriginalContentKey(input: Readonly<{
+  token: string;
+  runtimeOrigin: string;
+  httpHomeIdentityId?: string;
+  encryption: Extract<StoredCredentials['encryption'], { type: 'rotatedContent' }>;
+  rotatedContentKeyFingerprint: string | null | undefined;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}>): Promise<Uint8Array | null> {
+  const { token, runtimeOrigin, encryption, signal } = input;
+  // A Home that never answers must not hold up the pairing.
+  const timeoutMs = Math.min(input.timeoutMs ?? Infinity, resolveConnectedServicesServerApiTimeoutMs());
+  try {
+    const accountId = readAccountIdFromToken(token);
+    const homeId = input.httpHomeIdentityId
+      ?? await readAuthenticatedHomeServerIdentityId({ serverUrl: runtimeOrigin, token, signal, timeoutMs });
+    if (!accountId || !homeId) return null;
+    const history = await readCliAccountRecoveryContentHistory({
+      homeId, accountId, locator: encryption.recoveryLocator, contentRoot: encryption.contentRoot,
+      read: async (path, body) => (await axios.post<unknown>(runtimeOrigin.replace(/\/$/u, '') + path, body, {
+        headers: { Authorization: `Bearer ${token}` }, timeout: timeoutMs, ...(signal ? { signal } : {}),
+      })).data,
+    });
+    if (!history) return null;
+    if (computeAccountEncryptionMigrateKeyFingerprintV1(decodeBase64(history.accountXWingPublicKey, 'base64url'))
+      === input.rotatedContentKeyFingerprint) return history.legacyContentKey;
+    history.legacyContentKey.fill(0);
+    return null;
+  } catch (error) {
+    signal?.throwIfAborted();
+    logger.debug('[auth] The paired sign-in was saved without the Account\'s original content key', serializeAxiosErrorForLog(error));
+    return null;
+  }
 }
 
 function createTerminalEnrollmentCredential(params: TerminalEnrollmentCredentialInput): TerminalEnrollmentCredential {

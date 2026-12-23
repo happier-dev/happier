@@ -249,8 +249,8 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
       await f.keepApproverBinding(machineId, (await f.reopen(dir)).credentials.token, f.account.original);
 
       f.home.state.phase = 'replaced';
-      // The sign-in's own read, then one for the Machine still under the original key.
-      expect(await f.login(dir, f.currentKey, ['--force', '--keep-machine-id'])).toEqual({ exitCode: 0, error: null, historyReads: 2 });
+      // Only the sign-in's own history read: its original content key already opens the Machine.
+      expect(await f.login(dir, f.currentKey, ['--force', '--keep-machine-id'])).toEqual({ exitCode: 0, error: null, historyReads: 1 });
 
       const currentPin = computeContentPublicKeyFingerprint(Buffer.from(f.account.currentness.signedXWingRecipient.binding.xWingDraft11Pk, 'base64url'));
       expect(f.home.state.machines.get(machineId)?.contentPublicKeyFingerprint).toBe(currentPin);
@@ -398,7 +398,7 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
         expect(old.publicFeatureReads - oldFeatureReads).toBe(mode === routes[0] ? 0 : 1);
         expect(moved.state.publicFeatureReads).toBe(1);
         expect(moved.state.signIns).toBe(1);
-        expect(moved.state.historyReads).toBe(2);
+        expect(moved.state.historyReads).toBe(1);
         expect((await f.reopen(dir, currentAddress)).serverId).toBe(serverId);
         const again = await f.registerSavedMachine(dir, currentAddress);
         expect(again).toMatchObject({ registered: { machineId, rotated: false } });
@@ -507,11 +507,13 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
       expect(f.home.state.machines.get(machineId)?.dataEncryptionKey).not.toBe(before);
       expect(await f.machineKeyTag(machineId)).not.toBe(0);
       expect(await f.openSavedMachine(dir, machineId)).toMatchObject({ value: { host: expect.any(String) }, historyReads: 0 });
+      // As after a recovery-key sign-in, the original key stays for what the Account made before the replacement.
+      expect((await f.reopen(dir)).credentials.encryption).toMatchObject({ type: 'rotatedContent', legacyContentKey: f.account.legacyContentKey });
     });
   }, caseTimeoutMs);
 
   it.each([
-    ['another writer commits first and leaves the key only the history opens', { transition: 'concurrent' as const }, 1],
+    ['another writer commits first and leaves the key the original one opens', { transition: 'concurrent' as const }, 1],
     ['the served recipient is not this Account\'s current one', { transitionRecipient: 'other' as const }, 0],
   ])('keeps the re-paired Machine registered when %s', async (_case, served, transitionPosts) => {
     await withTempDir('rotated-kept-app-refusal-', async dir => {
@@ -521,7 +523,8 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
       // No seal to anyone else; with the conflict, the other writer's row stands.
       expect(f.home.state.transitionPosts).toBe(transitionPosts);
       expect(f.home.state.machines.get(machineId)?.dataEncryptionKey).toBe(before);
-      await expect(f.openSavedMachine(dir, machineId)).rejects.toMatchObject({ code: 'machine_content_key_unavailable' });
+      // The saved original key still opens it on this computer.
+      expect(await f.openSavedMachine(dir, machineId)).toMatchObject({ value: { host: expect.any(String) }, historyReads: 0 });
     });
   }, caseTimeoutMs);
 

@@ -108,6 +108,8 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     historyReads: 0,
     exactSessionReads: [] as string[],
     disconnectHistory: false,
+    /** The Home takes the history request and never answers it. */
+    unansweredHistory: false,
     onHistoryRead: undefined as (() => void) | undefined,
     onRePaired: undefined as (() => void) | undefined,
     currentnessStatus: 200,
@@ -197,6 +199,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   app.post(ACCOUNT_RECOVERY_HISTORY_PATH_V1, async (request, reply) => {
     state.historyReads += 1;
     state.onHistoryRead?.();
+    if (state.unansweredHistory) { reply.hijack(); return; }
     if (state.disconnectHistory) {
       reply.hijack();
       reply.raw.destroy();
