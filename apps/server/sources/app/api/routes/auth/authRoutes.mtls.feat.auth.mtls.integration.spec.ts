@@ -2405,16 +2405,24 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(await db.accountIdentity.count({ where: identityWhere })).toBe(0);
         expect(await db.homeSettings.count()).toBe(0);
 
+        const claimStartedAt = Math.floor(Date.now() / 1000);
         const attempts = await Promise.all([firstDevice, otherDevice].map(async (device) => ({
             device,
             response: await device.complete(),
         })));
+        const claimCompletedAt = Math.floor(Date.now() / 1000);
         expect(attempts.map(({ response }) => response.statusCode).sort()).toEqual([200, 409]);
         const winner = attempts.find(({ response }) => response.statusCode === 200)!;
-        expect(await auth.verifyToken(winner.response.json().token)).toMatchObject({
+        const { token }: { token: string } = winner.response.json();
+        expect(await auth.verifyToken(token)).toMatchObject({
             authTokenKind: credentialKind,
             authTokenMintedAuthority: credentialKind === "terminal" ? "account_automation" : "present_user",
         });
+        const bearer = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString("utf8")) as { exp?: number };
+        const lifetimeSeconds = 30 * 24 * 60 * 60;
+        expect(bearer.exp).toEqual(expect.any(Number));
+        expect(bearer.exp).toBeGreaterThanOrEqual(claimStartedAt + lifetimeSeconds);
+        expect(bearer.exp).toBeLessThanOrEqual(claimCompletedAt + lifetimeSeconds);
         const loser = attempts.find(({ response }) => response.statusCode === 409)!;
         expect(loser.response.json()).toEqual({ error: "restore-required" });
         const account = await db.account.findUniqueOrThrow({

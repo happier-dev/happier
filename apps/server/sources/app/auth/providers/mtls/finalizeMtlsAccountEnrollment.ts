@@ -188,7 +188,7 @@ export async function finalizeMtlsAccountEnrollmentInTx(
     if (joined && joined.teamId !== invitation?.teamId) throw new MtlsFinalizationAbort('not-eligible');
     if (!await consumeAcquiredMtlsAuthenticationClaimInTx(tx, claim)) throw new MtlsFinalizationAbort('invalid-code');
 
-    const token = await auth.createTokenInTx(tx, accountId, undefined, {
+    const token = await auth.createKeyChallengeTokenInTx(tx, accountId, undefined, {
         signIn: 'new', signInMethod: 'mtls', kind, authority: AUTH_TOKEN_KIND_AUTHORITIES[kind],
         authenticationEvidence,
     });
