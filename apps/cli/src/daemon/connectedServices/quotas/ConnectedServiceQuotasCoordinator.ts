@@ -4293,6 +4293,7 @@ export class ConnectedServiceQuotasCoordinator {
             stageDaySummaries: input.stageDaySummaries,
           })) throw new Error('Qualified quota source could not be initialized');
           admittedBasis = basis;
+          return undefined;
         },
         onTimeout: () => this.recordDiagnostic?.({
           event: 'quota_work_suppressed', phase: 'tick', reason: 'quota_fetch_timeout',

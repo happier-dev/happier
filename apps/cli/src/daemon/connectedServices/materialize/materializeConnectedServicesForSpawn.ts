@@ -871,8 +871,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             }
             producedPurposeKeys.add(qualifiedPurposeKey(scope.purpose));
             if (params.probePurpose === 'probe' && materialization.modelContextWindows) {
-              nativeModelContextWindows ??= Object.create(null);
-              Object.assign(nativeModelContextWindows, materialization.modelContextWindows);
+              nativeModelContextWindows = Object.assign(nativeModelContextWindows ?? Object.create(null), materialization.modelContextWindows);
             }
             for (const [fileId, contents] of Object.entries(materialization.files)) {
               if (Object.prototype.hasOwnProperty.call(nativeHomeFiles, fileId)) {

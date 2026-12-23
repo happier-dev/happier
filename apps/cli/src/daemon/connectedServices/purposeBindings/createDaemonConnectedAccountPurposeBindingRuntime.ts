@@ -102,7 +102,7 @@ export type DaemonConnectedAccountRuntimeRegistry = Readonly<{
 export type DaemonConnectedAccountActionFormOption = DaemonPluginActionFormConnectedAccountOption;
 
 export type DaemonConnectedAccountPurposeBindingRuntime = Readonly<{
-  owner: StablePluginConnectedAccountsOwner;
+  owner: ConnectedAccountPurposeBindingOwner;
   readSessionPurposeBindingSnapshot: ConnectedAccountPurposeBindingOwner['readSessionPurposeBindingSnapshot'];
   readBindingObservation: ConnectedAccountPurposeBindingOwner['readBindingObservation'];
   readCredentialConfigurationRevision: ConnectedAccountPurposeBindingOwner['readCredentialConfigurationRevision'];
@@ -119,6 +119,7 @@ export type DaemonConnectedAccountPurposeBindingRuntime = Readonly<{
     ConnectedAccountPurposeBindingOwner['materializeRequestAuthBearer'];
   resolveBindingIntent: ConnectedAccountPurposeBindingOwner['resolveBindingIntent'];
   resolveBindingIntentSelection: ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection'];
+  readBrokerSelection: ReturnType<typeof createPurposeTargetResolver>['readBrokerSelection'];
   observeTargetAvailability(target: QualifiedConnectedAccountPurposeBindingTargetV1, signal: AbortSignal): Promise<boolean>;
   /**
    * Lists exact Account targets and explicitly declared native choices for
@@ -851,7 +852,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       };
     },
   });
-  const owner: StablePluginConnectedAccountsOwner = Object.freeze({
+  const owner: ConnectedAccountPurposeBindingOwner = Object.freeze({
     ...bindingOwner,
     watch(input) {
       let disposed = false;

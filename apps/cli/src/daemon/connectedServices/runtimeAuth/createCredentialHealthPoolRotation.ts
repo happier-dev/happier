@@ -1,6 +1,6 @@
 import { listQualifiedConnectedAccountGroupsV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import type { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
-import type { ConnectedServiceAuthGroupGenerationConsumer } from '../accountGroups/generation/ConnectedServiceAuthGroupGenerationConsumer';
+import type { ConsumeCommittedAuthGroupGeneration } from '../quotas/ConnectedServiceQuotasCoordinator';
 import { applyHealthSwitchGeneration } from '../accountGroups/generation/applyHealthSwitchGeneration';
 import { rotateReauthPools, type ConnectedAccountReauthEvent } from '../accountGroups/switching/reauthPools';
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from './createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
@@ -11,7 +11,7 @@ type CoordinatorInput = Parameters<typeof createDaemonQualifiedConnectedAccountA
 export function createCredentialHealthPoolRotation(input: Pick<CoordinatorInput,
     'token' | 'accountScope' | 'isCurrent' | 'leases' | 'nowMs' | 'prepareCandidateForSwitch' | 'api'> & Readonly<{
     runtimeRegistry: ConnectedServiceRuntimeRegistry;
-    consumeCommittedGeneration?: ConnectedServiceAuthGroupGenerationConsumer['consume'];
+    consumeCommittedGeneration?: ConsumeCommittedAuthGroupGeneration;
     listGroups?: typeof listQualifiedConnectedAccountGroupsV4;
 }>): (event: ConnectedAccountReauthEvent) => Promise<void> {
     const assertCurrent = async () => {

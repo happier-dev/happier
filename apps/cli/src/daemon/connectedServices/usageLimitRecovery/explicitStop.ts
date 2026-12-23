@@ -18,7 +18,7 @@ export async function persistExplicitSessionStopUsageLimitRecoveryCancellation(
 ): Promise<void> {
   const token = input.credentials.token.trim();
   if (!token) return;
-  const currentnessHeaders = input.resolveAuthorizationHeaders?.({ method: 'GET', path: '/v1/account/encryption/currentness' });
+  const currentnessHeaders = await input.resolveAuthorizationHeaders?.({ method: 'GET', path: '/v1/account/encryption/currentness' });
   if (input.resolveAuthorizationHeaders && !currentnessHeaders) throw new Error('Stop Account currentness authorization unavailable');
   const readStartedAtMs = Date.now();
   const [rawSession, accountEncryptionCurrentness] = await Promise.all([

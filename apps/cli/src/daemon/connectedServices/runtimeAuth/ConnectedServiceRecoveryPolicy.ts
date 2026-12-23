@@ -1,4 +1,4 @@
-import type { ConnectedServiceRuntimeFailureClassification, ConnectedServiceRuntimeQuotaScope } from './types';
+import type { ConnectedServiceRuntimeFailureClassification } from './types';
 
 export type ConnectedServiceRecoveryPolicyActor = 'automatic' | 'manual';
 
@@ -183,7 +183,7 @@ function isCanonicalLimitIssue<TServiceIdentity>(
  * on typed usage-limit errors and a rate limit or bare 429 never carries them.
  */
 export function isCredentialOwnedLimitScope(
-  issue: Readonly<{ kind: 'usage_limit' | 'rate_limit' | 'capacity'; quotaScope: ConnectedServiceRuntimeQuotaScope | null | undefined }>,
+  issue: Readonly<{ kind: 'usage_limit' | 'rate_limit' | 'capacity' }> & Pick<ConnectedServiceRuntimeFailureClassification, 'quotaScope'>,
 ): boolean {
   if (issue.quotaScope === 'account') return true;
   return issue.kind === 'usage_limit'

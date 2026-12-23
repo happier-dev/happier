@@ -1673,6 +1673,8 @@ export async function resolveConnectedServiceAuthForSpawn(params: SpawnAuthInput
   env: Record<string, string>;
   /** Secret values this launch's Connected Account materializations injected or wrote. */
   secretValues?: ConnectedServicesMaterialization['secretValues'];
+  modelContextWindows?: ConnectedServicesMaterialization['modelContextWindows'];
+  producedConnectedAccountPurposes?: ConnectedServicesMaterialization['producedConnectedAccountPurposes'];
   agentLaunchMaterials?: ConnectedServicesMaterialization['agentLaunchMaterials'];
   unsetEnvKeys?: readonly string[];
   sessionConnectedAccounts?: ConnectedServicesMaterialization['sessionConnectedAccounts'];

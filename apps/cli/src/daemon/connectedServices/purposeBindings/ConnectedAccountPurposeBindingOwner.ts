@@ -1934,8 +1934,7 @@ export function createConnectedAccountPurposeBindingOwner(
     const rejectNestedExactSubject = (exactPurposeBindingSubjectId: string | undefined) => {
       if (exactPurposeBindingSubjectId !== undefined) throw bindingOutOfScope();
     };
-    return Object.freeze({
-      owner: Object.freeze({
+    const owner: ConnectedAccountPurposeOperationSelection['owner'] = {
         // The operation subject is authoritative; an incidental hosted-Session
         // scope cannot override the Account explicitly admitted for this clone.
         getBinding: async ({ exactPurposeBindingSubjectId, sessionId: _sessionId, ...request }) => {
@@ -1950,7 +1949,9 @@ export function createConnectedAccountPurposeBindingOwner(
           rejectNestedExactSubject(exactPurposeBindingSubjectId);
           return await materialize({ ...request, exactPurposeBindingSubjectId: lease.subjectId });
         },
-      }),
+    };
+    return Object.freeze({
+      owner: Object.freeze(owner),
       dispose: () => lease.dispose(),
     });
   };

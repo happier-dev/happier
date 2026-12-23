@@ -77,6 +77,7 @@ export function createSessionConnectedServiceAuthOptionsReader(params: Readonly<
           serverId: requester?.bootstrap.attribution.serverId ?? params.serverId,
           serverHttpBaseUrl,
         });
+        if (!homeDomainAction) return { ok: false, errorCode: 'unavailable' };
         const [profile, teamResources, manualPinnedLegs] = await Promise.all([
           fetchAccountProfile({ token: credentials.token, signal }),
           readSessionTeamCredentialResourceCatalog({

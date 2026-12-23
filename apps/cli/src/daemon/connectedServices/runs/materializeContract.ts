@@ -91,6 +91,7 @@ export const ConnectedServiceRunMaterializeSuccessResponseSchema = z.strictObjec
         registration: ExecutionRunConnectedServicesRegistrationV1Schema,
     }),
 });
+export type ConnectedServiceRunMaterializeSuccessResponse = z.infer<typeof ConnectedServiceRunMaterializeSuccessResponseSchema>;
 
 export const ConnectedServiceRunReleaseResultSchema = z.union([
     z.strictObject({ ok: z.literal(true), released: z.boolean() }),

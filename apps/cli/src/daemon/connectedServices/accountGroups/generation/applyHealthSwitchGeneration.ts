@@ -3,12 +3,12 @@ import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/
 import type { ConnectedServiceAuthGroupGenerationApplyInput, ConnectedServiceAuthGroupGenerationApplyResult } from '../switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import type { ConnectedServiceRuntimeRegistry } from '../../runtimeRegistry/registry';
 import { buildConnectedServiceAuthGroupCommittedGenerationFact, buildConnectedServiceAuthGroupTargetEpochIdentity } from '../../sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
-import type { ConnectedServiceAuthGroupGenerationConsumer } from './ConnectedServiceAuthGroupGenerationConsumer';
+import type { ConsumeCommittedAuthGroupGeneration } from '../../quotas/ConnectedServiceQuotasCoordinator';
 
 /** Apply a health-driven commit through the same durable owner used by quota rotation. */
 export async function applyHealthSwitchGeneration(input: ConnectedServiceAuthGroupGenerationApplyInput<QualifiedConnectedAccountServiceRef>, deps: Readonly<{
     runtimeRegistry: ConnectedServiceRuntimeRegistry;
-    consume: ConnectedServiceAuthGroupGenerationConsumer['consume'];
+    consume: ConsumeCommittedAuthGroupGeneration;
 }>): Promise<ConnectedServiceAuthGroupGenerationApplyResult> {
     if (!input.activeProfileId) return { ok: false, errorCode: 'connected_service_active_profile_missing' };
     const serviceId = buildQualifiedPluginContributionKey(input.serviceId);
