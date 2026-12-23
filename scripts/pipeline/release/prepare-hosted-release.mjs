@@ -2,12 +2,11 @@ import { appendFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { awaitHostedRun } from '../deploy/dispatch-and-await-run.mjs';
 import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
 import { admitHostedReleaseDispatch, RELEASE_CONTROL_BRANCHES, validateReleaseDispatchFromEnvironment, validateReleaseEntryInputs } from './validate-release-dispatch.mjs';
 import { resolveNormalReleaseProfile } from '../release-validation/resolve-profile.mjs';
 import { analyzeHotfixRelease } from './analyze-release-change.mjs';
-import { resolveDevReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
+import { findNonForwardDevSource, resolveDevReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
 
 export function hostedReleaseIdentityFromEnvironment(env) {
   const inputs = JSON.parse(env.INPUTS ?? '{}');
@@ -70,7 +69,7 @@ export async function prepareHostedRelease(request, { repoRoot, graph, legacy, e
       || (await resolveAuthorizedReleaseSource({ repoRoot, sourceRef: dispatch.sourceRef, remoteUrl: 'origin' })).sha };
   }
 
-  const gh = (...args) => JSON.parse(execFileSync('gh', ['api', ...args], { encoding: 'utf8', env }));
+  const gh = (...args) => JSON.parse(execFileSync('gh', ['api', ...args], { encoding: 'utf8', env, maxBuffer: Infinity }));
   if (nightly && gh('--paginate', '--slurp',
     `repos/${repository}/actions/workflows/release.yml/runs?status=in_progress&per_page=100`)
     .some((page) => page.workflow_runs.some(({ id, display_title }) =>
@@ -84,19 +83,26 @@ export async function prepareHostedRelease(request, { repoRoot, graph, legacy, e
   }
   let sourceSha = graph?.sourceSha || legacy?.sourceSha || request.sourceSha;
   let ciRunId = request.ciRunId || (graph?.run.ciRunId && String(graph.run.ciRunId));
-  if (nightly && !ciRunId && (!sourceSha || sourceSha === devPlanningRefs.head)) {
-    const head = devPlanningRefs.head;
-    const { workflow_runs: runs } = gh(
-      `repos/${repository}/actions/workflows/tests.yml/runs?branch=dev&event=push&head_sha=${head}&per_page=100`);
-    const [active] = runs.filter((run) => run.head_sha === head && run.head_branch === 'dev' && run.event === 'push'
-      && ['queued', 'in_progress', 'pending', 'requested', 'waiting'].includes(run.status))
-      .sort((a, b) => b.id - a.id);
-    if (active) {
-      await awaitHostedRun({ id: active.id, url: `https://github.com/${repository}/actions/runs/${active.id}`,
-        sourceSha: head }, { repository, env });
-      sourceSha = head;
-      ciRunId = String(active.id);
+  if (nightly && !sourceSha && !ciRunId) {
+    const pages = gh('--paginate', '--slurp',
+      `repos/${repository}/actions/workflows/tests.yml/runs?branch=dev&event=push&status=success&per_page=100`);
+    const green = new Map();
+    for (const run of pages.flatMap((page) => page.workflow_runs)) {
+      if (run.head_branch !== 'dev' || run.event !== 'push' || run.status !== 'completed' || run.conclusion !== 'success') continue;
+      if (!green.has(run.head_sha) || run.id > green.get(run.head_sha)) green.set(run.head_sha, run.id);
     }
+    const { head, rollingSources } = devPlanningRefs;
+    const history = green.size ? execFileSync('git', ['rev-list', '--topo-order', head], {
+      cwd: repoRoot, encoding: 'utf8', maxBuffer: Infinity,
+    }).trim().split('\n') : [];
+    sourceSha = history.find((sha) => green.has(sha));
+    if (!sourceSha || rollingSources.every((sha) => sha === sourceSha)
+      || findNonForwardDevSource(repoRoot, sourceSha, rollingSources)) {
+      return { ...request, sourceSha: sourceSha ?? head, decision: 'already_current',
+        skip: 'Nightly skipped because no green dev source advances the rolling release.' };
+    }
+    devPlanningRefs = { ...devPlanningRefs, forwardSource: sourceSha };
+    ciRunId = String(green.get(sourceSha));
   }
   if (!ciRunId) {
     const { workflow_runs: runs } = gh(
@@ -105,8 +111,7 @@ export async function prepareHostedRelease(request, { repoRoot, graph, legacy, e
       && run.head_branch === 'dev' && run.event === 'push' && run.status === 'completed' && run.conclusion === 'success')
       .sort((a, b) => b.id - a.id);
     if (!ci) {
-      if (!nightly) throw new Error('[release] no completed canonical dev CI exists for the requested source');
-      return { ...request, sourceSha: devPlanningRefs.head, decision: 'blocked_ci', skip: 'Nightly is waiting for completed canonical dev CI.' };
+      throw new Error('[release] no completed canonical dev CI exists for the requested source');
     }
     sourceSha = ci.head_sha;
     ciRunId = String(ci.id);
@@ -115,12 +120,6 @@ export async function prepareHostedRelease(request, { repoRoot, graph, legacy, e
     sourceSha = devPlanningRefs.head;
   }
   if (!/^[0-9a-f]{40}$/u.test(sourceSha)) throw new Error('[release] missing exact dev source');
-  if (nightly && !graph && devPlanningRefs.rollingSources.every((sha) => sha === sourceSha)) {
-    return { ...request, sourceSha,
-      decision: sourceSha === devPlanningRefs.head ? 'already_current' : 'blocked_ci',
-      skip: sourceSha === devPlanningRefs.head ? `Nightly ${devPlanningRefs.head} is already promoted.`
-      : `Nightly is waiting for dev HEAD ${devPlanningRefs.head} to finish CI.` };
-  }
   return { ...request, sourceSha, ciRunId, devPlanningRefs };
 }
 

@@ -1,6 +1,7 @@
 import { releaseNodeVersion } from './release-graph.mjs';
 import { normalizePipelineEnvAliases } from '../env/normalize-pipeline-env.mjs';
 import { requireProductionAppKeys } from '../env/require-production-app-keys.mjs';
+import { allowlistReleaseBuildEnv } from '../secrets/load-secrets.mjs';
 import { readBoundStoreNotes } from './release-notes/project-release-notes.mjs';
 import { requireGooglePlayCredential } from '../expo/google-play-publish.mjs';
 import { readFile } from 'node:fs/promises';
@@ -41,11 +42,18 @@ export async function executeMobileNode(node, {
   if (id.startsWith('mobile:build-')) {
     const credentials = await trusted();
     const { values, source } = await readAppKeys();
-    const env = normalizePipelineEnvAliases({ ...credentials.env, ...values });
+    const apk = id === 'mobile:build-apk';
+    const { EXPO_TOKEN, SENTRY_AUTH_TOKEN } = credentials.env;
+    // The local Keychain also holds publication keys. Native build scripts only
+    // need Expo signing and Sentry upload credentials. gh uses the operator login for reads.
+    const nativeEnv = admitted.entry === 'local'
+      ? { ...allowlistReleaseBuildEnv(credentials.env), EXPO_TOKEN, SENTRY_AUTH_TOKEN, GH_REPO: admitted.repository }
+      : credentials.env;
+    const env = normalizePipelineEnvAliases({ ...nativeEnv, ...values });
     requireProductionAppKeys({ environment, env, release: true, source });
     const cwd = await candidate();
     const os = platform ?? 'android';
-    const profile = normalizeMobileReleaseProfile(id === 'mobile:build-apk' ? `${environment}-apk` : environment);
+    const profile = normalizeMobileReleaseProfile(apk ? `${environment}-apk` : environment);
     const artifact = resolveMobileNativeArtifactRelativePath({
       environment: normalizeMobileReleaseEnvironment(environment), platform: os, appVersion: version, outDir: '', profile,
     });
@@ -86,14 +94,14 @@ export async function executeMobileNode(node, {
   const os = platform ?? 'ios';
   const buildId = `mobile:build-${os}`;
   const build = out(buildId);
-  if (build.skipped) return { ...result, skipped: true };
+  if (build?.skipped || admitted.localIosBuild?.skipped) return { ...result, skipped: true };
   const credentials = await trusted();
   if (id === 'mobile:testflight') {
     const config = resolveTestflightDistributionConfig({
       environment: normalizeMobileReleaseEnvironment(environment), env: credentials.env,
     });
     if (!config.enabled) return { ...result, skipped: true };
-    const storeBuild = parseTestflightBuildRequest(build.storeBuild);
+    const storeBuild = admitted.localIosBuild ?? parseTestflightBuildRequest(build.storeBuild);
     await run(controlRoot, 'expo/testflight-distribute', [
       '--environment', environment, '--profile', environment,
       '--external-groups', config.externalGroups,
@@ -120,8 +128,12 @@ export async function executeMobileNode(node, {
   if (id !== `mobile:submit-${os}`) throw new Error(`[release] unsupported node ${id}`);
   const artifact = join(artifactDir(buildId), build.artifact);
   // Pass the exact file produced by the build. Store reconciliation uses its persisted identity.
+  const { EXPO_TOKEN, APPLE_API_PRIVATE_KEY } = credentials.env;
+  const submitEnv = admitted.entry === 'local' && os === 'ios'
+    ? { ...allowlistReleaseBuildEnv(credentials.env), EXPO_TOKEN, APPLE_API_PRIVATE_KEY }
+    : credentials.env;
   await run(controlRoot, 'expo/submit', [
     '--environment', environment, '--platform', os, '--path', artifact, '--wait', String(os === 'android'), ...binding,
-  ], { ...credentials, cwd });
+  ], { ...credentials, cwd, env: submitEnv });
   return { ...result, ...(build.storeBuild && { storeBuild: build.storeBuild }) };
 }

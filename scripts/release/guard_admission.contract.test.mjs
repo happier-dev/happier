@@ -38,7 +38,7 @@ test('direct release entry retains trusted-ref and actor admission', () => {
   assert.ok(entry.on.workflow_dispatch);
   for (const [id, ingress] of [['coordinator', 'run'], ...[
     'admit_release_node', 'release_node_darwin', 'release_node_docker',
-    'release_node_linux_release_shared', 'release_node_issues',
+    'release_node_linux_release_shared', 'release_node_issues', 'release_node_ui',
   ].map(id => [id, 'admit'])]) {
     const { steps } = entry.jobs[id];
     const control = steps.findIndex(({ run }) => run?.endsWith('--check-control'));

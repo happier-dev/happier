@@ -2,7 +2,7 @@
 
 // @ts-check
 
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import {
   commandExists,
@@ -29,8 +29,9 @@ async function main() {
     || readVersionFromPackageJson(join(repoRoot, 'apps', 'ui', 'package.json'));
 
   const outDir = String(kv.get('--out-dir') ?? '').trim() || join(repoRoot, 'dist', 'release-assets', 'ui-web');
-  const distDir = String(kv.get('--dist-dir') ?? '').trim() || join(repoRoot, 'apps', 'ui', 'dist');
+  const distDir = resolve(String(kv.get('--dist-dir') ?? '').trim() || join(repoRoot, 'apps', 'ui', 'dist'));
   const skipBuild = flags.has('--skip-build');
+  const includeSourceMaps = flags.has('--source-maps');
 
   if (!skipBuild) {
     // Metro resolves internal workspace packages via `package.json#exports` which points to `dist/**`.
@@ -46,7 +47,8 @@ async function main() {
     const yarn = resolveYarnCommand({});
     execOrThrow(
       yarn.cmd,
-      [...yarn.args, '--cwd', 'apps/ui', '-s', 'expo', 'export', '--platform', 'web', '--output-dir', 'dist'],
+      [...yarn.args, '--cwd', 'apps/ui', '-s', 'expo', 'export', '--platform', 'web',
+        '--output-dir', distDir, ...(includeSourceMaps ? ['--source-maps'] : [])],
       {
         cwd: repoRoot,
         env: applyExpoWebModalEnv({
@@ -61,6 +63,7 @@ async function main() {
     version,
     distDir,
     outDir,
+    includeSourceMaps,
   });
 
   console.log(JSON.stringify({ ...result, channel }, null, 2));

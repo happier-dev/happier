@@ -17,6 +17,7 @@ import { applyLegacyResume, writeHostedReleaseStatus } from './run-release-opera
 import { planGraph } from './release-graph.mjs';
 import { runRelease } from './release-runner.mjs';
 import { projectPublicReleaseStatus } from './summarize-release-status.mjs';
+import { awaitHostedRun, readHostedRun } from '../deploy/dispatch-and-await-run.mjs';
 
 const SOURCE_SHA = 'a'.repeat(40);
 const DIGEST = `sha256:${'b'.repeat(64)}`;
@@ -1124,6 +1125,7 @@ test('F4 cancelled hosted origin resumes from the runner checkpoint and reattach
   const completed = await runRelease({
     mode: 'hosted', operationDir: root, admit: () => ({ ...request, resumeNpmProducts: ['cli'] }),
     resume, inspectCandidate: result,
+    inspectHostedRun: async () => ({ status: 'in_progress', conclusion: null }),
     async reattach(run, nodes) {
       assert.deepEqual(run, npmRun);
       assert.deepEqual(nodes.map(({ id }) => id), ['npm:publish']);
@@ -1140,6 +1142,61 @@ test('F4 cancelled hosted origin resumes from the runner checkpoint and reattach
   });
   assert.deepEqual(observed, ['npm:publish', 'terminal:main', 'terminal:latest', 'terminal:issues']);
   assert.equal(completed.terminal, 'complete');
+});
+
+test('F4 a placement run that failed after checkpointing is dispatched under the resumed control', async (t) => {
+  const nodeId = 'mobile:build-android';
+  const operationId = 'rel_stale_placement';
+  const controlSha = 'c'.repeat(40);
+  const origin = originRun({ path: '.github/workflows/release.yml', conclusion: 'failure' });
+  const hostedRun = (id) => ({ id, url: `https://github.com/${REPOSITORY}/actions/runs/${id}` });
+  const stale = hostedRun(RUN_ID + 1);
+  const replacement = hostedRun(RUN_ID + 2);
+  const command = async (args) => {
+    assert.deepEqual(args, ['api', `repos/${REPOSITORY}/actions/runs/${stale.id}`, '--include']);
+    return 'HTTP/2 200 OK\r\n\r\n{"status":"completed","conclusion":"failure"}';
+  };
+  const expected = { repository: REPOSITORY, operationId, channel: 'dev', sourceSha: SOURCE_SHA };
+
+  for (const mode of ['hosted', 'local']) {
+    await t.test(mode, async (t) => {
+      const operationDir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-stale-placement-'));
+      t.after(() => fs.rmSync(operationDir, { recursive: true, force: true }));
+      const run = mode === 'hosted' ? { ...hostedRun(origin.id), name: operationId, controlSha: origin.head_sha, ciRunId: '23' } : undefined;
+      const request = { ...expected, environment: expected.channel, run, ciRunId: '23', controlSha: origin.head_sha };
+      const options = { mode, platform: 'darwin', env: {}, operationDir };
+      await assert.rejects(runRelease({
+        ...options, admit: () => request, admittedNodeIds: [nodeId],
+        dispatch: async (nodes, { onRun }) => {
+          assert.deepEqual(nodes.map(({ id }) => id), [nodeId]);
+          onRun(stale);
+          throw new Error('Coordinator lost its connection');
+        },
+      }), /lost its connection/u);
+      const checkpoint = JSON.parse(fs.readFileSync(path.join(operationDir, 'release-status.json'), 'utf8'));
+      const status = mode === 'hosted' ? (await readHostedReleaseResume({
+        ...expected, runId: origin.id, capture: serveHostedOrigin(t, origin, 'cli-release-operation-dev', checkpoint),
+      })).graph : checkpoint;
+      const resume = resolveReleaseResume({ operationOrigin: true, status, expected });
+      assert.equal(resume.observed[nodeId].result, 'pending');
+      assert.deepEqual(resume.hostedRuns[nodeId], stale);
+
+      const result = await runRelease({
+        ...options, resume, admit: () => ({ ...request, controlSha, run: run && { ...run, ...hostedRun(RUN_ID + 3), controlSha } }),
+        inspectHostedRun: (run) => readHostedRun(run, { repository: REPOSITORY, command }),
+        reattach: (run) => awaitHostedRun(run, { repository: REPOSITORY, command }),
+        dispatch: async (nodes, { admitted, onRun }) => {
+          assert.deepEqual(nodes.map(({ id }) => id), [nodeId]);
+          assert.equal(admitted.controlSha, controlSha);
+          onRun(replacement);
+          return { [nodeId]: { hostedRun: replacement, sourceSha: admitted.sourceSha } };
+        },
+      });
+      assert.equal(result.terminal, 'complete');
+      assert.equal(result.surfaces[0].result, 'success');
+      assert.deepEqual(result.surfaces[0].identity.hostedRun, replacement);
+    });
+  }
 });
 
 test('a migration checkpoint without the release tail or historical aggregate names the refused origin', async (t) => {

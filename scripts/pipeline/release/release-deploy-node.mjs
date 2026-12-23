@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { createGitHubCommand, dispatchAndAwaitRun } from '../deploy/dispatch-and-await-run.mjs';
 import { mintReleaseAppToken } from '../github/mint-release-app-token.mjs';
+import { isPublicDockerNode } from './release-graph.mjs';
 import { verifyLoadedReleaseRevision } from './verify-loaded-release-revision.mjs';
 
 export async function dispatchReleaseDeploy(node, { admitted, out, onRun }, transport) {
@@ -23,12 +24,13 @@ export async function dispatchReleaseDeploy(node, { admitted, out, onRun }, tran
 
 export async function executeDockerNode(node, { admitted, channel, dir, candidate, run, credentials }) {
   const { sourceSha, repository, versions } = admitted;
-  const publicRelease = node.id === 'docker:publish';
+  const publicRelease = isPublicDockerNode(node);
   const services = publicRelease ? '' : node.id === 'docker:hosted-server' ? 'api,worker' : 'ui';
   const imagesFile = join(dir, 'images.json');
   const cwd = await candidate({ archive: true });
-  const buildRelay = publicRelease && Boolean(versions.server);
-  const buildDevBox = publicRelease && Boolean(versions.cli);
+  const products = node.products ?? Object.keys(versions);
+  const buildRelay = publicRelease && products.includes('server');
+  const buildDevBox = publicRelease && products.includes('cli');
   const githubEnv = { ...credentials.env, GH_REPO: repository, GITHUB_OUTPUT: '' };
   await run('docker/publish-images', [
     '--channel', channel, '--sha', sourceSha, '--registries', services === 'api,worker' ? 'ghcr' : 'dockerhub,ghcr',

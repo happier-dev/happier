@@ -31,7 +31,7 @@ test('release consumes the actual Windows source fixture proof independent of re
   assert.equal(projectSourceSuiteReuse(proof, expected).source_contracts_production, '');
   const workflow = await sourceWorkflow();
   assert.equal(workflow.on.workflow_dispatch.inputs.reuse_schtasks.type, 'boolean');
-  assert.equal(workflow.jobs.platform.with.run_self_host_schtasks, "${{ !inputs.reuse_schtasks }}");
+  assert.equal(workflow.jobs.platform.with.run_self_host_schtasks, "${{ inputs.run_platform && !inputs.reuse_schtasks }}");
 });
 
 test('missing, skipped, failed or mismatched Windows source proof preserves release suite execution', async () => {

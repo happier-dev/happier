@@ -195,6 +195,34 @@ test('desktop publication invokes the immutable GitHub release owner with the al
   assert.equal(result.tag, 'ui-desktop-v1.2.3-dev.1');
 });
 
+test('local Mac dev runs the iOS build and submit before dispatching TestFlight', async (t) => {
+  const operationDir = await directory(t);
+  const started = [];
+  const build = { sourceSha, artifact: 'happier.ipa', storeBuild: { easBuildId: '', buildNumber: '79', appVersion: '1.2.3' } };
+  const status = await runRelease({
+    mode: 'local', platform: 'darwin', operationDir,
+    env: { JAVA_HOME: '/jdk17', ANDROID_SDK_ROOT: '/android-sdk' },
+    admit: () => ({ ...request, uiExpoAction: 'native_submit', desktopMode: 'none' }),
+    execute: async ({ id }, { out }) => {
+      started.push(id);
+      if (id === 'mobile:submit-ios') assert.equal(out('mobile:build-ios'), build);
+      return id === 'mobile:build-ios' ? build : { sourceSha };
+    },
+    dispatch: async (nodes, { detach, onRun, out }) => {
+      assert.deepEqual(nodes.map(({ id }) => id), ['mobile:testflight']);
+      assert.equal(detach, true);
+      assert.equal(out('mobile:build-ios'), build);
+      assert.ok(out('mobile:submit-ios'));
+      onRun({ id: 8, url: 'https://github.com/happier-dev/happier/actions/runs/8' });
+      return null;
+    },
+  });
+  assert.ok(started.includes('mobile:build-apk'));
+  assert.ok(started.indexOf('mobile:build-ios') < started.indexOf('mobile:submit-ios'));
+  assert.equal(status.surfaces.find(({ id }) => id === 'mobile:testflight').identity.hostedRun.id, 8);
+  assert.equal(status.terminal, 'complete');
+});
+
 test('dev release can finish with iOS still running and desktop unavailable', async (t) => {
   const operationDir = await directory(t);
   const started = [];
@@ -228,12 +256,33 @@ test('dev release can finish with iOS still running and desktop unavailable', as
   const resumed = await runRelease({
     mode: 'hosted', operationDir, admit: () => ({ ...request, uiExpoAction: 'full', desktopMode: 'build_and_publish' }),
     resume, inspectCandidate: () => null,
+    inspectHostedRun: async () => ({ status: 'in_progress', conclusion: null }),
     dispatch: async (nodes) => Object.fromEntries(nodes.map(({ id }) => [id, { sourceSha }])),
     reattach: async (run) => { reattached.push(run.id); throw new Error('unexpected reattach'); },
   });
   assert.deepEqual(reattached, []);
   assert.equal(resumed.surfaces.find(({ id }) => id === 'mobile:dev-ios').result, 'pending');
   assert.equal(resumed.terminal, 'complete');
+});
+
+test('hosted TestFlight uses the admitted local IPA identity without downloading an artifact', async (t) => {
+  const root = await directory(t);
+  const storeBuild = { easBuildId: '', buildNumber: '79', appVersion: '1.2.3' };
+  const admitted = { ...request, localIosBuild: storeBuild };
+  const node = RELEASE_NODES.find(({ id }) => id === 'mobile:testflight');
+  const result = await executeMobileNode(node, {
+    admitted, dir: root, controlRoot: root, candidate: async () => root,
+    trusted: async () => ({ env: { APP_STORE_CONNECT_PUBLICDEV_EXTERNAL_GROUPS: 'Public' } }),
+    out: () => undefined, artifactDir: () => assert.fail('Unexpected artifact download'),
+    async run(_control, script, args) {
+      assert.equal(script, 'expo/testflight-distribute');
+      const arg = (name) => args[args.indexOf(name) + 1];
+      assert.equal(arg('--build-number'), storeBuild.buildNumber);
+      assert.equal(arg('--app-version'), storeBuild.appVersion);
+      assert.equal(arg('--external-groups'), 'Public');
+    },
+  });
+  assert.deepEqual(result.storeBuild, storeBuild);
 });
 
 test('production only advances after App Store accepts the detached publication request', async (t) => {
@@ -265,11 +314,11 @@ test('production only advances after App Store accepts the detached publication 
   assert.equal(publication.identity.hostedRun.id, 21);
 });
 
-test('production APK uses its own build profile and sends the admitted GitHub notes to publication', async (t) => {
+test('local production APK builds with Expo credentials and publishes with the admitted GitHub notes', async (t) => {
   const operationDir = await directory(t);
   const control = join(operationDir, 'control');
   const log = join(operationDir, 'apk.json');
-  const admitted = { ...request, environment: 'production', uiExpoAction: 'native', desktopMode: 'none',
+  const admitted = { ...request, entry: 'local', environment: 'production', uiExpoAction: 'native', desktopMode: 'none',
     releaseMessage: 'GitHub notes for the exact APK', expoReleaseMessage: 'Short OTA notes',
   };
   const scriptDir = join(control, 'scripts/pipeline/expo');
@@ -280,11 +329,19 @@ test('production APK uses its own build profile and sends the admitted GitHub no
     const args = process.argv.slice(2);
     assert.equal(args[args.indexOf('--platform') + 1], 'android');
     assert.equal(args[args.indexOf('--profile') + 1], 'production-apk');
+    assert.equal(process.env.EXPO_TOKEN, 'fixture-expo');
+    assert.equal(process.env.SENTRY_AUTH_TOKEN, 'fixture-sentry');
+    assert.equal(process.env.GH_REPO, 'happier-dev/happier');
+    assert.equal(process.env.RELEASE_BOT_PRIVATE_KEY, undefined);
+    assert.equal(process.env.MINISIGN_SECRET_KEY, undefined);
+    assert.equal(process.env.GH_TOKEN, undefined);
     writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify({ platform: 'android', mode: 'local' }));
     writeFileSync(args[args.indexOf('--artifact-out') + 1], 'the built APK');
   `);
   await writeFile(join(scriptDir, 'publish-apk-release.mjs'), `
+    import assert from 'node:assert/strict';
     import { readFileSync, writeFileSync } from 'node:fs';
+    assert.equal(process.env.GH_TOKEN, 'fixture-release-token');
     const args = process.argv.slice(2);
     const artifact = args[args.indexOf('--apk-path') + 1];
     writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args, apk: readFileSync(artifact, 'utf8') }));
@@ -292,7 +349,12 @@ test('production APK uses its own build profile and sends the admitted GitHub no
   const artifactDir = (id) => join(operationDir, id.replace(':', '-'));
   const { execute } = createReleaseNodeExecutor({
     controlRoot: control, candidateRoot: async () => control, trustedRoot: async () => control,
-    env: {}, secrets: async () => ({ env: productionAppKeys, secretValues: [] }), artifactDir,
+    env: {}, secrets: async () => ({
+      env: { ...productionAppKeys, EXPO_TOKEN: 'fixture-expo', SENTRY_AUTH_TOKEN: 'fixture-sentry',
+        RELEASE_BOT_PRIVATE_KEY: 'fixture-app-key', MINISIGN_SECRET_KEY: 'fixture-signing-key',
+        GH_REPO: admitted.repository, GH_TOKEN: 'fixture-release-token' },
+      secretValues: [],
+    }), artifactDir,
   });
   const graph = planGraph(admitted);
   const build = await execute(graph.find(({ id }) => id === 'mobile:build-apk'), { admitted });
@@ -301,6 +363,38 @@ test('production APK uses its own build profile and sends the admitted GitHub no
   assert.ok(args.includes(`--release-message=${admitted.releaseMessage}`));
   assert.equal(args[args.indexOf('--target-sha') + 1], sourceSha);
   assert.equal(apk, 'the built APK');
+});
+
+test('production Android APK and AAB builds acquire the shared SDK one at a time', async (t) => {
+  const root = await directory(t);
+  const sharedSdk = join(root, 'sdk-installing');
+  const nativeBuild = join(root, 'scripts/pipeline/expo/native-build.mjs');
+  await mkdir(join(nativeBuild, '..'), { recursive: true });
+  await writeFile(nativeBuild, `
+    import { mkdirSync, rmdirSync, writeFileSync } from 'node:fs';
+    import { setTimeout } from 'node:timers/promises';
+    const args = process.argv.slice(2);
+    const sdk = ${JSON.stringify(sharedSdk)};
+    // Model sdkmanager's shared staging path while installing a missing package.
+    mkdirSync(sdk);
+    await setTimeout(300);
+    rmdirSync(sdk);
+    writeFileSync(args[args.indexOf('--out') + 1], '{}');
+    writeFileSync(args[args.indexOf('--artifact-out') + 1], args[args.indexOf('--profile') + 1]);
+  `);
+  const admitted = { ...request, environment: 'production' };
+  const artifactDir = (id) => join(root, id.replace(':', '-'));
+  const { execute } = createReleaseNodeExecutor({
+    controlRoot: root, candidateRoot: async () => root, trustedRoot: async () => root,
+    env: {}, secrets: async () => ({ env: productionAppKeys, secretValues: [] }), artifactDir,
+  });
+  const ids = ['mobile:build-apk', 'mobile:build-android'];
+  const outputs = await Promise.allSettled(ids.map((id) =>
+    execute(RELEASE_NODES.find((node) => node.id === id), { admitted })));
+  assert.deepEqual(outputs.map((result) => result.status), ['fulfilled', 'fulfilled']);
+  const profiles = await Promise.all(outputs.map(({ value }, index) =>
+    readFile(join(artifactDir(ids[index]), value.artifact), 'utf8')));
+  assert.deepEqual(profiles, ['production-apk', 'production']);
 });
 
 test('production refuses an invalid Google Play credential before spending a native build', async (t) => {

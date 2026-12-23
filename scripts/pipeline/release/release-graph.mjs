@@ -1,9 +1,14 @@
 import { selectsMobileNative, selectsMobileSubmit, shouldPublishUiWeb } from './lib/ui-release-selection.mjs';
-import { planBundleCandidates } from '../tauri/bundle-candidate.mjs';
+import { BUNDLE_CANDIDATE_PLATFORMS } from '../tauri/bundle-candidate.mjs';
 import { CLI_BINARY_TARGETS } from '../../../packages/cli-common/src/componentArtifacts/targets.ts';
 import { formatPublicReleaseChannel, normalizePublicReleaseChannel } from './lib/public-release-rings.mjs';
+import { resolveReleaseValidationPlan } from '../release-validation/resolve-validation-plan.mjs';
 
 const windows = { id: 'shared:windows-launcher', placement: 'windows', trusted: false, deps: [], build: true };
+export const SOURCE_BINARY_SMOKE_NODE_ID = 'shared:source-binary-smoke';
+const sourceBinarySmoke = {
+  id: SOURCE_BINARY_SMOKE_NODE_ID, placement: 'release-source-validation', workflow: 'release-source-validation.yml', trusted: false, deps: [],
+};
 const armPty = { id: 'cli:linux-arm64-pty', placement: 'linux-arm64', trusted: false, deps: [], build: true };
 const builds = CLI_BINARY_TARGETS.map(({ os, arch }) => {
   const target = `${os}-${arch}`;
@@ -28,12 +33,15 @@ const ota = [
     withholdSharedSigningSecrets: true, deps: ['mobile:prepare-ota'] },
 ];
 const apk = [
-  { id: 'mobile:build-apk', placement: 'mobile-android', trusted: true, deps: [] },
+  { id: 'mobile:build-apk', placement: 'mobile-android', trusted: true, deps: [],
+    canRunOnMac: (env) => Boolean(env.JAVA_HOME && (env.ANDROID_HOME || env.ANDROID_SDK_ROOT)) },
   { id: 'mobile:publish-apk', placement: 'linux-release-shared', trusted: true, needsReleaseNotes: true, deps: ['mobile:build-apk'] },
 ];
-const native = ['android', 'ios'].map((platform) => ({
-  id: `mobile:build-${platform}`, platform, placement: `mobile-${platform}`, trusted: true, deps: [],
-}));
+const ios = {
+  id: 'mobile:build-ios', platform: 'ios', placement: 'mobile-ios', trusted: true, deps: [],
+  canRunOnMac: () => true,
+};
+const native = [{ id: 'mobile:build-android', platform: 'android', placement: 'mobile-android', trusted: true, deps: [] }, ios];
 const submit = native.map(({ platform, id }) => ({
   id: `mobile:submit-${platform}`, platform, placement: 'linux-release-shared', trusted: true,
   withholdSharedSigningSecrets: true, deps: [id],
@@ -52,13 +60,13 @@ const devIos = {
 };
 export const devIosNodeIds = (submit) => ['mobile:build-ios', ...(submit ? ['mobile:submit-ios', testflight.id] : [])];
 
-const desktopBuilds = planBundleCandidates({}).buildMatrix.include.map(({ platform_key: platform, os: runner }) => ({
-  id: `desktop:build-${platform}`, platform, runner,
+const desktopBuilds = BUNDLE_CANDIDATE_PLATFORMS.map((platform) => ({
+  id: `desktop:build-${platform}`, platform,
   placement: platform.startsWith('darwin-') ? 'desktop-darwin-build' : `desktop-${platform.split('-')[0]}-build`,
   trusted: false, build: true, deps: [],
 }));
-const desktopFinalizers = desktopBuilds.map(({ id, platform, placement, runner }) => ({
-  id: `desktop:finalize-${platform}`, platform, runner, placement: placement === 'desktop-darwin-build' ? 'darwin' : placement.replace(/-build$/u, ''), trusted: true, deps: [id],
+const desktopFinalizers = desktopBuilds.map(({ id, platform, placement }) => ({
+  id: `desktop:finalize-${platform}`, platform, placement: placement === 'desktop-darwin-build' ? 'darwin' : placement.replace(/-build$/u, ''), trusted: true, deps: [id],
 }));
 const desktopValidation = {
   id: 'desktop:validate', placement: 'linux-untrusted', trusted: false, hosted: true,
@@ -76,7 +84,7 @@ const desktopPromote = {
 const uiReleaseNodes = [...ota, ...apk, ...native, ...submit, testflight, appStore, devIos,
   ...desktopBuilds, ...desktopFinalizers, desktopValidation, desktopPublish, desktopPromote];
 
-function selectUiReleaseNodes(admitted) {
+function selectUiReleaseNodes(admitted, localIos) {
   const dev = admitted.environment === 'dev';
   const devUi = dev && (admitted.deployTargets ?? []).includes('ui');
   const action = admitted.dispatch?.uiExpoAction ?? admitted.uiExpoAction ?? (devUi ? 'full' : 'none');
@@ -84,10 +92,9 @@ function selectUiReleaseNodes(admitted) {
   const completed = admitted.uiCompleted ?? {};
   const buildsNative = selectsMobileNative(action);
   const submits = selectsMobileSubmit(action);
-  return new Set([
+  const selected = [
     ...(!completed.ota && ['ota', 'full'].includes(action) ? ota : []),
     ...(!completed.apk && buildsNative ? apk : []),
-    ...(dev && buildsNative && !completed.nativeIos ? [devIos] : []),
     ...(!dev && buildsNative ? native.filter(({ platform }) =>
       !completed[platform === 'ios' ? 'nativeIos' : 'nativeAndroid']) : []),
     ...(!dev && submits ? submit.filter(({ platform }) =>
@@ -96,7 +103,9 @@ function selectUiReleaseNodes(admitted) {
     ...(!completed.desktop && desktopMode !== 'none' ? [...desktopBuilds, ...desktopFinalizers] : []),
     ...(!completed.desktop && desktopMode === 'build_and_publish'
       ? [...(!dev ? [desktopValidation] : []), desktopPublish, desktopPromote] : []),
-  ].map(({ id }) => id));
+  ].map(({ id }) => id);
+  if (dev && buildsNative && !completed.nativeIos) selected.push(...(localIos ? devIosNodeIds(submits) : [devIos.id]));
+  return new Set(selected);
 }
 
 export const RELEASE_PRODUCT_MANIFESTS = Object.freeze({
@@ -146,7 +155,12 @@ const issues = { id: 'terminal:issues', placement: 'issues', trusted: true, best
 const syncDev = { ...shared('terminal:sync-dev', main.id), withholdSharedSigningSecrets: true };
 
 const hostedImages = { id: 'docker:hosted-server', placement: 'docker', trusted: true, products: ['server'], deps: ['server:validate'] };
-const docker = { id: 'docker:publish', placement: 'docker', trusted: true, deps: [validate.id, 'server:validate'] };
+// The aggregate ID remains readable for operations saved before per-image publication.
+const legacyDocker = { id: 'docker:publish', placement: 'docker', trusted: true, deps: [validate.id, 'server:validate'] };
+const dockerRelay = { id: 'docker:publish-relay', placement: 'docker', trusted: true, products: ['server'], deps: ['server:validate'] };
+const dockerDevBox = { id: 'docker:publish-dev-box', placement: 'docker', trusted: true, products: ['cli'], deps: [validate.id] };
+const publicDockerIds = new Set([legacyDocker.id, dockerRelay.id, dockerDevBox.id]);
+export const isPublicDockerNode = (node) => publicDockerIds.has(node.id);
 const hostedUiImage = { id: 'docker:hosted-ui', placement: 'docker', trusted: true, deps: ['ui-web:validate'] };
 const deployRef = (component) => ({
   id: `deploy:ref-${component}`, placement: 'linux-release-shared', hosted: true, trusted: true, independent: true,
@@ -165,7 +179,7 @@ const cloudflareDeploys = ['website', 'docs'].map((component) => ({
   workflow: `promote-${component}.yml`, trusted: true, independent: true, deps: [],
 }));
 const homebrew = { id: 'homebrew:publish', placement: 'linux-release-shared', hosted: true, trusted: true, products: ['cli'], deps: [promote.id] };
-const deploymentNodes = [docker, hostedImages, hostedUiImage, ...['server', 'ui'].flatMap((component) => [deployRef(component), deploy(component)]), serverRevision, ...cloudflareDeploys, homebrew];
+const deploymentNodes = [legacyDocker, dockerRelay, dockerDevBox, hostedImages, hostedUiImage, ...['server', 'ui'].flatMap((component) => [deployRef(component), deploy(component)]), serverRevision, ...cloudflareDeploys, homebrew];
 
 function deploymentRequested(admitted, component) {
   const facts = admitted.bumpPlan ?? {};
@@ -177,8 +191,32 @@ function deploymentRequested(admitted, component) {
 }
 
 export const RELEASE_NODES = Object.freeze([
-  windows, armPty, ...builds, sign, publish, verify, validate, promote, ...componentNodes, ...uiReleaseNodes, uiAssetBuild, uiAssetPublish, ...deploymentNodes, npm, snapshot, verifyRolling, main, latest, issues, syncDev,
+  sourceBinarySmoke, windows, armPty, ...builds, sign, publish, verify, validate, promote, ...componentNodes, ...uiReleaseNodes, uiAssetBuild, uiAssetPublish, ...deploymentNodes, npm, snapshot, verifyRolling, main, latest, issues, syncDev,
 ].map((node) => Object.freeze({ ...node, deps: Object.freeze(node.deps) })));
+
+export function releaseValidationPlanInputs(request, products) {
+  const { overrides } = request.dispatch ?? {};
+  const risks = request.verificationRisks ?? request.risks;
+  const csv = (suites) => suites.split(',').map((id) => id.trim()).filter(Boolean);
+  return {
+    profileId: request.profile,
+    hasCliCandidate: products.includes('cli'),
+    hasServerCandidate: products.includes('server'),
+    hasPublishedRelayPredecessor: request.environment === 'production',
+    risks: { cliUpgrade: Boolean(risks?.cliUpgrade), sessionContinuity: Boolean(risks?.sessionContinuity),
+      relayUpgrade: Boolean(risks?.relayUpgrade) },
+    includeSuiteIds: csv(request.includeValidationSuites ?? overrides?.includeValidationSuiteIds.join(',') ?? ''),
+    waiveSuiteIds: csv(request.waiveValidationSuites ?? overrides?.waiveValidationSuiteIds.join(',') ?? ''),
+  };
+}
+
+export function canRunReleaseNodeInPlace(node, { mode, platform, env }) {
+  if (node.placement === 'coordinator') return true;
+  if (mode !== 'local' || platform !== 'darwin' || node.hosted) return false;
+  if (node.canRunOnMac) return node.canRunOnMac(env);
+  return node.target !== 'linux-x64'
+    && ['linux-untrusted', 'linux-release-shared', 'darwin', 'desktop-darwin-build'].includes(node.placement);
+}
 
 // Hosted jobs for these placements have read-only tokens and no release secrets.
 const unsignedBuildPlacements = new Set([
@@ -227,14 +265,16 @@ export function resolveReleaseGraphProducts(admitted, resumeNodeIds = admitted.r
   return { channel, dev, products, npmProducts, resumedVersions, rollingComplete, serverDeployRequested };
 }
 
-export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNodeIds } = {}) {
+export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNodeIds, host } = {}) {
   const { channel, dev, products, npmProducts, resumedVersions, rollingComplete, serverDeployRequested } = resolveReleaseGraphProducts(admitted, resumeNodeIds);
   const plansNpm = Object.values(npmProducts).some(Boolean) && !enabled(admitted.resumeNpmComplete);
   const needsLauncher = (products.cli && !resumedVersions.cli) || (products.stack && !resumedVersions.stack)
     || (plansNpm && (npmProducts.cli || npmProducts.stack));
   const resumedIds = resumeNodeIds && new Set(resumeNodeIds);
   if (requestedNodeIds && !resumedIds) throw new Error('[release] --nodes requires a saved operation to resume');
-  const uiIds = selectUiReleaseNodes(admitted);
+  const localIos = dev && host && canRunReleaseNodeInPlace(ios, host);
+  const localDevIosNodes = localIos ? new Set(devIosNodeIds(true)) : new Set();
+  const uiIds = selectUiReleaseNodes(admitted, localIos);
   const facts = admitted.bumpPlan ?? {};
   const serverDeploy = serverDeployRequested && !enabled(facts.resume_deploy_server_complete);
   const uiDeploy = !dev && (products['ui-web'] || enabled(facts.resume_deploy_ui_web_requested))
@@ -248,7 +288,7 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
     return deploymentRequested(admitted, component) && !enabled(facts[`resume_deploy_${component}_complete`]);
   }).map(({ id }) => id);
   const deployIds = new Set([
-    ...(!enabled(facts.resume_docker_complete) && (buildRelay || buildDevBox) ? [docker.id] : []),
+    ...(!enabled(facts.resume_docker_complete) ? [buildRelay && dockerRelay.id, buildDevBox && dockerDevBox.id].filter(Boolean) : []),
     ...(serverDeploy ? [hostedImages.id] : []),
     ...(uiDeploy ? [hostedUiImage.id] : []),
     ...(serverDeploy ? ['deploy:ref-server', 'deploy:server', serverRevision.id] : []),
@@ -259,6 +299,7 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
   const publishesUiAssets = !dev && (products['ui-web'] || uiIds.size > 0);
   const selected = RELEASE_NODES.filter((node) => {
     if (resumedIds) return resumedIds.has(node.id);
+    if (node.id === sourceBinarySmoke.id) return false;
     const [product, phase] = node.id.split(':');
     if (deploymentNodes.some(({ id }) => id === node.id)) return deployIds.has(node.id);
     if (product === 'release-notes') return publishesUiAssets;
@@ -279,30 +320,32 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
   if (resumedIds && selected.length !== resumedIds.size) {
     throw new Error('[release] resume contains unknown node IDs');
   }
+  const smokeConsumers = !dryRun && admitted.profile
+    && (resumedIds?.has(sourceBinarySmoke.id) || !resumedIds && !admitted.sourceBinarySmokeValidated)
+    ? selected.filter((node) => node.workflow === 'release-verify.yml'
+      && resolveReleaseValidationPlan(releaseValidationPlanInputs(admitted, [node.id.split(':')[0]])).run_binary_smoke === 'true')
+    : [];
+  if (!resumedIds && smokeConsumers.length) selected.unshift(sourceBinarySmoke);
   const runnable = dryRun ? selected.filter((node) => canBuildBeforeSourceValidation(node) && node.id !== uiAssetBuild.id) : selected;
   const selectedIds = new Set(runnable.map(({ id }) => id));
   const requiredProducts = runnable.filter((entry) => (!entry.nonBlocking || entry.requiredDispatch)
-    && !(dev && (entry.id === npm.id || entry.id === docker.id || entry.id.startsWith('desktop:')))
+    && !(dev && (entry.id === npm.id || isPublicDockerNode(entry) || entry.id.startsWith('desktop:')))
     && ![snapshot.id, issues.id, verifyRolling.id].includes(entry.id));
   const graph = runnable.map((node) => ({
     ...node,
-    ...(node.id === docker.id ? { products: resumedIds?.has(docker.id)
-      ? admitted.resumeDockerProducts
-      : [buildRelay && 'server', buildDevBox && 'cli'].filter(Boolean),
-      bestEffort: dev,
-    } : {}),
+    ...(isPublicDockerNode(node) ? { bestEffort: dev } : {}),
+    ...(node.id === legacyDocker.id ? { products: admitted.resumeDockerProducts } : {}),
     deps: [
-      ...node.deps.filter((id) => node.id !== docker.id || (id === validate.id
-        ? resumedIds ? admitted.resumeDockerProducts?.includes('cli') : buildDevBox
-        : resumedIds ? admitted.resumeDockerProducts?.includes('server') : buildRelay)),
+      ...node.deps.filter((id) => node.id !== legacyDocker.id || admitted.resumeDockerProducts?.includes(id.split(':')[0])),
       ...(publishesBeforeIssueAdvance(node) ? [snapshot.id] : []),
       ...(needsUiAssets(node) ? [uiAssetPublish.id] : []),
+      ...(smokeConsumers.includes(node) ? [sourceBinarySmoke.id] : []),
       ...(node.id === main.id ? [...deploymentNodes.map(({ id }) => id), uiAssetPublish.id, ...uiReleaseNodes.filter((entry) => !entry.nonBlocking || entry.requiredDispatch).map(({ id }) => id)] : []),
       ...(node.id === issues.id && dev ? requiredProducts.map(({ id }) => id) : []),
     ]
       .filter((id) => selectedIds.has(id) && (node.id !== npm.id || id === snapshot.id || (id === windows.id
         ? npmProducts.cli || npmProducts.stack : npmProducts[id.split(':')[0]]))),
-    ...(dev && node.id.startsWith('desktop:') ? { nonBlocking: true, bestEffort: true } : {}),
+    ...(dev && (node.id.startsWith('desktop:') || localDevIosNodes.has(node.id)) ? { nonBlocking: true, bestEffort: true } : {}),
     ...(node.platform && node.id.startsWith('mobile:build-') && selectedIds.has(`mobile:submit-${node.platform}`)
       ? { storeSubmit: true } : {}),
     ...(node.id === devIos.id ? { devIosSubmit: selectsMobileSubmit(admitted.uiExpoAction

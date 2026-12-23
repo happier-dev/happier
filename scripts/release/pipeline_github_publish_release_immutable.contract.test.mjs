@@ -63,7 +63,15 @@ const replaceAuditedAsset = () => {
 fs.appendFileSync(${JSON.stringify(log)}, 'gh ' + args.join(' ') + '\\n');
 if (args[0] === 'api') {
   if (args[1].includes('/git/ref/tags/')) console.log(${JSON.stringify(existingSha)});
-  else if (args[1].endsWith('/releases/55') && state) {
+  else if (args[1] === 'graphql') {
+    for (const field of ['owner=test', 'name=test', 'tag=cli-v1.2.3-preview.4']) {
+      if (!args.includes(field)) throw new Error('Missing lookup field: ' + field);
+    }
+    const response = process.env.RECOVERY_VIEW_ERROR
+      ? { data: { repository: { release: null } }, errors: [{ message: 'Release lookup unavailable' }] }
+      : { data: { repository: { release: state ? { databaseId: 55 } : null } } };
+    console.log(JSON.stringify(response));
+  } else if (args[1].endsWith('/releases/55') && state) {
     console.log(JSON.stringify({ id: 55, tag_name: 'cli-v1.2.3-preview.4', ...state, assets: assets() }));
     replaceAuditedAsset();
   } else if (args[1].includes('/releases/assets/')) {
@@ -74,7 +82,13 @@ if (args[0] === 'api') {
     save({ ...state, draft: false });
   } else throw new Error('Unexpected gh api call: ' + args.join(' '));
 } else if (args[1] === 'view') {
-  if (!state) process.exit(1);
+  const viewCannotConfirm = process.env.RECOVERY_VIEW_ERROR
+    || (state && process.env.CREATE_LANDED
+      && !fs.readFileSync(${JSON.stringify(log)}, 'utf8').includes('gh api graphql'));
+  if (!state || viewCannotConfirm) {
+    console.error('release not found');
+    process.exit(1);
+  }
   if (args.includes('isDraft')) console.log(state.draft);
   if (args.includes('databaseId')) console.log(55);
   if (args.includes('assets')) {
@@ -88,6 +102,12 @@ if (args[0] === 'api') {
   }
 } else if (args[1] === 'create') {
   if (state) throw new Error('release already exists');
+  const firstCreate = fs.readFileSync(${JSON.stringify(log)}, 'utf8').split('gh release create').length === 2;
+  if (firstCreate && process.env.CREATE_ERROR) {
+    if (process.env.CREATE_LANDED) save({ draft: args.includes('--draft') });
+    console.error(process.env.CREATE_ERROR);
+    process.exit(1);
+  }
   save({ draft: args.includes('--draft') });
 } else if (args[1] === 'download') {
   const name = args[args.indexOf('--pattern') + 1];
@@ -207,6 +227,53 @@ for (const failure of ['FAIL_UPLOAD', 'CORRUPT_UPLOAD']) {
     } finally {
       rmSync(f.root, { recursive: true, force: true });
     }
+  });
+}
+
+for (const createLanded of [false, true]) {
+  test(`immutable release create recovers from HTTP 500 when the draft ${createLanded ? 'exists' : 'is missing'}`, (t) => {
+    const f = fixture();
+    t.after(() => rmSync(f.root, { recursive: true, force: true }));
+    writeFileSync(f.state, 'null');
+    rmSync(join(f.remote, 'archive.tar.gz'));
+    const result = spawnSync(process.execPath, args(f.local), {
+      cwd: repoRoot,
+      env: { ...process.env, GH_REPO: 'test/test', PATH: `${f.bin}:${process.env.PATH ?? ''}`,
+        CREATE_ERROR: 'HTTP 500: Internal Server Error', CREATE_LANDED: createLanded ? '1' : '',
+        HAPPIER_PIPELINE_GH_RELEASE_UPLOAD_RETRY_DELAY_MS: '1' },
+      encoding: 'utf8',
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(f.state, 'utf8')), { draft: false });
+    const commands = readFileSync(f.log, 'utf8').match(/^gh (?:release (?:view|create)|api graphql)/gm);
+    assert.deepEqual(commands?.slice(0, 3), ['gh release view', 'gh release create', 'gh api graphql']);
+    assert.equal(commands?.filter((line) => line === 'gh release create').length, createLanded ? 1 : 2);
+  });
+}
+
+for (const createError of ['HTTP 422: Validation Failed', 'HTTP 500: Internal Server Error']) {
+  test(`immutable release create stops on ${createError} when no recovery is possible`, (t) => {
+    const f = fixture();
+    t.after(() => rmSync(f.root, { recursive: true, force: true }));
+    writeFileSync(f.state, 'null');
+    rmSync(join(f.remote, 'archive.tar.gz'));
+    const result = spawnSync(process.execPath, args(f.local), {
+      cwd: repoRoot,
+      env: { ...process.env, GH_REPO: 'test/test', PATH: `${f.bin}:${process.env.PATH ?? ''}`,
+        CREATE_ERROR: createError, RECOVERY_VIEW_ERROR: '1', HAPPIER_PIPELINE_GH_RELEASE_UPLOAD_RETRY_DELAY_MS: '1' },
+      encoding: 'utf8',
+    });
+
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stderr.includes(createError));
+    const commands = readFileSync(f.log, 'utf8').match(/^gh (?:release (?:view|create|upload)|api graphql)/gm);
+    const expected = ['gh release view', 'gh release create'];
+    if (createError.includes('500')) {
+      assert.match(result.stderr, /Release lookup unavailable/);
+      expected.push('gh api graphql');
+    }
+    assert.deepEqual(commands, expected);
   });
 }
 

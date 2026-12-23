@@ -141,16 +141,16 @@ node scripts/release/release-assets-e2e/desktop-setup.mjs --desktop-artifact <de
   (`PREDECESSOR_SETUP_PARAMS_BY_DESKTOP_TAG` in `desktop-setup-driver.mjs`; 0.2.12 sent
   `{ surface: 'desktop.ui', target: 'thisComputer' }`). An unlisted baseline reuses the newest
   characterized tag whose `buildLocalMachineSetupSystemTaskSpec.ts` and `setupThisComputer.ts`
-  Git objects are byte-identical to its own. This needs immutable desktop tags locally (the CI
-  gate checks out with `fetch-depth: 0`). If neither file pair matches, upgrade is BLOCKED with
-  the tag and files to characterize; missing tag objects also block with fetch guidance.
+  Git objects are byte-identical to its own. The suite fetches missing immutable tags for the
+  predecessor and the characterized releases by exact ref. A shallow checkout fetches them at
+  depth 1. Upgrade is BLOCKED if these objects cannot be fetched or if neither file pair matches.
 - The 0.2.12 predecessor's read-only first-launch inspection acquires its staged CLI, then that
   CLI's public `server set` selects the Docker relay before setup. Both the released hsetup's
   `server current` and its default-following service read the persisted profile. Caller-only URL
   overrides would pair against Docker while leaving the service pointed at the saved cloud relay;
   the harness therefore runs predecessor setup and subsequent observations without those overrides.
 - Requires an x86_64 Linux Docker host. The `desktop:validate` release node runs the suite
-  against the finalized Debian package from `desktop:finalize-linux-x86_64` and the selected
+  from the release control checkout against the finalized Debian package from `desktop:finalize-linux-x86_64` and the selected
   published CLI. The `desktop:publish` node depends on that validation. The validation registry
   owns suite applicability and CLI selection.
   - The upgrade scenario runs for production, which has a pinned predecessor. Other channels

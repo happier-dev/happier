@@ -20,4 +20,7 @@ test('a rerun waits in its own group, so a newer push cannot replace it', () => 
   assert.equal(push, group({ run_attempt: '1', run_id: '21' }));
   assert.notEqual(push, group({ run_attempt: '1', run_id: '20', ref: 'refs/heads/main' }));
   assert.notEqual(push, group({ run_attempt: '2', run_id: '20' }));
+  // Approving a contributor's run counts as attempt 2; a newer push must still replace it.
+  const pullRequest = { event_name: 'pull_request', ref: 'refs/pull/7/merge' };
+  assert.equal(group({ ...pullRequest, run_attempt: '2', run_id: '30' }), group({ ...pullRequest, run_attempt: '1', run_id: '31' }));
 });

@@ -75,9 +75,19 @@ export function formatExecError(error) {
 }
 
 /** @param {unknown} error */
+export function readReleaseHttpStatus(error) {
+  // Read gh's response diagnostic, since the command in error.message can include release notes.
+  const stderr = error instanceof Error && 'stderr' in error ? String(error.stderr ?? '') : '';
+  const status = stderr.match(/\bHTTP(?:\/\S+)?[\s:]+([1-5]\d{2})\b/i)?.[1];
+  return status ? Number(status) : undefined;
+}
+
+/** @param {unknown} error */
 export function isTransientReleaseTransportError(error) {
   if (error instanceof Error && 'code' in error && error.code === 'ETIMEDOUT') return true;
   const raw = formatExecError(error);
+  const status = readReleaseHttpStatus(error);
+  if (status === 502 || status === 503 || status === 504) return true;
   return /error connecting to (?:api\.)?uploads\.github\.com|REFUSED_STREAM|ETIMEDOUT|ECONNRESET|connection reset by peer|socket hang up|Service Unavailable|\bHTTP(?:\/\S+)?[\s:]+50[234]\b/i.test(raw);
 }
 

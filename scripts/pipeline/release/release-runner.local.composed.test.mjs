@@ -68,7 +68,7 @@ test('F1 builds selected CLI targets, leaves npm parallel with CLI promotion, an
   f.finishNpm();
   const status = await f.result;
   assert.equal(f.count(), 1);
-  assert.deepEqual(f.dispatched.sort(), ['issues', 'issues', 'linux-arm64', 'linux-release-shared', 'linux-untrusted', 'npm-oidc', 'release-verify', 'windows']);
+  assert.deepEqual(f.dispatched.sort(), ['issues', 'issues', 'linux-arm64', 'linux-release-shared', 'linux-untrusted', 'npm-oidc', 'release-source-validation', 'release-verify', 'windows']);
   assert.ok(!f.executed.includes('cli:build-linux-x64'), 'the Mac has no native Linux x64 PTY binding');
   assert.ok(f.executed.includes('terminal:main'));
   assert.ok(f.executed.includes('terminal:latest'));
@@ -87,6 +87,84 @@ test('dev finishes with a durable pending npm URL while CLI is already usable', 
   assert.equal(npm.result, 'pending');
   assert.match(npm.identity.hostedRun.url, /github\.com\/happier-dev\/happier\/actions\/runs\/\d+$/u);
   assert.equal(JSON.parse(await readFile(join(f.operationDir, 'release-status.json'))).operationId, operationId);
+});
+
+test('one source smoke overlaps CLI and server verification and gates both rolling promotions', async (t) => {
+  const { runRelease } = await import('./release-runner.mjs');
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-source-smoke-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const events = [];
+  const verified = new Set();
+  let finishSmoke;
+  const smoke = new Promise((resolve) => { finishSmoke = resolve; });
+  const complete = (node) => {
+    events.push(node.id);
+    if (node.id === 'cli:verify' || node.id === 'server:verify') {
+      verified.add(node.id);
+      if (verified.size === 2) finishSmoke();
+    }
+    return { sourceSha };
+  };
+  await runRelease({
+    operationDir, mode: 'local', platform: 'darwin',
+    admit: () => ({ environment: 'dev', profile: 'integrated', sourceSha, controlSha, operationId,
+      ciRunId: '23', repository: 'happier-dev/happier', deployTargets: ['cli', 'server_runner'] }),
+    execute: async (node) => complete(node),
+    dispatch: async (group) => {
+      if (group[0].id === 'shared:source-binary-smoke') {
+        events.push('smoke-started');
+        await smoke;
+      }
+      return Object.fromEntries(group.map((node) => [node.id, complete(node)]));
+    },
+  });
+  assert.equal(events.filter((id) => id === 'smoke-started').length, 1);
+  for (const product of ['cli', 'server']) {
+    const smokeStarted = events.indexOf('smoke-started');
+    const verifiedAt = events.indexOf(`${product}:verify`);
+    const smokePassed = events.indexOf('shared:source-binary-smoke');
+    assert.ok(smokeStarted < verifiedAt && verifiedAt < smokePassed);
+    assert.ok(smokePassed < events.indexOf(`${product}:promote`));
+  }
+});
+
+test('a configured Mac builds the APK locally and feeds it to publication', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-apk-placement-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const { runRelease } = await import('./release-runner.mjs');
+  const env = { JAVA_HOME: '/jdk17', ANDROID_HOME: '/android-sdk' };
+  const cases = [
+    { mode: 'local', env, expected: ['local build', 'local publish'] },
+    { mode: 'local', env: { ANDROID_HOME: env.ANDROID_HOME }, expected: ['mobile-android remote build', 'local publish'] },
+    { mode: 'hosted', env, expected: ['mobile-android remote build', 'linux-release-shared remote publish'] },
+  ];
+  for (const [index, scenario] of cases.entries()) {
+    const steps = [];
+    const artifact = { sourceSha, version: '1.2.3', artifact: 'happier.apk' };
+    const status = await runRelease({
+      mode: scenario.mode, env: scenario.env, platform: 'darwin', operationDir: join(operationDir, String(index)),
+      admittedNodeIds: ['mobile:build-apk', 'mobile:publish-apk'],
+      admit: () => ({ environment: 'dev', profile: 'dev', sourceSha, controlSha, operationId, ciRunId: '23',
+        versions: { mobile: artifact.version } }),
+      execute: async ({ id }, { out }) => {
+        if (id === 'mobile:build-apk') {
+          steps.push('local build');
+          return artifact;
+        }
+        steps.push('local publish');
+        assert.deepEqual(out('mobile:build-apk'), artifact);
+        return { sourceSha, version: artifact.version };
+      },
+      dispatch: async ([node], { out }) => {
+        const build = node.id === 'mobile:build-apk';
+        steps.push(`${node.placement} remote ${build ? 'build' : 'publish'}`);
+        if (!build) assert.deepEqual(out('mobile:build-apk'), artifact);
+        return { [node.id]: artifact };
+      },
+    });
+    assert.deepEqual(steps, scenario.expected);
+    assert.equal(status.terminal, 'complete');
+  }
 });
 
 for (const profile of ['stable', 'hotfix']) {
@@ -125,6 +203,7 @@ test('F4 resumes from the local status projection, reattaches to npm, and does n
     admit: async () => ({ sourceSha, controlSha, operationId, ciRunId: '23', repository, environment: 'production',
       versions: { cli: '1.2.3' }, bumpPlan: { publish_cli: false, publish_cli_binaries: false } }),
     inspectCandidate: async () => ({ version: '1.2.3', tag: 'cli-v1.2.3', sourceSha }),
+    inspectHostedRun: async () => ({ status: 'completed', conclusion: 'success' }),
     reattach: async (run, group) => {
       const [node] = group;
       const saved = observed.surfaces.find(({ id }) => id === node.id);
@@ -183,6 +262,7 @@ test('F4 selected-node resume reattaches to npm and preserves the pending termin
     mode: 'local', platform: 'darwin', operationDir: operation.operationDir, resume,
     admit: async () => ({ sourceSha, controlSha, operationId, ciRunId: '23', repository, environment: 'production', versions: { cli: '1.2.3' } }),
     inspectCandidate: async () => ({ version: '1.2.3', tag: 'cli-v1.2.3', sourceSha }),
+    inspectHostedRun: async () => ({ status: 'in_progress', conclusion: null }),
     reattach: async (run, group) => {
       assert.deepEqual(run, npmRun);
       assert.deepEqual(group.map(({ id }) => id), ['npm:publish']);

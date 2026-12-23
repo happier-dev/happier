@@ -19,7 +19,7 @@ const workflow = (name) => parse(readFileSync(new URL(`../../.github/workflows/$
 
 test('release history jobs omit historical blobs while retaining full trusted history', () => {
   const { jobs } = workflow('release');
-  for (const id of ['hotfix_analysis', 'coordinator']) {
+  for (const id of ['hotfix_analysis', 'coordinator', 'admit_release_node', 'release_node_docker']) {
     const { with: checkout } = jobs[id].steps.find(({ uses }) => uses?.startsWith('actions/checkout@'));
     assert.equal(checkout.filter, 'blob:none', id);
     assert.equal(checkout['fetch-depth'], 0, id);
@@ -49,28 +49,35 @@ test('F2 hosted placements dispatch independently and rolling readback stays in 
   assert.equal(group('server:build'), group('server:build'));
   const coordinatorNodes = RELEASE_NODES.filter((node) => node.placement === 'coordinator');
   assert.deepEqual(coordinatorNodes.map(({ id, trusted }) => [id, trusted]), [['terminal:verify', false]]);
-  assert.deepEqual(release.jobs.coordinator.permissions, { contents: 'read', actions: 'read' });
+  assert.deepEqual(release.jobs.coordinator.permissions, { contents: 'read', actions: 'read', checks: 'read' });
   assert.equal(release.jobs.coordinator.steps.find(({ id }) => id === 'run').env.GH_TOKEN, '${{ github.token }}');
   assert.ok(!release.jobs.coordinator.steps.some(({ name }) => name?.includes('Restore Yarn')));
   for (const placement of new Set(RELEASE_NODES.filter((node) => !node.workflow && node.placement !== 'coordinator').map((node) => node.placement))) {
     const jobs = Object.entries(release.jobs)
-      .filter(([id, job]) => id.startsWith('release_node_') && (
-        job.if?.includes(`inputs.placement == '${placement}'`) || job.if?.includes(JSON.stringify(placement))
-      ))
+      .filter(([id, job]) => id.startsWith('release_node_') && evaluate(job.if, {
+        nodes: '{"ids":"fixture"}', placement,
+      }, {}))
       .map(([, job]) => job);
     assert.equal(jobs.length, 1, placement);
     const [job] = jobs;
     const separate = evaluate(release.jobs.admit_release_node.if,
       { nodes: '{"ids":"fixture"}', placement }, {}, { event_name: 'workflow_dispatch' });
-    assert.equal(Boolean(separate), Boolean(job.needs), placement);
-    if (job.needs) assert.deepEqual(job.needs, ['admit_release_node']);
+    const needsSeparateAdmission = job.environment !== 'release-shared' || Boolean(job.uses);
+    assert.equal(Boolean(separate), needsSeparateAdmission, placement);
+    if (needsSeparateAdmission) assert.deepEqual(job.needs, ['admit_release_node'], placement);
     else {
+      assert.equal(job.needs, undefined, placement);
       const admit = job.steps.findIndex(step => step.id === 'admit');
       const actor = job.steps.findIndex(step => step.uses === './.github/actions/release-actor-guard');
       const run = job.steps.findIndex(step => step.run?.includes('--request'));
       assert.ok(actor >= 0 && actor < admit && admit < run, placement);
+      assert.ok(!job.steps.some(step => step.with?.name === 'admitted-release-node'), placement);
+      const request = job.steps[admit].run.match(/--out ("[^"]+")/u)?.[1];
+      assert.ok(request && job.steps[run].run.includes(`--request ${request}`), placement);
     }
   }
+  assert.equal(evaluate(release.jobs.admit_release_node.if,
+    { nodes: '{"ids":"fixture"}', placement: 'unknown' }, {}, { event_name: 'workflow_dispatch' }), false);
   assert.ok(release.jobs.admit_release_node.steps.some((step) => step.uses?.endsWith('/release-actor-guard')));
   for (const [, output] of JSON.stringify(release.jobs).matchAll(/needs\.admit_release_node\.outputs\.(\w+)/gu)) {
     assert.ok(Object.hasOwn(release.jobs.admit_release_node.outputs, output), `undeclared release node output: ${output}`);
@@ -223,21 +230,17 @@ test('stable terminal issue writes use the hosted issue-label identity after npm
   assert.equal(writer.environment, 'release-shared');
 });
 
-test('the release-shared placement requests workflows write for branch and deploy refs without exposing the App key', () => {
+test('the release-shared placement can create refs and tags without exposing the App key', () => {
   const { steps } = workflow('release').jobs.release_node_linux_release_shared;
   const token = steps.find(({ id }) => id === 'app_token');
   const runner = steps.find((step) => step.env?.GH_TOKEN === '${{ steps.app_token.outputs.token }}');
   assert.equal(token.with.repositories, '${{ github.event.repository.name }}');
-  for (const [ids, workflowWriter, permission] of [
-    ['terminal:main', true, 'write'], ['terminal:sync-dev', true, 'write'],
-    ['deploy:ref-server', true, 'write'], ['server:publish', false, ''],
-  ]) {
-    const inputs = { placement: 'linux-release-shared', nodes: JSON.stringify({ ids }) };
-    const steps = { admit: { outputs: { workflow_writer: String(workflowWriter), cross_repo_app: 'false' } } };
-    assert.equal(evaluate(token.with['permission-workflows'], inputs, {}, {}, steps), permission, ids);
-    const secrets = { RELEASE_BOT_PRIVATE_KEY: 'secret-fixture' };
-    assert.equal(evaluate(runner.env.RELEASE_BOT_PRIVATE_KEY, inputs, {}, {}, steps, {}, {}, secrets), '', ids);
-  }
+  // Every publisher here creates a ref or a tag on a source that can be older than the branch tip.
+  assert.equal(token.with['permission-workflows'], 'write');
+  const inputs = { placement: 'linux-release-shared', nodes: JSON.stringify({ ids: 'server:publish' }) };
+  const secrets = { RELEASE_BOT_PRIVATE_KEY: 'secret-fixture' };
+  const admitted = { admit: { outputs: { cross_repo_app: 'false' } } };
+  assert.equal(evaluate(runner.env.RELEASE_BOT_PRIVATE_KEY, inputs, {}, {}, admitted, {}, {}, secrets), '');
 });
 
 test('a dispatched CLI verification records a false verdict when a selected suite has no evidence', (t) => {
@@ -317,11 +320,12 @@ test('parallel CLI, desktop, APK and OTA chains keep their active release runner
   assert.equal(new Set(held.values()).size, reserved.size);
 });
 
-test('the dev iOS dispatcher and shared workers restore Yarn downloads for candidate installs', () => {
+test('the shared worker restores Yarn downloads when an admitted node needs dependencies', () => {
   const { steps } = workflow('release').jobs.release_node_linux_release_shared;
   const restore = steps.find((step) => step.uses === './.github/actions/install-yarn-dependencies');
   assert.equal(restore?.with['restore-only'], 'true');
-  for (const placement of ['dev-ios', 'linux-release-shared']) {
-    assert.equal(evaluate(restore.if ?? '${{ true }}', { placement }), true);
+  for (const needsYarn of ['true', 'false']) {
+    assert.equal(evaluate(restore.if ?? '${{ true }}', {}, {}, {}, { admit: { outputs: { needs_yarn: needsYarn } } }),
+      needsYarn === 'true');
   }
 });

@@ -13,7 +13,7 @@ import { resolveSourceBumpPlan } from './resolve-bump-plan.mjs';
 import { RELEASE_PRODUCT_MANIFESTS, resolveReleaseGraphProducts } from './release-graph.mjs';
 import { releaseTargets } from './component-registry.mjs';
 import { selectsMobileNative } from './lib/ui-release-selection.mjs';
-import { resolveDevReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
+import { findNonForwardDevSource, resolveDevReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
 import { resolvePublishedCandidate, validateCandidateVersions } from './verify-release-candidate-identity.mjs';
 import { admitPreparedHotfix, assertCliCiWaiver, resolveReleaseCiWaiver, validateReleaseDispatchFromEnvironment, validateReleaseEntryInputs, validateReleaseOverrideReason } from './validate-release-dispatch.mjs';
 import { isCiRunPending, readPendingOrSuccessfulCanonicalCiRun, requiredReleaseCiLanes, verifyCanonicalCiEvidence } from './verify-existing-ci.mjs';
@@ -112,7 +112,7 @@ function assertNoHostedCoordinator(repository, environment) {
 }
 
 async function admitExactRelease(input, {
-  dispatchSourceValidation, deferSourceEvidence = false, unsignedBuildOnly = false, devPlanningRefs,
+  dispatchSourceValidation, deferSourceEvidence = false, unsignedBuildOnly = false, devPlanningRefs, canonicalCiRunnerRetry,
 } = {}) {
   const { entry, repository, environment, sourceSha, repoRoot, controlSha } = input;
   const ciRunId = String(input.ciRunId ?? '');
@@ -174,15 +174,10 @@ async function admitExactRelease(input, {
   });
   if (dev && !nodeIngress) {
     const { head, rollingSources } = devPlanningRefs ?? resolveDevReleasePlanningRefs(repoRoot);
-    for (const sha of new Set(rollingSources.filter(Boolean))) {
-      if (sha === source.sha) continue;
-      try {
-        execFileSync('git', ['merge-base', '--is-ancestor', sha, source.sha], { cwd: repoRoot, stdio: 'pipe' });
-      } catch (error) {
-        if (error.status !== 1) throw error;
-        throw new Error(`[release] refusing a non-forward dev promotion from ${sha} to ${source.sha}`);
-      }
-    }
+    const nonForward = devPlanningRefs?.forwardSource === source.sha
+      ? undefined
+      : findNonForwardDevSource(repoRoot, source.sha, rollingSources);
+    if (nonForward) throw new Error(`[release] refusing a non-forward dev promotion from ${nonForward} to ${source.sha}`);
     const baseline = rollingSources.at(-1) ?? execFileSync('git', ['rev-list', '--max-parents=0', source.sha], {
       cwd: repoRoot, encoding: 'utf8',
     }).trim().split('\n').at(-1);
@@ -197,7 +192,7 @@ async function admitExactRelease(input, {
     releaseKind: hotfix ? 'hotfix' : environment,
     sourceProfile, requiredLanes: requiredReleaseCiLanes(input.profile), requiredGates: input.requiredGates,
   };
-  const pinnedDev = dev && (!input.inputs || input.inputs.source_ref || input.resumeNodeIds);
+  const pinnedDev = dev && (!input.inputs || input.nightly || input.inputs.source_ref || input.resumeNodeIds);
   const allowPendingCi = (hotfix || pinnedDev) && (nodeIngress ? unsignedBuildOnly : deferSourceEvidence);
   const ciRun = !ciWaiver && allowPendingCi
     ? readPendingOrSuccessfulCanonicalCiRun(ciExpected) : undefined;
@@ -314,7 +309,7 @@ async function admitExactRelease(input, {
     const run = { id: Number(ciRunId), url: `https://github.com/${repository}/actions/runs/${ciRunId}` };
     return { ...request, verifySource: async () => {
       console.log(`[release] Canonical CI ${run.url}`);
-      await awaitHostedRun(run, { repository });
+      await awaitHostedRun(run, { repository, runnerRetry: canonicalCiRunnerRetry });
       // Re-read the completed run and its artifact through the strict verifier.
       const evidence = await startSourceValidation(await verifyCanonicalCiEvidence(ciExpected));
       return evidence.verifySource ? evidence.verifySource() : evidence;

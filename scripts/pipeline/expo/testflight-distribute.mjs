@@ -45,39 +45,36 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function readNonNegativeInteger(value, fallback) {
-  const parsed = Number.parseInt(String(value ?? '').trim(), 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+function readProcessingState(build) {
+  const state = String(build?.attributes?.processingState ?? '').trim();
+  if (['FAILED', 'INVALID'].includes(state)) {
+    fail(`App Store Connect build ${build.id} is not distributable (processingState=${state}).`);
+  }
+  return state;
 }
 
-async function resolveBuildForDistribution({ request, ascAppId, buildNumber, appVersion, waitProcessing, timeoutSeconds }) {
-  const deadline = Date.now() + timeoutSeconds * 1000;
+function waitForAscProcessing(deadline) {
+  return sleep(Math.max(0, Math.min(30_000, deadline - Date.now())));
+}
+
+async function resolveBuildForDistribution({ request, ascAppId, buildNumber, appVersion, waitProcessing, deadline }) {
   while (true) {
     const build = await resolveAscBuildIdentity({ request, ascAppId, buildNumber, appVersion });
-    const match = build ? {
-      build,
-      buildId: String(build.id ?? '').trim(),
-      processingState: String(build.attributes?.processingState ?? '').trim(),
-    } : null;
-    if (match && (!waitProcessing || match.processingState === 'VALID')) {
-      return match.build;
-    }
-    if (match && ['FAILED', 'INVALID'].includes(match.processingState)) {
-      fail(`App Store Connect build ${match.buildId} is not distributable (processingState=${match.processingState}).`);
-    }
+    const state = readProcessingState(build);
+    if (state === 'VALID') return build;
     if (!waitProcessing || Date.now() >= deadline) {
       fail(
-        match
-          ? `Timed out waiting for App Store Connect build ${match.buildId} to finish processing (last state: ${match.processingState || 'unknown'}).`
+        build
+          ? `App Store Connect build ${build.id} is not ready for TestFlight (processingState=${state || 'unknown'}).`
           : `Unable to find App Store Connect build for build_number=${buildNumber}${appVersion ? ` app_version=${appVersion}` : ''}.`,
       );
     }
     console.log(
-      match
-        ? `[pipeline] waiting for App Store Connect build ${match.buildId} processingState=${match.processingState || 'unknown'}`
+      build
+        ? `[pipeline] waiting for App Store Connect build ${build.id} processingState=${state || 'unknown'}`
         : `[pipeline] waiting for App Store Connect build build_number=${buildNumber}${appVersion ? ` app_version=${appVersion}` : ''}`,
     );
-    await sleep(30_000);
+    await waitForAscProcessing(deadline);
   }
 }
 
@@ -105,93 +102,80 @@ async function resolveExternalGroups({ request, ascAppId, externalGroupNames }) 
   });
 }
 
-async function reconcileGroupAttachment({ request, ascAppId, buildId, groupId }) {
-  const currentBuild = await request({
-    url: buildAscBaseUrl(`/v1/builds/${buildId}?include=betaGroups`),
-  });
-  const currentGroupIds = new Set(
-    (Array.isArray(currentBuild?.data?.relationships?.betaGroups?.data)
-      ? currentBuild.data.relationships.betaGroups.data
-      : [])
-      .map((entry) => String(entry?.id ?? '').trim())
-      .filter(Boolean),
-  );
-  if (currentGroupIds.has(groupId)) return { attached: true, groupExists: true };
-
-  const currentGroups = await ascListAll({
-    request,
-    url: buildAscBaseUrl(`/v1/apps/${ascAppId}/betaGroups?limit=200`),
-  });
-  return {
-    attached: false,
-    groupExists: currentGroups.some((group) => String(group?.id ?? '').trim() === groupId),
-  };
+function isAttachedToGroup(build, groupId) {
+  const groups = build?.relationships?.betaGroups?.data;
+  return Array.isArray(groups) && groups.some((group) => String(group?.id ?? '').trim() === groupId);
 }
 
-async function attachBuildToGroups({ request, ascAppId, build, groups }) {
-  const existingGroupIds = new Set(
-    (Array.isArray(build?.relationships?.betaGroups?.data) ? build.relationships.betaGroups.data : [])
-      .map((entry) => String(entry?.id ?? '').trim())
-      .filter(Boolean),
-  );
-  const buildId = String(build?.id ?? '').trim();
-  const maxAttempts = 4;
-  const retryDelayMs = readNonNegativeInteger(
-    process.env.HAPPIER_TESTFLIGHT_ATTACHMENT_RETRY_DELAY_MS,
-    5_000,
-  );
+async function readBuildForAttachment({ request, buildId }) {
+  try {
+    const response = await request({ url: buildAscBaseUrl(`/v1/builds/${buildId}?include=betaGroups`) });
+    return response?.data;
+  } catch (error) {
+    if (!(error instanceof AscApiError) || error.status !== 404) throw error;
+    // Apple can expose the build in the collection before the individual resource is ready.
+    return null;
+  }
+}
 
+async function attachBuildToGroups({ request, ascAppId, build, groups, waitProcessing, deadline }) {
+  const buildId = String(build?.id ?? '').trim();
   for (const group of groups) {
     const groupId = String(group?.id ?? '').trim();
-    if (!groupId || existingGroupIds.has(groupId)) continue;
+    if (!groupId || isAttachedToGroup(build, groupId)) continue;
     const groupLabel = String(group?.attributes?.name ?? '').trim() || groupId;
+    let attachmentError;
     try {
       await request({
         method: 'POST',
         url: buildAscBaseUrl(`/v1/betaGroups/${groupId}/relationships/builds`),
-        body: {
-          data: [{ type: 'builds', id: buildId }],
-        },
+        body: { data: [{ type: 'builds', id: buildId }] },
       });
       console.log(`[pipeline] attached build ${buildId} to TestFlight group ${groupLabel}`);
       continue;
     } catch (error) {
       if (!(error instanceof AscApiError) || error.status !== 404) throw error;
-      const state = await reconcileGroupAttachment({ request, ascAppId, buildId, groupId });
-      if (state.attached) {
-        console.log(`[pipeline] confirmed build ${buildId} is already attached to TestFlight group ${groupLabel}`);
-        continue;
-      }
-      if (!state.groupExists) throw error;
+      attachmentError = error;
     }
 
-    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      try {
-        console.log(
-          `[pipeline] retrying TestFlight group attachment through build relationship after state reconciliation ` +
-          `(group=${groupLabel}, attempt=${attempt}/${maxAttempts})`,
-        );
-        await request({
-          method: 'POST',
-          url: buildAscBaseUrl(`/v1/builds/${buildId}/relationships/betaGroups`),
-          body: {
-            data: [{ type: 'betaGroups', id: groupId }],
-          },
-        });
-        console.log(`[pipeline] attached build ${buildId} to TestFlight group ${groupLabel}`);
+    let checkGroup = true;
+    while (true) {
+      const currentBuild = await readBuildForAttachment({ request, buildId });
+      if (isAttachedToGroup(currentBuild, groupId)) {
+        console.log(`[pipeline] confirmed build ${buildId} is already attached to TestFlight group ${groupLabel}`);
         break;
-      } catch (error) {
-        const state = await reconcileGroupAttachment({ request, ascAppId, buildId, groupId });
-        if (state.attached) {
-          console.log(`[pipeline] confirmed build ${buildId} is already attached to TestFlight group ${groupLabel}`);
-          break;
-        }
-        const transient = error instanceof AscApiError && (
-          [404, 408, 425, 429].includes(error.status) || error.status >= 500
-        );
-        if (!state.groupExists || !transient || attempt === maxAttempts) throw error;
-        await sleep(retryDelayMs);
       }
+      if (checkGroup) {
+        const currentGroups = await ascListAll({ request, url: buildAscBaseUrl(`/v1/apps/${ascAppId}/betaGroups?limit=200`) });
+        if (!currentGroups.some((entry) => String(entry?.id ?? '').trim() === groupId)) throw attachmentError;
+        checkGroup = false;
+      }
+      const state = readProcessingState(currentBuild);
+      if (state === 'VALID' && Date.now() < deadline) {
+        try {
+          await request({
+            method: 'POST',
+            url: buildAscBaseUrl(`/v1/builds/${buildId}/relationships/betaGroups`),
+            body: { data: [{ type: 'betaGroups', id: groupId }] },
+          });
+          console.log(`[pipeline] attached build ${buildId} to TestFlight group ${groupLabel}`);
+          break;
+        } catch (error) {
+          if (!(error instanceof AscApiError)) throw error;
+          attachmentError = error;
+          const transient = [404, 408, 425, 429].includes(error.status) || error.status >= 500;
+          if (!transient || !waitProcessing || Date.now() >= deadline) {
+            if (!isAttachedToGroup(await readBuildForAttachment({ request, buildId }), groupId)) throw error;
+            console.log(`[pipeline] confirmed build ${buildId} is already attached to TestFlight group ${groupLabel}`);
+            break;
+          }
+          checkGroup = true;
+        }
+      }
+      if (!waitProcessing || Date.now() >= deadline) throw attachmentError;
+      // A VALID build may still return 404 on the relationship route while Apple publishes it.
+      console.log(`[pipeline] waiting to attach build ${buildId} to TestFlight group ${groupLabel} (processingState=${state || 'unknown'})`);
+      await waitForAscProcessing(deadline);
     }
   }
 }
@@ -297,15 +281,16 @@ async function main() {
   }
   if (validateGroupsOnly) return;
 
+  const deadline = Date.now() + timeoutSeconds * 1000;
   const build = await resolveBuildForDistribution({
     request,
     ascAppId,
     buildNumber,
     appVersion,
     waitProcessing,
-    timeoutSeconds,
+    deadline,
   });
-  await attachBuildToGroups({ request, ascAppId, build, groups });
+  await attachBuildToGroups({ request, ascAppId, build, groups, waitProcessing, deadline });
   await ensureBetaReviewSubmission({
     build,
     submitBetaReview,

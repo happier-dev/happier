@@ -208,10 +208,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ inputs.artifact_namespace != '' && format('-{0}', inputs.artifact_namespace) || '' }}${{ github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '' }}
+  group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ inputs.artifact_namespace != '' && format('-{0}', inputs.artifact_namespace) || '' }}${{ github.run_attempt > 1 && github.event_name != 'pull_request' && format('-rerun-{0}', github.run_id) || '' }}
   # A running push CI always finishes so a busy branch still gets a result. GitHub keeps
   # one pending run per group, so a newer push replaces only the waiting run.
-  # A rerun gets its own group: a replaced rerun creates no jobs and can't be retried.
+  # A push rerun gets its own group: a replaced rerun creates no jobs and can't be retried.
+  # Pull requests keep theirs: approving a contributor's run already counts as attempt 2, and a
+  # newer push must still cancel it.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -252,15 +254,15 @@ jobs:
       build_smoke_ui_web: ${{ steps.build_smoke.outputs.ui_web }}
       build_smoke_website: ${{ steps.build_smoke.outputs.website }}
       build_smoke_docs: ${{ steps.build_smoke.outputs.docs }}
-      run_ui_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.ui_e2e == 'true' || steps.affected.outputs.run_ui_e2e == 'true' ) }}
+      run_ui_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.ui_e2e == 'true' || steps.unmatched.outputs.run_ui_e2e == 'true' || steps.affected.outputs.run_ui_e2e == 'true' ) }}
       run_network_transfer: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'pull_request' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.network_transfer == 'true'))) }}
       run_server_db_contract: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.server_db_contract == 'true' ) }}
-      run_release_contracts: ${{ (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/')) || steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.release_contracts == 'true' ) }}
+      run_release_contracts: ${{ steps.unmatched.outputs.run_release_contracts == 'true' || steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.release_contracts == 'true' ) }}
       run_installers_smoke: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.installers_smoke == 'true' ) }}
       run_binary_smoke: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.binary_smoke == 'true' ) }}
-      run_cli_daemon_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.cli_daemon_e2e == 'true' ) }}
-      run_e2e_core: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_e2e_core == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.e2e_core == 'true' )) }}
-      run_typecheck: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_typecheck == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.typecheck == 'true' )) }}
+      run_cli_daemon_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.cli_daemon_e2e == 'true' || steps.unmatched.outputs.run_cli_daemon_e2e == 'true' ) }}
+      run_e2e_core: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_e2e_core == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.e2e_core == 'true' || steps.unmatched.outputs.run_e2e_core == 'true' )) }}
+      run_typecheck: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_typecheck == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.typecheck == 'true' || steps.unmatched.outputs.run_typecheck == 'true' )) }}
     steps:
       - name: Checkout
         if: ${{ !inputs.select_jobs_explicitly }}
@@ -290,7 +292,7 @@ jobs:
 
       - name: Validate notes and version metadata against the exact checked baseline
         id: notes
-        if: ${{ !inputs.select_jobs_explicitly && github.event_name == 'push' && github.run_attempt == 1 }}
+        if: ${{ !inputs.select_jobs_explicitly && github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/') && github.run_attempt == 1 }}
         env:
           GH_TOKEN: ${{ github.token }}
           CI_BASE_SHA: ${{ github.event.before }}
@@ -318,7 +320,7 @@ jobs:
         uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         with:
           base: ${{ steps.hotfix_base.outputs.base_sha || steps.affected.outputs.affected_base_sha }}
-          ref: ${{ steps.affected.outputs.affected_base_sha && github.sha || '' }}
+          ref: ${{ (steps.hotfix_base.outputs.base_sha || steps.affected.outputs.affected_base_sha) && github.sha || '' }}
           list-files: json
           filters: |
             changed:
@@ -474,6 +476,7 @@ jobs:
         id: unmatched
         if: ${{ !inputs.select_jobs_explicitly }}
         env:
+          CI_PUSH_BRANCH: ${{ github.event_name == 'push' && github.ref_name || '' }}
           CHANGED_PATHS_JSON: ${{ steps.changes.outputs.changed_files }}
           DOCUMENTATION_PATHS_JSON: ${{ steps.changes.outputs.documentation_files }}
           CLASSIFIED_PATHS_ALL: ${{ steps.changes.outputs.all_files }}
@@ -1648,9 +1651,7 @@ jobs:
     if: ${{ !cancelled() && ((inputs.select_jobs_explicitly && inputs.run_installers_smoke) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_installers_smoke == 'true')) && (needs.build-cli.result == 'success' || needs.build-cli.result == 'skipped') }}
     needs: [ci_plan, build-cli]
     name: Installer Smoke (macOS)
-    # Match the ARM64 image that runs packaged CLI source validation. This smoke
-    # needs the installer runtime and does not compile an iOS app.
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 25
     env:
       INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'dev' }}
@@ -3386,6 +3387,7 @@ jobs:
             -sdk iphonesimulator -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/native-derived-data" \
+            -showBuildTimingSummary \
             build CODE_SIGNING_ALLOWED=NO
 
       - name: Save iOS native build inputs
@@ -3555,7 +3557,7 @@ jobs:
           const candidates = [
             ...lanes.filter(({ result }) => result !== 'success' && result !== 'skipped').map((lane) => (
               lane.result === 'abandoned'
-                ? { ...lane, reason: 'GitHub abandoned this job before it could report a result. Check the job annotations and rerun failed jobs for this commit.' }
+                ? { ...lane, reason: 'GitHub abandoned this job before it could report a result. Check the job annotations and rerun this job for this commit.' }
                 : lane
             )),
             ...requestedSkips,

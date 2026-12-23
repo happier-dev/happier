@@ -1,7 +1,7 @@
 // @ts-check
 
 import { execFileSync } from 'node:child_process';
-import { copyFile, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -371,33 +371,6 @@ async function inspectAndVerifyCandidate({ directory, sourceTag, expectedProduct
   return inspected;
 }
 
-async function auditDownloadedAssetDirectory({
-  directory,
-  expectedDir,
-  assetPlan,
-  sourceTag,
-  expectedProduct,
-  expectedVersion,
-  publicKey,
-}) {
-  const signedDestination = await mkdtemp(join(tmpdir(), 'happier-visible-release-signed-audit-'));
-  try {
-    for (const { name, sourceName } of assetPlan) {
-      if (name === sourceName) await copyFile(join(directory, name), join(signedDestination, name));
-    }
-    await inspectAndVerifyCandidate({
-      directory: signedDestination,
-      sourceTag,
-      expectedProduct,
-      expectedVersion,
-      publicKey,
-    });
-    await assertAssetPlanEqual(expectedDir, directory, assetPlan);
-  } finally {
-    await rm(signedDestination, { recursive: true, force: true });
-  }
-}
-
 async function auditReleaseById({
   repo,
   releaseId,
@@ -405,10 +378,6 @@ async function auditReleaseById({
   expectedDraft,
   expectedDir,
   assetPlan,
-  sourceTag,
-  expectedProduct,
-  expectedVersion,
-  publicKey,
   env,
 }) {
   const snapshot = readReleaseSnapshotById(run, { repo, releaseId, env, dryRun: false });
@@ -432,9 +401,7 @@ async function auditReleaseById({
     const destination = await mkdtemp(join(tmpdir(), 'happier-visible-release-audit-'));
     try {
       await downloadReleaseAssetsById({ repo, assets: snapshot.assets, destination, env, dryRun: false });
-      await auditDownloadedAssetDirectory({
-        directory: destination, expectedDir, assetPlan, sourceTag, expectedProduct, expectedVersion, publicKey,
-      });
+      await assertAssetPlanEqual(expectedDir, destination, assetPlan);
     } finally {
       await rm(destination, { recursive: true, force: true });
     }
@@ -601,10 +568,6 @@ async function main() {
           expectedDraft: false,
           expectedDir: sourceDir,
           assetPlan,
-          sourceTag,
-          expectedProduct,
-          expectedVersion,
-          publicKey,
           env: ghEnv,
         });
         alreadyExact = true;
@@ -682,7 +645,7 @@ async function main() {
       }));
       await auditReleaseById({
         repo, releaseId: draftReleaseId, expectedTag: stagingTag, expectedDraft: true,
-        expectedDir: sourceDir, assetPlan, sourceTag, expectedProduct, expectedVersion, publicKey, env: ghEnv,
+        expectedDir: sourceDir, assetPlan, env: ghEnv,
       });
     } else {
       console.log(`[dry-run] upload every verified asset from ${sourceTag} to staging release ${stagingTag}`);

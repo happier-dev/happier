@@ -1,6 +1,72 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+test('reruns a confirmed hosted acquisition failure once and keeps real job failures terminal', async (t) => {
+  const { awaitHostedRun, dispatchAndAwaitRun, HostedRunFailedError } = await import('./dispatch-and-await-run.mjs');
+  const repository = 'happier-dev/happier';
+  const unacquired = {
+    id: 42, run_id: 123, status: 'completed', conclusion: 'cancelled',
+    runner_id: 0, steps: [], check_run_url: 'https://api.github.com/repos/happier-dev/happier/check-runs/42',
+  };
+  const reportFailure = {
+    name: 'CI result summary (all lanes)', conclusion: 'failure', runner_id: 17,
+    steps: [
+      { name: 'Collect every lane conclusion', conclusion: 'failure' },
+      { name: 'Upload machine-readable CI summary', conclusion: 'success' },
+    ],
+  };
+  const cases = [
+    { name: 'release build succeeds on its second attempt', success: true },
+    { name: 'second attempt also abandons the runner', secondConclusion: 'failure' },
+    { name: 'CI reporter re-runs with its installer', reporter: reportFailure, success: true },
+    { name: 'an ordinary failure stays red', jobs: [{ ...unacquired, conclusion: 'failure', runner_id: 8, steps: [{ name: 'Smoke' }] }] },
+    { name: 'a cancelled job that started stays red', jobs: [{ ...unacquired, runner_id: 8, steps: [{ name: 'Smoke' }] }] },
+    { name: 'manual cancellation with no runner stays red', annotations: [] },
+    { name: 'a real failure next to the no-runner job stays red', jobs: [unacquired, { ...reportFailure, name: 'Installer Smoke (Windows)' }], reporter: reportFailure },
+    { name: 'a completed run already at attempt two stays red', startAttempt: 2 },
+    { name: 'a refused rerun keeps the original terminal outcome', denyRerun: true },
+  ];
+  for (const fixture of cases) await t.test(fixture.name, async () => {
+    let reruns = 0;
+    let attempt = fixture.startAttempt ?? 1;
+    let readSecondAttempt = false;
+    const jobs = fixture.jobs ?? [unacquired, ...(fixture.reporter ? [fixture.reporter] : [])];
+    const command = async (args, body) => {
+      if (body) return '{"workflow_run_id":123}';
+      const path = args.at(-1);
+      if (path.endsWith('/actions/jobs/42/rerun')) {
+        reruns++;
+        if (fixture.denyRerun) throw new Error('HTTP 403');
+        attempt = 2;
+        return '';
+      }
+      if (args.some((arg) => arg.includes('/attempts/1/jobs'))) return JSON.stringify([{ jobs }]);
+      readSecondAttempt ||= args.some((arg) => arg.endsWith('/actions/runs/123/attempts/2'));
+      const conclusion = attempt === 2 && reruns ? fixture.secondConclusion ?? 'success' : 'failure';
+      return JSON.stringify({ status: 'completed', conclusion, run_attempt: attempt });
+    };
+    const options = {
+      repository, command,
+      runnerRetry: {
+        readChecks: async (args) => {
+          assert.ok(args.some((arg) => arg.includes('/check-runs/42/annotations')));
+          return JSON.stringify([fixture.annotations ?? [
+            { message: 'The job was not acquired by Runner of type hosted even after multiple attempts' },
+          ]]);
+        },
+        ...(fixture.reporter && { ciSummary: true, resolveRerunCommand: async () => command }),
+      },
+    };
+    const result = fixture.reporter
+      ? awaitHostedRun({ id: 123, url: `https://github.com/${repository}/actions/runs/123` }, options)
+      : dispatchAndAwaitRun('release.yml', { nodes: 'desktop:build-darwin-aarch64' }, { ...options, ref: 'dev' });
+    if (fixture.success) assert.equal((await result).conclusion, 'success');
+    else await assert.rejects(result, (error) => error instanceof HostedRunFailedError && error.conclusion === 'failure');
+    assert.equal(reruns, fixture.success || fixture.secondConclusion || fixture.denyRerun ? 1 : 0);
+    assert.equal(readSecondAttempt, Boolean(fixture.success || fixture.secondConclusion));
+  });
+});
+
 test('dispatch acknowledges the exact run before waiting and uses its terminal conclusion', async () => {
   const { dispatchAndAwaitRun } = await import('./dispatch-and-await-run.mjs');
   const calls = [];

@@ -67,7 +67,7 @@ export async function executeDesktopNode(node, {
       ], { cwd, env, secretValues: [ephemeralPassword] });
       await runTauri('build-updater-artifacts', [
         '--environment', environment, '--build-version', version, '--tauri-target', tauriTarget, '--bundle-only',
-      ], { env: { ...env, APPLE_SIGNING_IDENTITY: signingIdentity, TAURI_BUNDLER_DMG_IGNORE_CI: 'true',
+      ], { env: { ...env, APPLE_SIGNING_IDENTITY: signingIdentity,
         TAURI_SIGNING_PRIVATE_KEY: ephemeralKey, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ephemeralPassword },
       secretValues: [ephemeralPassword] });
     } finally {
@@ -78,7 +78,7 @@ export async function executeDesktopNode(node, {
 
     if (mac) {
       await runTauri('relayout-macos-dmg', [
-        '--ui-dir', join(cwd, 'apps/ui'), '--tauri-target', tauriTarget, '--show-hidden-files',
+        '--ui-dir', join(cwd, 'apps/ui'), '--tauri-target', tauriTarget,
       ], { env: { ...env, APPLE_SIGNING_IDENTITY: signingIdentity } });
       await runTauri('notarize-macos-artifacts', ['--tauri-target', tauriTarget]);
     } else {
@@ -109,9 +109,8 @@ export async function executeDesktopNode(node, {
     const cli = resolveDesktopSetupCliSource({
       candidateChannel: environment, candidateCliVersion: out('cli:validate')?.version ?? admitted.desktopCliVersion ?? '',
     });
-    const cwd = await candidate();
-    await run(cwd, 'run', ['release-validate', '--suite', 'desktop-setup', '--platform', 'linux',
-      '--source', cli.kind, '--ref', cli.ref, '--desktop-artifact', join(input, deb)], { cwd, env });
+    await run(controlRoot, 'release-validation/validate-release', ['--suite', 'desktop-setup', '--platform', 'linux',
+      '--source', cli.kind, '--ref', cli.ref, '--desktop-artifact', join(input, deb)], { cwd: controlRoot, env });
     return result;
   }
 

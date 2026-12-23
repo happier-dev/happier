@@ -133,7 +133,7 @@ test('every app build job that compiles in GitHub Actions passes the public app 
   const appBuildEnvs = [
     read('build-tauri.yml').build.env,
     ...[graph.release_node_linux_untrusted, graph.release_node_ui].map((job) =>
-      job.steps.find((step) => /node scripts\/pipeline\/run\.mjs release-node\b/.test(step.run ?? '')).env),
+      job.steps.find((step) => /node scripts\/pipeline\/run\.mjs release-node --request\b/.test(step.run ?? '')).env),
   ];
   for (const env of appBuildEnvs) {
     assert.equal(env.POSTHOG_API_KEY, '${{ vars.POSTHOG_API_KEY }}');

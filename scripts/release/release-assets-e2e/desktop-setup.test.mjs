@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { resolveChannelForCliVersion, resolvePublishedCliTag, resolvePublishedStableBaseline, stageCliReleaseAssets } from './desktop-setup-artifacts.mjs';
 import { planPromptResponse, resolvePredecessorSetupParams, runHsetupTask } from './desktop-setup-driver.mjs';
@@ -282,6 +283,25 @@ test('an uncharacterized predecessor reuses the newest byte-identical characteri
   writeFileSync(join(dir, SETUP_CONTRACT_FILES[0]), 'uncommitted change');
   assert.deepEqual(resolvePredecessorSetupParams('ui-desktop-v0.2.23', SETUP_TARGET, { repoDir: dir }),
     resolvePredecessorSetupParams('ui-desktop-v0.2.22', SETUP_TARGET));
+}));
+
+test('a tagless shallow release checkout proves equivalence using the published setup tags', () => withTempDir((dir) => {
+  const origin = join(dir, 'origin');
+  mkdirSync(origin);
+  const release = setupContractRepo(origin);
+  release('ui-desktop-v0.2.19', ['builder', 'parser']);
+  release('ui-desktop-v0.2.21', ['builder', 'parser']);
+  release('ui-desktop-v0.2.23', ['builder', 'parser']);
+  release('ui-desktop-v0.2.24', ['unrelated', 'parser']);
+  const repoDir = join(dir, 'candidate');
+  execFileSync('git', ['clone', '--depth=1', '--no-tags', pathToFileURL(origin).href, repoDir], { stdio: 'pipe' });
+  const git = (...args) => execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' }).trim();
+
+  assert.equal(git('tag', '--list'), '');
+  assert.deepEqual(resolvePredecessorSetupParams('ui-desktop-v0.2.23', SETUP_TARGET, { repoDir, tagRemote: 'origin' }),
+    resolvePredecessorSetupParams('ui-desktop-v0.2.22', SETUP_TARGET));
+  assert.equal(git('rev-parse', '--is-shallow-repository'), 'true');
+  assert.equal(git('tag', '--list', 'ui-desktop-v0.2.24'), '');
 }));
 
 for (const [index, file] of SETUP_CONTRACT_FILES.entries()) {

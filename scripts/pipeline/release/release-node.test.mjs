@@ -230,7 +230,7 @@ writeFileSync(join(process.cwd(), 'install-plan.json'), JSON.stringify(manifest)
   assert.deepEqual(plan.dependencies ?? {}, includeUploader ? { '@sentry/react-native': expected } : {});
 });
 
-test('web publish hands the candidate source maps to the trusted uploader', async (t) => {
+test('web publication gives matching source maps only to Sentry and survives an upload failure', async (t) => {
   const operationDir = await mkdtemp(join(tmpdir(), 'happier-web-publish-'));
   t.after(() => rm(operationDir, { recursive: true, force: true }));
   const candidate = join(operationDir, 'candidate');
@@ -246,17 +246,26 @@ touch release-notes-parsed
 `, { mode: 0o755 });
   await writeFile(join(candidateScripts, 'build-ui-web-bundle.mjs'), `
     import assert from 'node:assert/strict';
-    import { execFileSync } from 'node:child_process';
+    import { createUiWebReleaseArtifacts } from ${JSON.stringify(new URL('./lib/ui-web-bundle.mjs', import.meta.url).href)};
     import { mkdir, writeFile } from 'node:fs/promises';
     assert.equal(process.env.SENTRY_AUTH_TOKEN, undefined);
     assert.equal(process.env.MINISIGN_SECRET_KEY, undefined);
     const version = process.argv.at(-1);
     assert.equal(process.env.EXPO_PUBLIC_SENTRY_RELEASE, version);
-    const name = 'happier-ui-web-v' + version + '-web-any';
-    const dir = 'dist/release-assets/ui-web';
-    await mkdir(dir + '/' + name, { recursive: true });
-    await writeFile(dir + '/' + name + '/candidate.js.map', 'candidate source map');
-    execFileSync('tar', ['-czf', dir + '/' + name + '.tar.gz', '-C', dir, name]);
+    const distDir = 'apps/ui/dist';
+    await mkdir(distDir, { recursive: true });
+    const map = { version: 3, sources: ['candidate.ts'], names: [], mappings: 'AAAA', debugId: '4c7fe6ba-01f4-4af6-9bd6-6b1f5bd57276' };
+    const js = 'console.log("candidate");\\n//# sourceMappingURL=candidate.js.map\\n//# debugId=' + map.debugId + '\\n';
+    await Promise.all([
+      writeFile(distDir + '/candidate.js', js),
+      writeFile(distDir + '/candidate.js.map', JSON.stringify(map)),
+      writeFile(distDir + '/index.html', '<link rel="manifest" href="/manifest.json"><link rel="apple-touch-icon" href="/apple.png">'),
+      writeFile(distDir + '/manifest.json', JSON.stringify({ name: 'Happier', short_name: 'Happier', start_url: '/', scope: '/', display: 'standalone',
+        icons: ['192', '512'].map(n => ({ src: '/apple.png', sizes: n + 'x' + n, type: 'image/png', purpose: 'any' })) })),
+      writeFile(distDir + '/apple.png', 'icon'),
+    ]);
+    await createUiWebReleaseArtifacts({ version, distDir, outDir: 'dist/release-assets/ui-web',
+      includeSourceMaps: process.argv.includes('--source-maps') });
   `);
   // The host archive adapter in this fixture uses tar. The Sentry helper still
   // resolves and spawns the uploader pinned by the trusted UI workspace.
@@ -274,17 +283,37 @@ touch release-notes-parsed
     join(control, 'apps/ui/appProjectConfig.cjs'));
   await writeFile(join(uploader, 'expo-upload-sourcemaps.js'), `
     const assert = require('node:assert/strict');
-    const { readFileSync, writeFileSync } = require('node:fs');
+    const { existsSync, readFileSync, writeFileSync } = require('node:fs');
     assert.equal(process.env.SENTRY_AUTH_TOKEN, 'fixture-sentry');
     assert.equal(process.env.SENTRY_ORG, 'happier-devs');
     assert.equal(process.env.SENTRY_PROJECT, 'happier-ui');
     assert.equal(process.env.SENTRY_URL, 'https://sentry.io/');
     assert.equal(process.env.MINISIGN_SECRET_KEY, undefined);
     assert.equal(process.env.GH_TOKEN, undefined);
-    writeFileSync('../../uploaded', process.env.SENTRY_RELEASE + ':' + readFileSync(process.argv[2] + '/candidate.js.map', 'utf8'));
+    if (existsSync('../../reject-upload')) process.exit(2);
+    const dir = process.argv[2];
+    const map = JSON.parse(readFileSync(dir + '/candidate.js.map', 'utf8'));
+    const js = readFileSync(dir + '/candidate.js', 'utf8');
+    assert.ok(js.includes('sourceMappingURL=candidate.js.map'));
+    assert.ok(js.includes('debugId=' + map.debugId));
+    writeFileSync('../../uploaded', process.env.SENTRY_RELEASE + ':' + map.debugId);
+    console.log('⬆️ Uploading candidate.js bundle and sourcemap...');
+    console.log('✅ Uploaded bundles and sourcemaps to Sentry successfully.');
   `);
   await writeFile(join(controlScripts, 'publish-ui-web.mjs'), `
     import assert from 'node:assert/strict';
+    import { execFileSync } from 'node:child_process';
+    import { readdirSync } from 'node:fs';
+    const version = process.argv[process.argv.indexOf('--version') + 1];
+    const stem = 'happier-ui-web-v' + version + '-web-any';
+    const dir = 'dist/release-assets/ui-web';
+    const archive = dir + '/' + stem + '.tar.gz';
+    assert.deepEqual(readdirSync(dir), [stem + '.tar.gz']);
+    const contents = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' });
+    assert.ok(!contents.includes('.map'));
+    const bundle = execFileSync('tar', ['-xOzf', archive, stem + '/candidate.js'], { encoding: 'utf8' });
+    assert.ok(bundle.includes('debugId=4c7fe6ba-01f4-4af6-9bd6-6b1f5bd57276'));
+    assert.ok(!bundle.includes('sourceMappingURL'));
     assert.ok(process.argv.includes('--prepared-artifacts'));
     assert.equal(process.argv[process.argv.indexOf('--phase') + 1], 'publish-immutable');
   `);
@@ -301,7 +330,9 @@ touch release-notes-parsed
   await execute(RELEASE_NODES.find(({ id }) => id === 'ui-web:build'), { admitted });
   const result = await execute(RELEASE_NODES.find(({ id }) => id === 'ui-web:publish'), { admitted });
   assert.equal(result.tag, 'ui-web-v1.2.3-dev.4');
-  assert.equal(await readFile(join(control, 'uploaded'), 'utf8'), '1.2.3-dev.4:candidate source map');
+  assert.equal(await readFile(join(control, 'uploaded'), 'utf8'), '1.2.3-dev.4:4c7fe6ba-01f4-4af6-9bd6-6b1f5bd57276');
+  await writeFile(join(control, 'reject-upload'), '');
+  assert.equal((await execute(RELEASE_NODES.find(({ id }) => id === 'ui-web:publish'), { admitted })).tag, result.tag);
 });
 
 test('the server candidate rejects mismatched authorized server and relay versions before building', async (t) => {

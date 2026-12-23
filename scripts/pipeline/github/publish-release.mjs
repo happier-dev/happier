@@ -14,6 +14,7 @@ import {
   formatExecError,
   isAlreadyUploadedReleaseAssetError,
   isTransientReleaseTransferError,
+  readReleaseHttpStatus,
   resolveReleaseAssetTransferPolicy,
   runReleaseAssetUpload,
   uploadReleaseAssets,
@@ -332,6 +333,31 @@ function updateRollingReleaseTargetViaGithubApi(params) {
   fail(`GitHub Release ${params.tag} targets ${actualTarget || '<empty>'}, expected ${params.sha}.`);
 }
 
+/**
+ * gh release view combines two lookups and can mask one failure as missing.
+ * Query the authorized tag directly, including any draft, before retrying create.
+ *
+ * @param {{ repo: string; tag: string; env: Record<string, string>; dryRun: boolean }} input
+ * @returns {string | null}
+ */
+function readReleaseIdAfterCreateError({ repo, tag, env, dryRun }) {
+  const [owner, name] = repo.split('/');
+  const raw = run('gh', ['api', 'graphql',
+    '-f', 'query=query ReleaseAfterCreate($owner: String!, $name: String!, $tag: String!) { repository(owner: $owner, name: $name) { release(tagName: $tag) { databaseId } } }',
+    '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `tag=${tag}`,
+  ], { env, dryRun });
+  const result = JSON.parse(raw);
+  if (result?.errors?.length) {
+    throw new Error(`GitHub release lookup failed for ${tag}: ${JSON.stringify(result.errors)}`);
+  }
+  const release = result?.data?.repository?.release;
+  if (release === null) return null;
+  if (!Number.isSafeInteger(release?.databaseId) || release.databaseId <= 0) {
+    throw new Error(`GitHub returned invalid release lookup metadata for ${tag}.`);
+  }
+  return String(release.databaseId);
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
@@ -463,22 +489,43 @@ async function main() {
     if (!tagEnsured && !dryRun) {
       fail(`Cannot create release ${tag}: tag ref could not be ensured.`);
     }
+    const createArgs = ['release', 'create', tag, '--latest=false', ...prereleaseFlag,
+      ...(!rollingTag ? ['--draft'] : []), '--title', title];
     if (generateNotes && !approvedReleaseBody) {
-      run(
-        'gh',
-        ['release', 'create', tag, '--latest=false', ...prereleaseFlag, ...(!rollingTag ? ['--draft'] : []), '--title', title, '--generate-notes'],
-        { env: ghEnv, dryRun },
-      );
+      createArgs.push('--generate-notes');
     } else {
       const body = approvedReleaseBody || notes.trim();
       if (!body) fail('notes or release_message is required when generate_notes=false');
-      run(
-        'gh',
-        ['release', 'create', tag, '--latest=false', ...prereleaseFlag, ...(!rollingTag ? ['--draft'] : []), '--title', title, '--notes', body],
-        { env: ghEnv, dryRun },
-      );
+      createArgs.push('--notes', body);
     }
-    if (!rollingTag) releaseId = run('gh', viewArgs, { env: ghEnv, dryRun }).trim();
+    const options = { env: ghEnv, dryRun };
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        run('gh', createArgs, options);
+      } catch (error) {
+        const status = readReleaseHttpStatus(error);
+        if (status === undefined || status < 500) throw error;
+        // A server error can arrive after GitHub has created the draft.
+        let recoveredId;
+        try {
+          recoveredId = readReleaseIdAfterCreateError({ repo, tag, ...options });
+        } catch (lookupError) {
+          throw new AggregateError([error, lookupError],
+            `GitHub release create for ${tag} failed: ${formatExecError(error).trim()}\nRead-back failed: ${formatExecError(lookupError).trim()}`);
+        }
+        if (recoveredId !== null) {
+          releaseId = recoveredId;
+          console.warn(`[pipeline] GitHub release ${tag} exists after HTTP ${status}; continuing.`);
+          break;
+        }
+        if (attempt === transferPolicy.retries) throw error;
+        console.warn(`[pipeline] GitHub release ${tag} is absent after HTTP ${status}; retrying create.`);
+        await delay(transferPolicy.retryDelayMs);
+        continue;
+      }
+      if (!rollingTag) releaseId = run('gh', viewArgs, options).trim();
+      break;
+    }
   }
 
   if (rollingTag && repo) {
