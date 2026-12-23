@@ -3,12 +3,14 @@ import * as z from 'zod/mini';
 import { describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDataKeyAccountEncryptionCurrentnessFixture, createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { MachineContentKeyTransitionInputV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MachineRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -348,6 +350,15 @@ describe('captured Machine recipient preparation transport', () => {
         const owner = usesDataKey ? nacl.box.keyPair() : nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret));
         const recipient = nacl.box.keyPair();
         const signing = nacl.sign.keyPair();
+        // Both Accounts are enrolled: the Home publishes their signed current recipients, and new keys seal only to those.
+        const homeId = 'srv_00000000-0000-4000-8000-000000000027';
+        const contentRoot = deriveAccountContentRootV2(secret);
+        const ownerRecipient = await makeSignedAccountResourceRecipient({ homeId, accountId: 'alice', recoverySecret: secret });
+        const bobRecipient = await makeSignedAccountResourceRecipient({ homeId, accountId: 'bob', recoverySecret: new Uint8Array(32).fill(28) });
+        const kem = await loadXWingDraft11();
+        const [ownerXWing, bobXWing] = await Promise.all([ownerRecipient, bobRecipient].map(({ xWingSeed }) => createXWingDraft11Recipient(xWingSeed)));
+        const openMachineKey = (envelope: string, xWing: typeof ownerXWing) => openEncryptedDataKeyEnvelopeV1({
+            envelope: decodeBase64(envelope), purpose: 'machine', recipient: xWing!, kem });
         // Observed ../0.2 f2dd8f01185784676b639cec5cf8a5ed79973301 legacy factory:
         // recovery-secret ciphertext, encryptionVariant='legacy', dataEncryptionKey=null.
         let ownerEnvelope: string | null = usesDataKey ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: owner.secretKey, recipientPublicKey: owner.publicKey, randomBytes: nacl.randomBytes }))
@@ -361,16 +372,16 @@ describe('captured Machine recipient preparation transport', () => {
         let recipientBindingAvailable = true;
         let censusGate: Promise<void> | undefined;
         let censusEntered: (() => void) | undefined;
-        const fingerprint = computeContentPublicKeyFingerprint(recipient.publicKey);
+        const fingerprint = bobRecipient.verified.bindingFingerprint;
         const row = () => ({ id: 'machine', dataEncryptionKey: ownerEnvelope, metadata, metadataVersion: revision, daemonState, daemonStateVersion: revision,
             keyBasis: { dataEncryptionKey: ownerEnvelope, metadataVersion: revision, daemonStateVersion: revision },
             access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const } });
         const home = await serveAccountHomes({ homes: [
-            { key: 'resource', serverUrl: 'https://machine-custodian.test', accountId: 'alice', accountMode: 'e2ee',
+            { key: 'resource', serverUrl: 'https://machine-custodian.test', serverIdentityId: homeId, accountId: 'alice', accountMode: 'e2ee',
                 encryptionCurrentness: () => usesDataKey
                     ? createDataKeyAccountEncryptionCurrentnessFixture({ machineKey: owner.secretKey, publicKey: owner.publicKey })
                     : createLegacyAccountEncryptionCurrentnessFixture({ secret }),
-                credentials: usesDataKey ? { token: createAccountTokenForTests('alice'), encryption: { publicKey: encodeBase64(owner.publicKey), machineKey: encodeBase64(owner.secretKey) } }
+                credentials: usesDataKey ? { token: createAccountTokenForTests('alice'), encryption: { publicKey: encodeBase64(owner.publicKey), machineKey: encodeBase64(owner.secretKey), contentRoot: encodeBase64(contentRoot) } }
                     : { token: createAccountTokenForTests('alice'), secret: encodeBase64(secret) } },
             { key: 'focused', serverUrl: 'https://machine-focused-custodian.test', accountId: 'cara' },
         ], route: async request => {
@@ -385,8 +396,10 @@ describe('captured Machine recipient preparation transport', () => {
             });
             if (request.path === '/v1/machines/machine') return Response.json({ machine: row() });
             if (request.path.endsWith('/content-key/transition')) {
+                if (request.method === 'GET') return Response.json({ machine: row(), accountRecipient: ownerRecipient.projection });
                 const input = MachineContentKeyTransitionInputV1Schema.parse(request.body);
                 expect(input.expected).toEqual(row().keyBasis);
+                expect(input.recipientContentPublicKeyFingerprint).toBe(ownerRecipient.verified.bindingFingerprint);
                 ownerEnvelope = input.next.dataEncryptionKey;
                 metadata = input.next.metadata;
                 daemonState = input.next.daemonState!;
@@ -400,7 +413,8 @@ describe('captured Machine recipient preparation transport', () => {
                 expect(input.expectedCallerDataEncryptionKey).toBe(ownerEnvelope);
                 expect(input.expectedMachineOwnerEnvelopeFingerprint).toBe(computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(ownerEnvelope!)));
                 expect(input.expectedMetadataVersion).toBe(revision);
-                delivered = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(input.recipientKeyEnvelopes[0]!.encryptedDataKey), recipientSecretKeyOrSeed: recipient.secretKey });
+                expect(input.recipientKeyEnvelopes).toMatchObject([{ recipientAccountId: 'bob', recipientContentPublicKeyFingerprint: fingerprint }]);
+                delivered = openMachineKey(input.recipientKeyEnvelopes[0]!.encryptedDataKey, bobXWing);
                 return Response.json({ appliedRecipientAccountIds: ['bob'], skippedRecipientAccountIds: [] });
             }
             if (request.path.endsWith('/data-key-envelopes') && (!ownerEnvelope || variant === 'malformed-present')) return Response.json({ kind: 'refused', code: 'encryption_material_unavailable' }, { status: 409 });
@@ -410,6 +424,7 @@ describe('captured Machine recipient preparation transport', () => {
                     contentKey: recipientBindingAvailable ? { status: 'available', accountSigningPublicKey: Buffer.from(signing.publicKey).toString('hex'), contentPublicKey: encodeBase64(recipient.publicKey),
                         contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: recipient.publicKey })) }
                         : { status: 'unavailable', reason: 'encryption_setup_required' },
+                    ...(recipientBindingAvailable ? bobRecipient.projection : {}),
                     contentPublicKeyFingerprint: recipientBindingAvailable ? fingerprint : null, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }]),
                     ...(variant === 'mixed-legacy' ? [{ recipientAccountId: 'plain-member', contentKey: { status: 'unavailable', reason: 'plain_account' },
                         contentPublicKeyFingerprint: null, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }] : [])] });
@@ -436,7 +451,7 @@ describe('captured Machine recipient preparation transport', () => {
                 expect(machineRequests().filter(request => request.path === '/v1/machines/machine'))
                     .toHaveLength(variant === 'lost-ack' ? 1 : 0);
             }
-            const currentKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(ownerEnvelope!), recipientSecretKeyOrSeed: owner.secretKey });
+            const currentKey = openMachineKey(ownerEnvelope!, ownerXWing);
             expect(delivered).toEqual(currentKey);
             expect(delivered).not.toBeNull();
             expect(delivered).not.toEqual(owner.secretKey);

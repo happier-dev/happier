@@ -219,7 +219,8 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         const encode = async (value: unknown) => privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, contentKey)));
         const id = crypto.randomUUID();
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
-            const create = async (accountId: string, artifactId: string, key: Record<string, string>) => await app.inject({
+            const create = async (accountId: string, artifactId: string,
+                key: Readonly<{ dataEncryptionKey: string; expectedOwnerContentPublicKeyFingerprint?: string }>) => await app.inject({
                 method: 'POST', url: '/v1/artifacts', headers: { 'x-test-user-id': accountId }, payload: {
                     id: artifactId, header: await encode({ title: 'Legacy' }), body: await encode({ body: 'Legacy' }), ...key,
                 } });

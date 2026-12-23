@@ -313,13 +313,15 @@ function buildLockedHydratedSessionFromRow(
     cachedEntry?: SessionListCacheEntryV1,
     serverId?: string | null,
     encryptedContentAvailability?: SessionContentAvailability,
-    ownerMetadataView?: Session['ownerMetadataView'],
+    /** The Account opens this independently of the locked Session key; keep its proof so a later list doesn't read it again. */
+    ownerMetadataRead: SessionLayout1OwnerMetadataRead | null = null,
 ): HydratedSession {
     return buildHydratedSessionFromRowState({
         row,
         encryptionMode,
         metadata: null,
-        ownerMetadataView: ownerMetadataView ?? null,
+        ownerMetadataView: projectSessionLayout1LockedOwnerVisibility(ownerMetadataRead),
+        ownerMetadataProjection: ownerMetadataRead?.kind === 'owner' ? ownerMetadataRead : null,
         agentState: null,
         cachedEntry,
         serverId,
@@ -1033,9 +1035,6 @@ async function decryptSessionRow(
                 previousProjection,
                 ownerContentReader: options?.ownerContentReader,
             });
-            const lockedOwnerVisibility = projectSessionLayout1LockedOwnerVisibility(
-                ownerMetadataRead,
-            );
             if (!isSessionContentReadable(contentAvailability)) {
                 return buildLockedHydratedSessionFromRow(
                     row,
@@ -1043,7 +1042,7 @@ async function decryptSessionRow(
                     cachedEntry,
                     serverId,
                     contentAvailability,
-                    lockedOwnerVisibility,
+                    ownerMetadataRead,
                 );
             }
             const sessionEncryption = encryptionMode === 'plain' ? null : encryption?.getSessionEncryption(row.id);
@@ -1124,7 +1123,7 @@ async function decryptSessionRow(
                 if (encryptionMode === 'e2ee' && metadataAuthenticationFailed) {
                     return buildLockedHydratedSessionFromRow(row, encryptionMode, cachedEntry, serverId,
                         deriveSessionContentAvailability({ hydrationState, contentAuthenticationFailed: true }),
-                        lockedOwnerVisibility);
+                        ownerMetadataRead);
                 }
                 const metadata = encryptionMode === 'plain'
                     ? decryptedState.metadata

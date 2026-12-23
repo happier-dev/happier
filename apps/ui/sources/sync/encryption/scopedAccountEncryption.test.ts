@@ -439,10 +439,14 @@ describe('Home Account encryption material lifetime', () => {
                     expect.soft(readRow(retained.id)?.metadata?.name).toBe(`${retained.id} private revision 2`);
                     expect.soft(readRow(inline.id)?.metadata?.name).toBe(`${inline.id} private revision 2`);
                     expect.soft(readRow(unavailable.id)?.encryptedContentAvailability).toBe('encrypted_access_pending');
-                    expect.soft(readRow(offscreen.id)?.metadata?.summaryText).toBeUndefined();
+                    // The Account's own copy names the offscreen row; its Session content stays closed.
+                    expect.soft(readRow(offscreen.id)).toMatchObject({ encryptedContentAvailability: 'encrypted_access_needs_repair',
+                        metadata: { name: `${offscreen.id} private revision 2`, summaryText: null } });
                     expect.soft(historyReads() - before, 'one Home history POST for predecessor owner display, owner metadata and Session keys').toBe(1);
                     expect.soft(listReads).toHaveLength(1);
-                    expect.soft(batches).toHaveLength(1);
+                    // One full read for the wanted rows, one owner-only read for the row nothing asked for.
+                    expect.soft(batches).toHaveLength(2);
+                    expect.soft(batches[1]).toEqual([secondLate.id]);
                     expect.soft(new Set(batches[0])).toEqual(new Set([currentSelf, currentOther, retained, unavailable, offscreen].map(row => row.id)));
                     expect.soft(dispatches.filter(dispatch => dispatch.other)).toEqual([
                         { other: true, workClass: 'interactive', rows: [currentOther.id] },
@@ -523,7 +527,8 @@ describe('Home Account encryption material lifetime', () => {
                         accessLevel: 'view', encryptedContentAvailability: 'ready',
                         metadata: { summaryText: `${visibleRecipient.id} revision 2` },
                     });
-                    expect.soft(readRow(offscreenOwner.id)?.metadata?.summaryText).toBeUndefined();
+                    expect.soft(readRow(offscreenOwner.id)?.metadata).toMatchObject({
+                        name: `${offscreenOwner.id} private revision 2`, summaryText: null });
                     expect.soft(dispatches.filter(dispatch => dispatch.workClass === 'interactive').flatMap(dispatch => dispatch.rows))
                         .toEqual([visibleRecipient.id, visibleRecipient.id]);
                     expect.soft(historyReads() - beforeRecipient,

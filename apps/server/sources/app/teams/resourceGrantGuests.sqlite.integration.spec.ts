@@ -4,17 +4,20 @@ import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
-    computeContentPublicKeyFingerprint, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0,
+    encodePlainArtifactStoredContent, sealSessionDataKeyBundleV0,
 } from '@happier-dev/protocol';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { DISCUSSION_HTTP_PATHS_V1, DiscussionCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { auth } from '@/app/auth/auth';
 import type { Fastify } from '@/app/api/types';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 
 type ResourceKind = 'artifact' | 'discussion';
 
@@ -28,11 +31,12 @@ describe('Team guests at real resource routes (SQLite, real bearer authenticatio
 
     async function fixture(app: Fastify, kind: ResourceKind, encrypted: boolean, seedGrants = true) {
         const account = async () => {
-            const row = await db.account.create({ data: encrypted
-                ? { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() }
-                : { encryptionMode: 'plain' } });
-            const token = await auth.createToken(row.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-            return { ...row, headers: { authorization: `Bearer ${token}`,
+            const { id } = encrypted ? await createEnrolledE2eeFixtureAccount()
+                : await db.account.create({ data: { encryptionMode: 'plain' } });
+            // The current recipient the Home publishes for an enrolled Account; today's App seals to exactly this one.
+            const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [id]))).get(id)?.recipient;
+            const token = await auth.createToken(id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            return { id, recipient, headers: { authorization: `Bearer ${token}`,
                 'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) } };
         };
         const owner = await account();
@@ -53,12 +57,14 @@ describe('Team guests at real resource routes (SQLite, real bearer authenticatio
         await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: groupMembership.id,
             nativeContribution: true } });
         const dataKey = tweetnacl.randomBytes(32);
-        const wrap = (recipient: typeof owner) => {
-            if (!recipient.contentPublicKey) throw new Error('Encrypted fixture requires a verified content key');
-            return privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: kind, suite: 'legacy', dataKey,
-                recipientPublicKey: recipient.contentPublicKey, randomBytes: tweetnacl.randomBytes }));
+        const wrap = async ({ id: recipientAccountId, recipient }: typeof owner) => {
+            if (!recipient) throw new Error('Encrypted fixture requires an enrolled Account');
+            const { encryptedDataKey, recipientContentPublicKeyFingerprint } = await sealAccountRecipientDataKey({
+                recipient: { kind: 'other', recipient }, purpose: kind, dataKey, randomBytes: tweetnacl.randomBytes });
+            return { recipientAccountId, encryptedDataKey, recipientContentPublicKeyFingerprint };
         };
-        const ownerEnvelope = encrypted ? wrap(owner) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
+        const ownerWrap = encrypted ? await wrap(owner) : null;
+        const ownerEnvelope = ownerWrap?.encryptedDataKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER;
         const artifactId = crypto.randomUUID();
         const create = await app.inject({ method: 'POST', url: kind === 'artifact' ? '/v1/artifacts' : '/v1/discussions',
             headers: owner.headers, payload: kind === 'artifact' ? {
@@ -66,10 +72,11 @@ describe('Team guests at real resource routes (SQLite, real bearer authenticatio
                     : encodePlainArtifactStoredContent({ title: 'Guest boundary' }),
                 body: encrypted ? privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ value: 'original' }, dataKey))
                     : encodePlainArtifactStoredContent({ value: 'original' }), dataEncryptionKey: ownerEnvelope,
-            } : DiscussionCreateRequestV1Schema.parse(encrypted ? {
+                ...(ownerWrap ? { expectedOwnerContentPublicKeyFingerprint: ownerWrap.recipientContentPublicKeyFingerprint } : {}),
+            } : DiscussionCreateRequestV1Schema.parse(ownerWrap ? {
                 creationLocalId: crypto.randomUUID(), creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) },
                 titleContent: { t: 'encrypted', c: 'opaque-title' }, dataEncryptionKey: ownerEnvelope,
-                expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(owner.contentPublicKey!),
+                expectedOwnerContentPublicKeyFingerprint: ownerWrap.recipientContentPublicKeyFingerprint,
                 firstMessage: { localId: crypto.randomUUID(), content: { t: 'encrypted', c: 'opaque-message' },
                     requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'B'.repeat(43) }, mentionedAccountIds: [] },
             } : {
@@ -151,8 +158,7 @@ describe('Team guests at real resource routes (SQLite, real bearer authenticatio
                     const commit = await app.inject({ method: kind === 'artifact' ? 'POST' : 'PUT', url: f.envelopesUrl,
                         headers: f.owner.headers, payload: { ...(kind === 'artifact' ? { artifactId: f.id } : {}),
                             expectedDataEncryptionKey: f.ownerEnvelope,
-                            recipientKeyEnvelopes: [f.groupGuest, f.directGuest].map(actor => ({ recipientAccountId: actor.id,
-                                encryptedDataKey: f.wrap(actor), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(actor.contentPublicKey!) })),
+                            recipientKeyEnvelopes: await Promise.all([f.groupGuest, f.directGuest].map(f.wrap)),
                         } });
                     expect(commit.statusCode).toBe(200);
                 }
@@ -202,8 +208,7 @@ describe('Team guests at real resource routes (SQLite, real bearer authenticatio
                 const commit = await app.inject({ method: kind === 'artifact' ? 'POST' : 'PUT', url: f.envelopesUrl,
                     headers: f.owner.headers, payload: {
                         ...(kind === 'artifact' ? { artifactId: f.id } : {}), expectedDataEncryptionKey: f.ownerEnvelope,
-                        recipientKeyEnvelopes: actors.map(actor => ({ recipientAccountId: actor.id, encryptedDataKey: f.wrap(actor),
-                            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(actor.contentPublicKey!) })),
+                        recipientKeyEnvelopes: await Promise.all(actors.map(f.wrap)),
                     } });
                 expect(commit.statusCode).toBe(200);
                 expect.soft(commit.json()).toEqual({ appliedRecipientAccountIds: [f.member.id, f.groupGuest.id, f.directGuest.id],
