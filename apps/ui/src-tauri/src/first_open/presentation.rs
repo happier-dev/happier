@@ -200,6 +200,12 @@ pub(crate) fn prepare(main: &WebviewWindow, frame: WindowFrame, supports_overlay
     if !desktop_panel::allows_positioned_transparency(main) { return Candidate::InApp; }
     match placement(main, frame).and_then(|(placement, scale)| {
         create_overlay(app, &placement, scale)?;
+        // WebKitGTK lays main out only once it is mapped; keep it out of sight while the opening can still play over it.
+        #[cfg(target_os = "linux")]
+        if let Err(error) = desktop_panel::set_window_alpha(main, 0.) {
+            if let Some(overlay) = app.get_webview_window(OVERLAY) { let _ = overlay.destroy(); }
+            return Err(error);
+        }
         let state = app.state::<FirstOpenState>();
         *state.0.lock().unwrap() = Opening { handoff: Handoff::prepare(), placement: Some(placement) };
         state.mark(format_args!("presenter created"));
@@ -356,8 +362,9 @@ fn reveal_main(app: &AppHandle, request: MainWindowRevealRequest) -> Result<(), 
                 log::warn!("Could not release opening keyboard request: {error}");
             }
         }
-        desktop_panel::set_window_alpha(&main, 1.)?;
     }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    desktop_panel::set_window_alpha(&main, 1.)?;
     window_chrome::reveal_main_window(app, &main, request).map_err(|error| error.to_string())
 }
 

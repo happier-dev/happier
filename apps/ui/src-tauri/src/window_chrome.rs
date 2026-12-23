@@ -1561,7 +1561,12 @@ pub async fn desktop_main_window_content_rendered(window: Window, welcome: Optio
     };
     let main = window.app_handle().get_webview_window(MAIN_WINDOW_LABEL)
         .ok_or("main window unavailable")?;
-    let outcome = if crate::first_open::on_main_content(&main, request, welcome) || maps_before_content {
+    let outcome = if crate::first_open::on_main_content(&main, request, welcome) {
+        Ok(true)
+    } else if maps_before_content {
+        // Already mapped by its request, and out of sight if an opening had been prepared over it.
+        #[cfg(target_os = "linux")]
+        crate::desktop_panel::set_window_alpha(&main, 1.)?;
         Ok(true)
     } else {
         reveal_main_window(window.app_handle(), &main, request)

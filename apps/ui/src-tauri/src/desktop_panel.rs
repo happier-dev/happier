@@ -81,6 +81,26 @@ pub(crate) fn set_window_alpha<R: tauri::Runtime>(
     }, "Window first-paint alpha did not return")?
 }
 
+/// Hide a mapped window from view. Only an X11 compositor applies this, and the opening overlay already requires one.
+#[cfg(target_os = "linux")]
+pub(crate) fn set_window_alpha<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    alpha: f64,
+) -> Result<(), String> {
+    let window = window.clone();
+    run_on_main_thread(window.app_handle(), {
+        let window = window.clone();
+        move || {
+            use gtk::prelude::WidgetExt;
+            let native = window.gtk_window().map_err(|error| error.to_string())?;
+            native.realize();
+            // The compositor's own window opacity: GTK's widget opacity does not reach WebKit's surface.
+            native.window().ok_or("the window has no native surface")?.set_opacity(alpha);
+            Ok::<_, String>(())
+        }
+    }, "Window alpha did not return")?
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use tauri::{AppHandle, Manager, Runtime};
 #[cfg(target_os = "macos")]
