@@ -8,7 +8,7 @@ import * as strictJsonValue from '@happier-dev/protocol/json/strictJsonValue';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { createDeferred, renderScreen, renderHook, flushHookEffects } from '@/dev/testkit';
-import { useConfiguredWidgetTarget } from '@/sync/domains/widgets/useConfiguredWidgetTarget';
+import { useConfiguredAppBuiltinWidgetTarget, useConfiguredWidgetTarget } from '@/sync/domains/widgets/useConfiguredWidgetTarget';
 import type { ConfiguredWidgetTargetResolution } from '@/sync/domains/widgets/widgetBinding';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createHomeHubArtifactHttpBoundary, createLayoutArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
@@ -51,6 +51,7 @@ import { darkTheme, lightTheme } from '@/theme';
 import { createWorkBoardV1, WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { recordMachineRequestFailed, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -81,6 +82,35 @@ vi.mock('@/components/browser/frame/BrowserViewFrame.web', () => ({
 }));
 
 installDisconnectedServerSocketBoundary();
+
+it('offers Studio Mac input repair when its offline Machine is revoked', async () => {
+    const http = createHomeHubArtifactHttpBoundary('viewer');
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://studio-binding.test',
+        accountId: 'viewer', request: http.request });
+    const account = getActiveServerAccountScope()!;
+    const scope: WidgetSurfaceRefV1 = { ...account, owner: { kind: 'home' } };
+    const definition = { kind: 'builtin', id: 'machine_vitals' } as const;
+    const descriptor = readWidgetDescriptor(null, definition)!;
+    const machine = createMachineFixture({ id: 'studio-original', active: false, activeAt: Date.now() });
+    const replacement = createMachineFixture({ id: 'studio-replacement', active: true, activeAt: Date.now() });
+    const runtime = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null, phase: 'current' as const,
+        interactionEnabled: true, machineId: null, serverId: null, platform: 'web' as const,
+        accountLifetime: captureActiveServerAccountScopeLifetime() };
+    const instance: WidgetInstanceV1 = { v: 1, id: 'studio-binding', definition, bindings: {
+        machine: { kind: 'value', value: { serverId: account.serverId, machineId: machine.id } },
+    } };
+    await publishMachineInventoryForTest(account, [machine, replacement]);
+    const hook = await renderHook(() => useConfiguredAppBuiltinWidgetTarget({ scope, instance, descriptor,
+        providedContext: {}, appRuntime: runtime }));
+    try {
+        expect(hook.getCurrent()).toMatchObject({ status: 'ready', input: { machine: { machineId: machine.id } } });
+        await act(async () => {
+            await publishMachineInventoryForTest(account, [{ ...machine, revokedAt: Date.now() }, replacement]);
+        });
+        expect(hook.getCurrent()).toMatchObject({ status: 'invalid', reasonCode: 'widget_input_option_unavailable',
+            repair: { kind: 'input', field: { path: 'machine' } } });
+    } finally { await hook.unmount(); await connection.dispose(); }
+});
 
 it('keeps seven widget target readers quiet for Profile clocks while a personal connection withdrawal still reaches each reader', async () => {
     const surface = { pluginId: 'com.acme.metrics', localId: 'widget' };
