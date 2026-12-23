@@ -48,7 +48,7 @@ async function readSessionInstructions(manifest: Manifest, options: Readonly<{
       accountSettingsContext: { source: 'network', settings: accountSettingsParse(options.settings ?? {}),
         settingsVersion: 0, loadedAtMs: 0, settingsSecretsReadKeys: [], whenRefreshed: null } },
     session: Object.assign(createApiSessionClientFixture(), { sessionId: 'session', getMetadataSnapshot: () => createTestMetadata(options.metadata) }),
-    agentId: resolveBundledAgentIdFromContributionIdentity({ pluginId: manifest.id, localId: agent.id }) ?? agent.id, ...(options.toolDelivery ? { agentCatalog: { id: agent.id, cliSubcommand: agent.id, toolDelivery } } : {}),
+    agentId: resolveBundledAgentIdFromContributionIdentity({ pluginId: manifest.id, localId: agent.id }) ?? agent.id, ...(options.toolDelivery ? { agentCatalog: { id: agent.id, cliSubcommand: agent.id, toolDelivery: options.toolDelivery } } : {}),
     machineId: 'machine', directory: '/repo', memoryRecallGuidanceEnabled: false,
     readNativeSessionId: () => options.nativeSessionId ?? null,
     readSessionSkills: () => ({ plan, indexItems: plan.plan === 'index' ? items : [] }),
