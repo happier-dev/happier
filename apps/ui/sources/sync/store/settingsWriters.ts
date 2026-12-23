@@ -15,7 +15,10 @@ import { settingsDefaults, settingsParse } from '../domains/settings/settings';
 import type { VoiceSettings } from '../domains/settings/voiceSettings';
 import { voiceSettingsEditRegistry } from '@/voice/settings/voiceSettingsEdit';
 import { captureConversationLanguagePreferenceOwner } from '@/voice/settings/language/conversationLanguage';
-import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
+import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ProfileLegacyCloneSourceV1, ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import type { ProfileBuiltinEnabledResultV1, ProfileOperationResult, ProfileRemovalResult } from '@happier-dev/protocol/profiles/profileOperations';
 import type {
@@ -210,9 +213,15 @@ export function useApplyProfileSave(options?: ProfileActionExecutionOptions): (i
   expectedRevision?: number | 'absent';
   legacyCloneSource?: ProfileLegacyCloneSourceV1;
   builtinNames?: readonly string[];
+  owner?: Extract<ArtifactOwnerV1, { kind: 'team' }>;
 }>) => Promise<ProfileOperationResult> {
   const execute = useProfileActionExecute(options);
   return React.useCallback(async input => {
+    if (input.owner) {
+      if (!isLaunchProfileV2(input.profile)) return { status: 'invalid', reason: 'legacy-creation-unsupported' };
+      return PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(await execute({ actionId: 'launch_profiles.create',
+        input: { profile: createStoredReadSchema(LaunchProfileV2Schema).parse(input.profile), expectedRevision: 'absent', owner: input.owner } }));
+    }
     const { promptStack: _retainedStack, skillSeeds: _retainedSkills, ...profile } = input.profile;
     return PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.save'].parse(
       await execute({ actionId: 'launch_profiles.save', input: { id: profile.id, profile,

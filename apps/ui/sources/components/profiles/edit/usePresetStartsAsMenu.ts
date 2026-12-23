@@ -1,5 +1,8 @@
 import * as React from 'react';
 import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
+import { CREW_ARTIFACT_KIND_V1, ROLE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useTeamSharedArtifacts } from '@/components/artifacts/useTeamSharedArtifacts';
 
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { useRoleRailCatalog } from '@/components/roles/rail/useRoleRailItems';
@@ -12,38 +15,67 @@ type StartsAs = NonNullable<LaunchProfileV2['startsAs']>;
 type Choice = Readonly<{ item: DropdownMenuItem; value: StartsAs }>;
 
 const triggerTestId = 'profile-slim-starts-as';
+const STARTS_AS_KINDS = [ROLE_ARTIFACT_KIND_V1, CREW_ARTIFACT_KIND_V1] as const;
 
 export function usePresetStartsAsMenu(input: Readonly<{
     serverId?: string | null;
+    scope?: ServerAccountScope | null;
+    teamId?: string;
     startsAs: StartsAs | null;
     readOnly: boolean;
     onChange: (startsAs: StartsAs | null) => void;
 }>): DropdownMenuProps {
-    const { serverId, startsAs, readOnly, onChange } = input;
+    const { serverId, scope, teamId, startsAs, readOnly, onChange } = input;
     const [open, onOpenChange] = React.useState(false);
     const roleId = startsAs?.kind === 'role' ? startsAs.roleId : null;
     const crewId = startsAs?.kind === 'crew' ? startsAs.crewId : null;
-    const { items: roles, status: roleStatus } = useRoleRailCatalog(undefined, open || roleId ? serverId : null);
-    const roleEntries = useRoleCatalog(open || roleId ? serverId : null).entries;
-    const { api, ready } = useScopedCrewActions(serverId, open || crewId !== null);
+    const personalRoleServer = !teamId && (open || roleId) ? serverId : null;
+    const { items: roles, status: roleStatus } = useRoleRailCatalog(undefined, personalRoleServer);
+    const roleEntries = useRoleCatalog(personalRoleServer).entries;
+    const { api, ready } = useScopedCrewActions(serverId, !teamId && (open || crewId !== null));
     const crewCatalog = useCrewCollection(api, open && ready);
     const { result: selectedCrew } = useCrewDetail(api, crewId, ready);
+    const teamCatalog = useTeamSharedArtifacts({ scope: scope ?? null,
+        address: scope && teamId ? { serverId: scope.serverId, teamId } : null,
+        teamResourceKind: 'otherArtifacts', kinds: STARTS_AS_KINDS, enabled: open || startsAs !== null });
     const currentCrew = crewCatalog.items.find(crew => crew.crewId === crewId);
     const currentRole = roles.find(role => role.roleId === roleId);
     const crewSourceTitle = t('crews.title');
     const roleSourceTitle = t('roles.rail.title');
     const offeredRoles = roles.filter(role => role.unavailable !== 'role');
-    const roleChoices: Choice[] = offeredRoles.map(role => ({
+    const personalRoleChoices: Choice[] = offeredRoles.map(role => ({
         item: { id: `role:${role.roleId}`, title: role.name, subtitle: role.purpose, category: roleSourceTitle },
         value: { kind: 'role', roleId: role.roleId },
     }));
-    const crewChoices: Choice[] = crewCatalog.items.filter(crew => crew.startable).map(crew => ({
+    const personalCrewChoices: Choice[] = crewCatalog.items.filter(crew => crew.startable).map(crew => ({
         item: { id: `crew:${crew.crewId}`, title: crew.name, subtitle: crew.description, category: crewSourceTitle,
             testID: `${triggerTestId}:crew:${crew.crewId}` },
         value: { kind: 'crew', crewId: crew.crewId },
     }));
+    const teamChoices: Choice[] = teamCatalog.rows.flatMap((row): Choice[] => {
+        if (row.availability || (row.sharedWithTeamScope !== 'team' && row.sharedWithTeamScope !== 'team_and_group')) return [];
+        const { artifactId, header } = row;
+        if (header.kind === ROLE_ARTIFACT_KIND_V1 && typeof header.name === 'string') return [{
+            item: { id: `role:${artifactId}`, title: header.name, category: roleSourceTitle },
+            value: { kind: 'role', roleId: artifactId },
+        }];
+        if (header.kind === CREW_ARTIFACT_KIND_V1 && typeof header.title === 'string' && header.startable === true) return [{
+            item: { id: `crew:${artifactId}`, title: header.title, category: crewSourceTitle, testID: `${triggerTestId}:crew:${artifactId}` },
+            value: { kind: 'crew', crewId: artifactId },
+        }];
+        return [];
+    });
+    const choices = teamId ? teamChoices : [...personalRoleChoices, ...personalCrewChoices];
     // The row under Crews that says the list is loading or couldn't be read, or reads the next page.
-    const crewControl: Readonly<{ item: DropdownMenuItem; onSelect?: () => unknown }> | null = crewCatalog.failure
+    const crewControl: Readonly<{ item: DropdownMenuItem; onSelect?: () => unknown }> | null = teamId
+        ? teamCatalog.error
+            ? { item: { id: 'choices:retry', title: t('common.retry'), keepMenuOpen: true }, onSelect: teamCatalog.reload }
+            : teamCatalog.status === 'loading' || teamCatalog.status === 'loading_more'
+                ? { item: { id: 'choices:loading', title: t('common.loading'), disabled: true } }
+                : teamCatalog.hasMore
+                    ? { item: { id: 'choices:more', title: t('common.loadMore'), keepMenuOpen: true }, onSelect: teamCatalog.loadMore }
+                    : null
+        : crewCatalog.failure
         ? { item: { id: 'crews:retry', title: t('common.retry'), category: crewSourceTitle, keepMenuOpen: true,
             subtitle: presentActionExecutionFailure(crewCatalog.failure, t('crews.loadFailed'), { closedCodesOnly: true }).reason }, onSelect: crewCatalog.refresh }
         : crewCatalog.pending ? { item: { id: 'crews:loading', title: t('common.loading'), category: crewSourceTitle, disabled: true } }
@@ -64,8 +96,12 @@ export function usePresetStartsAsMenu(input: Readonly<{
         return roleStatus === 'ready' && !roleEntries.some(entry => entry.roleId === roleId)
             ? notShared(t('roles.rail.title')) : t('common.unavailable');
     };
-    const selectedName = crewId !== null ? crewName() : roleId !== null ? roleName() : t('profilesPage.usesDefaults');
-    const selectedPurpose = crewId !== null ? currentCrew?.description ?? (selectedCrew?.ok ? selectedCrew.value.crew.description : undefined)
+    const selectedId = crewId !== null ? `crew:${crewId}` : roleId !== null ? `role:${roleId}` : '';
+    const selectedName = !selectedId ? t('profilesPage.usesDefaults') : teamId
+        ? teamChoices.find(choice => choice.item.id === selectedId)?.item.title
+            ?? (teamCatalog.status === 'loading' ? t('common.loading') : t('common.unavailable'))
+        : crewId !== null ? crewName() : roleName();
+    const selectedPurpose = teamId ? undefined : crewId !== null ? currentCrew?.description ?? (selectedCrew?.ok ? selectedCrew.value.crew.description : undefined)
         : roleId !== null ? currentRole?.purpose : t('profilesPage.startsAsDescription');
     return {
         open,
@@ -73,7 +109,7 @@ export function usePresetStartsAsMenu(input: Readonly<{
         variant: 'selectable',
         rowKind: 'item',
         showCategoryTitles: true,
-        selectedId: crewId !== null ? `crew:${crewId}` : roleId !== null ? `role:${roleId}` : '',
+        selectedId,
         itemTrigger: {
             itemProps: { disabled: readOnly, testID: triggerTestId },
             title: crewId !== null ? t('crews.crew') : roleId !== null ? t('crews.role') : t('profilesPage.roleOrCrew'),
@@ -84,14 +120,13 @@ export function usePresetStartsAsMenu(input: Readonly<{
         },
         items: [
             { id: '', title: t('profilesPage.usesDefaults') },
-            ...roleChoices.map(choice => choice.item),
-            ...crewChoices.map(choice => choice.item),
+            ...choices.map(choice => choice.item),
             ...(crewControl ? [crewControl.item] : []),
         ],
         onSelect: id => {
             if (crewControl?.item.id === id) return void crewControl.onSelect?.();
             if (id === '') return onChange(null);
-            const choice = roleChoices.find(choice => choice.item.id === id) ?? crewChoices.find(choice => choice.item.id === id);
+            const choice = choices.find(choice => choice.item.id === id);
             if (choice) onChange(choice.value);
         },
     };

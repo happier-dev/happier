@@ -17,6 +17,7 @@ import { ignoreNextRowPress } from '@/utils/ui/ignoreNextRowPress';
 import { toggleFavoriteProfileId } from '@/sync/domains/profiles/profileGrouping';
 import { buildProfileActions } from '@/components/profiles/profileActions';
 import { getProfileSubtitle } from '@/components/profiles/profileListModel';
+import { usePresetOwnerGroups } from './usePresetOwnerGroups';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { t } from '@/text';
@@ -49,6 +50,7 @@ export interface ProfilesListProps {
     /** Optional content rendered before profile groups inside the canonical list scroll surface. */
     header?: React.ReactNode;
     footer?: React.ReactNode;
+    groupByOwner?: boolean;
     /** Settings administration binds its rows to the shared selection owner; pickers remain single-choice. */
     selection?: Readonly<{ multiple: Readonly<{ store: ListMultiSelectionStore }> }>;
 
@@ -254,12 +256,14 @@ export function ProfilesList(props: ProfilesListProps) {
     const selectedIndicatorColor = rt.themeName === 'dark' ? theme.colors.text.primary : theme.colors.button.primary.background;
     const isMobile = !useWindowWidthAtLeast(580);
     const selectionStore = props.selection?.multiple.store;
+    const owner = usePresetOwnerGroups(groups, props.groupByOwner === true);
     React.useEffect(() => {
         if (!selectionStore) return;
         const rows = [...groups.favoriteProfiles, ...groups.customProfiles, ...groups.sharedProfiles, ...groups.builtInProfiles];
         selectionStore.updateScope({ scopeKey: selectionStore.getSnapshot().scopeKey,
-            visibleOrderedKeys: rows.map(profile => profile.id), eligibleKeys: rows.filter(profile => !profile.isBuiltIn).map(profile => profile.id) });
-    }, [selectionStore, groups.favoriteProfiles, groups.customProfiles, groups.sharedProfiles, groups.builtInProfiles]);
+            visibleOrderedKeys: (owner.owner ? owner.visibleGroups.flatMap(group => group.items) : rows).map(profile => profile.id),
+            eligibleKeys: rows.filter(profile => !profile.isBuiltIn).map(profile => profile.id) });
+    }, [selectionStore, groups, owner.owner, owner.visibleGroups]);
 
     const isDefaultEnvironmentFavorite = groups.favoriteIds.has('');
     // A picker selects one choice; a page lists them, so it draws no selection.
@@ -269,7 +273,7 @@ export function ProfilesList(props: ProfilesListProps) {
     const defaultEnvironmentSelected = showsSelection && !props.selectedProfileId;
     // On a page, adding happens in the collection it adds to: the last row of your own profiles.
     usePublishPageCreateAction(props.presentation === 'page' && props.includeAddProfileRow && props.onAddProfilePress ? { label: t('profiles.addProfile'), testID: 'profiles-list-add-profile', onPress: props.onAddProfilePress } : null);
-    const addsInCustomGroup = props.presentation === 'page' && Boolean(props.includeAddProfileRow && props.onAddProfilePress);
+    const addsInCustomGroup = isPage && !props.groupByOwner && Boolean(props.includeAddProfileRow && props.onAddProfilePress);
     const showFavoritesGroup = groups.favoriteProfiles.length > 0 || (props.includeDefaultEnvironmentRow && isDefaultEnvironmentFavorite);
 
     const toggleFavorite = React.useCallback((profileId: string) => {
@@ -464,7 +468,8 @@ export function ProfilesList(props: ProfilesListProps) {
     const content = (
         <>
             {props.header}
-            {showFavoritesGroup && group('favorites', {
+            {owner.picker}
+            {!owner.owner && showFavoritesGroup && group('favorites', {
                 title: props.groupTitles?.favorites ?? t('profiles.groups.favorites'),
                 description: props.groupDescriptions?.favorites,
                 selectableItemCountOverride: Math.max(
@@ -536,7 +541,10 @@ export function ProfilesList(props: ProfilesListProps) {
                 </>
             ))}
 
-            {(groups.customProfiles.length > 0 || addsInCustomGroup) && group('custom', {
+            {props.groupByOwner && owner.visibleGroups.filter(section => section.items.length > 0).map(section =>
+                group(section.key, { title: section.title, selectableItemCountOverride: Math.max(2, section.items.length) },
+                    section.items.map((profile, index) => renderSavedProfileRow(profile, index === section.items.length - 1))))}
+            {!props.groupByOwner && (groups.customProfiles.length > 0 || addsInCustomGroup) && group('custom', {
                 title: props.groupTitles?.custom ?? t('profiles.groups.custom'),
                 description: props.groupDescriptions?.custom,
                 selectableItemCountOverride: Math.max(2, groups.customProfiles.length + (addsInCustomGroup ? 1 : 0)),
@@ -558,13 +566,13 @@ export function ProfilesList(props: ProfilesListProps) {
                 </>
             ))}
 
-            {groups.sharedProfiles.length > 0 ? group('shared', {
+            {!props.groupByOwner && groups.sharedProfiles.length > 0 ? group('shared', {
                 title: t('roles.profiles.sharedWithYouTitle'),
                 description: props.presentation === 'page' ? t('roles.profiles.sharedWithYouDescription') : undefined,
                 selectableItemCountOverride: Math.max(2, groups.sharedProfiles.length),
             }, groups.sharedProfiles.map((profile, index) => renderSavedProfileRow(profile, index === groups.sharedProfiles.length - 1))) : null}
 
-            {group('builtIn', {
+            {!owner.owner && group('builtIn', {
                 title: props.groupTitles?.builtIn ?? t('profiles.groups.builtIn'),
                 description: props.groupDescriptions?.builtIn,
                 selectableItemCountOverride: Math.max(

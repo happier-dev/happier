@@ -3,11 +3,11 @@ import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { z } from 'zod/mini';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { createDeferred, invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
+import { createDeferred, invokeTestInstanceHandler, renderScreen, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createArtifactListHttpResponse, createArtifactStoreBoundary, type ArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactListHttpResponse, createArtifactStoreBoundary, createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow, type ArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import {
@@ -32,6 +32,10 @@ import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/t
 import { formatTriggerSetSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { Modal } from '@/modal';
 import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { buildLaunchProfileArtifactHeaderV1 } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
+import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { CREW_ARTIFACT_KIND_V1, LAUNCH_PROFILE_ARTIFACT_KIND_V1, ROLE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(), dispatch: vi.fn(), dirty: false,
     beforeRemove: null as ((event: { data: { action: unknown } }) => void) | null,
@@ -83,6 +87,7 @@ async function setupAcknowledgedSave(options: Readonly<{
     initialRecord?: ProfileRecordV1 | ((homeId: string) => ProfileRecordV1);
     holdInitialCatalog?: boolean;
     useProfiles?: boolean;
+    teams?: boolean;
     machines?: readonly ReturnType<typeof createPlainMachineRowFixture>[];
 }> = {}) {
         await loadSyncSingletonForTests();
@@ -105,7 +110,9 @@ async function setupAcknowledgedSave(options: Readonly<{
         let writtenId: string | null = null;
         let writtenRecord: ProfileRecordV1 | null = null;
         let writtenRevision = 1;
-        const connection = await restoreServerAccountForTest({ serverUrl: 'https://profile-save.example.test', accountId: 'alice',
+        const connection = await restoreServerAccountForTest({
+            serverUrl: options.teams ? `https://profile-team-${crypto.randomUUID()}.example.test` : 'https://profile-save.example.test',
+            accountId: 'alice',
             ...(typeof options.initialRecord === 'function' ? { serverIdentityId: 'srv_profile_save_inventory_test' } : {}),
             prepareHome: async (home) => {
                 const record = typeof options.initialRecord === 'function'
@@ -130,11 +137,18 @@ async function setupAcknowledgedSave(options: Readonly<{
                 const machine = id === undefined ? null : findMachine(decodeURIComponent(id));
                 if (machine && (init?.method ?? 'GET') === 'GET') return Response.json({ machine });
             }
-            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({
+                ...(options.teams ? { features: { teams: { enabled: true } } } : {}),
+            }));
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain',
-                v: options.useProfiles === undefined ? {} : { useProfiles: options.useProfiles } } });
+                v: {
+                    ...(options.useProfiles === undefined ? {} : { useProfiles: options.useProfiles }),
+                    ...(options.teams ? { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+                        approvalWaivedSurfaces: { 'launch_profiles.create': ['ui'] },
+                    }) } : {}),
+                } } });
             const artifactResponse = options.artifacts?.handle(`${path}${new URL(String(url)).search}`, init);
             if (artifactResponse) return artifactResponse;
             // An exact-kind read (shared launch Profiles) answers the filtered envelope.
@@ -229,6 +243,32 @@ async function presetInStartedDraft(screen: Awaited<ReturnType<typeof renderScre
         expect(presetId).toBeTruthy();
     });
     return presetId;
+}
+
+function teamPresetArtifactBoundary(team: ReturnType<typeof teamSummaryFixture>, owners: unknown[]) {
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'alice', encryptionMode: 'plain' });
+    return { ...artifacts, handle: (path: string, init?: RequestInit) => {
+        const { pathname } = new URL(path, 'https://profile-save.example.test');
+        if (pathname === '/v1/teams/list') return Promise.resolve(Response.json({ items: [team], nextCursor: null }));
+        if (pathname === '/v1/artifacts' && init?.method === 'POST') {
+            const request = z.object({ id: z.string(), owner: z.optional(ArtifactOwnerV1Schema) }).parse(JSON.parse(String(init.body)));
+            const owner = request.owner;
+            if (owner?.kind === 'team') {
+                owners.push(owner);
+                return (async () => {
+                    const response = await artifacts.handle(path, init);
+                    if (!response?.ok) return response ?? new Response(null, { status: 500 });
+                    const { ownerAccountId: _ownerAccountId, ...stored } = artifacts.read(request.id)!;
+                    const row = { ...stored, owner, ownerDisplayName: team.name, access: 'admin' as const,
+                        canManageGrants: true, canDelete: true, sharedTeamIds: [team.id], sharedWithTeamScope: 'team' as const };
+                    artifacts.replaceStoredRow(row);
+                    artifacts.seedAccountGrant(row.id, 'alice', 'admin');
+                    return Response.json({ ...projectArtifactBoundaryReadRow(row), created: true });
+                })();
+            }
+        }
+        return artifacts.handle(path, init);
+    } };
 }
 
 describe('Profile editor acknowledged save', () => {
@@ -637,6 +677,138 @@ describe('Profile editor acknowledged save', () => {
         await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Research'); });
         expect(saveDisabled()).toBe(false);
         expect(alerts).not.toHaveBeenCalled();
+    });
+
+    it('saves a named Preset directly for the Team selected in the draft', async () => {
+        const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
+            capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
+        const createOwners: unknown[] = [];
+        const artifacts = teamPresetArtifactBoundary(team, createOwners);
+        const save = await setupAcknowledgedSave({ teams: true, artifacts });
+        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'draft', cloneFrom: null }} />);
+        await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Release setup'); });
+        await screen.pressByTestIdAsync('settings.profiles.draft.owner.trigger');
+        await vi.waitFor(() => expect(screen.findHostByTestId(`settings.profiles.draft.owner:${team.id}`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`settings.profiles.draft.owner:${team.id}`);
+        const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+        const saveButton = screen.findByType(PageHeader).props.primaryAction;
+        expect(saveButton?.disabled).toBe(false);
+        let settled: unknown;
+        await act(async () => { void Promise.resolve(saveButton?.onPress()).then(value => { settled = value; }); });
+        await vi.waitFor(() => expect(createOwners, JSON.stringify({ settled, alerts: alerts.mock.calls, text: screen.getTextContent() }))
+            .toEqual([{ kind: 'team', teamId: team.id }]));
+        await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalled());
+        const created = artifacts.list().map(row => JSON.parse(artifacts.readPlainBody(row.id) ?? 'null'))
+            .filter(body => body?.kind === LAUNCH_PROFILE_ARTIFACT_KIND_V1);
+        expect(created).toEqual([expect.objectContaining({ profile: expect.objectContaining({ name: 'Release setup' }) })]);
+        expect(save.writtenId()).toBeNull();
+    });
+
+    it('groups the loaded Team and personal Presets and filters them without another Home read', async () => {
+        const personal = { ...createEmptyCustomProfile(), name: 'Private setup' };
+        const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
+            capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
+        const artifacts = teamPresetArtifactBoundary(team, []);
+        const shared = { ...createEmptyCustomProfile(), name: 'Team setup' };
+        const content = { kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, profile: shared, secretBindings: {} } as const;
+        const header = buildLaunchProfileArtifactHeaderV1(content);
+        const { ownerAccountId: _ownerAccountId, ...stored } = createPlainArtifactHttpFixture({
+            id: 'release-team-preset', header, rawHeader: header, title: shared.name,
+            body: JSON.stringify(content), isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, 'alice');
+        artifacts.replaceStoredRow({ ...stored, owner: { kind: 'team', teamId: team.id }, ownerDisplayName: team.name,
+            access: 'admin', canManageGrants: true, canDelete: true, sharedTeamIds: [team.id], sharedWithTeamScope: 'team' });
+        artifacts.seedAccountGrant(stored.id, 'alice', 'admin');
+        let reads = 0;
+        await setupAcknowledgedSave({ teams: true, initialRecord: { v: 1, id: personal.id,
+            definition: { kind: 'inline', profile: personal }, enabled: true, promptStack: [], skillSeeds: [], secretBindings: {} },
+            artifacts: { handle: (path, init) => {
+                if (path.startsWith('/v1/artifacts?')) reads++;
+                return artifacts.handle(path, init);
+            } } });
+        const rail = await renderScreen(<ProfileCollectionRail />);
+        expect(rail.getTextContent()).toContain(personal.name);
+        expect(rail.getTextContent()).toContain(shared.name);
+        expect(rail.getTextContent()).toContain(t('crews.fromTeam', { name: team.name }));
+        const before = reads;
+        await rail.pressByTestIdAsync('settings.profiles.ownerFilter');
+        await rail.pressByTestIdAsync(`settings.profiles.ownerFilter:team:${team.id}`);
+        expect(rail.getTextContent()).toContain('Team setup');
+        expect(rail.getTextContent()).not.toContain(personal.name);
+        expect(reads).toBe(before);
+    });
+
+    it('offers only whole-Team Roles and Crews in Starts as when creating a Team Preset', async () => {
+        const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
+            capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
+        const artifact = (id: string, header: Readonly<Record<string, unknown>>) => createPlainArtifactHttpFixture({
+            id, header, rawHeader: header, title: id, isDecrypted: true,
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, 'alice');
+        const role = artifact('team-role', { kind: ROLE_ARTIFACT_KIND_V1, name: 'Team reviewer' });
+        const groupRole = artifact('group-role', { kind: ROLE_ARTIFACT_KIND_V1, name: 'Group reviewer' });
+        const crew = artifact('team-crew', { kind: CREW_ARTIFACT_KIND_V1, title: 'Release Crew', v: 1, marks: [], startable: true });
+        const personalRole = artifact('personal-role', { kind: ROLE_ARTIFACT_KIND_V1, name: 'Personal reviewer' });
+        await setupAcknowledgedSave({ teams: true, artifacts: { handle: path => {
+            const url = new URL(path, 'https://profile-save.example.test');
+            if (url.pathname === '/v1/teams/list') return Promise.resolve(Response.json({ items: [team], nextCursor: null }));
+            if (url.pathname !== '/v1/artifacts') return null;
+            if (url.searchParams.get('sharedWithTeamId') !== team.id) {
+                return Promise.resolve(createArtifactListHttpResponse(url, [personalRole]));
+            }
+            return Promise.resolve(Response.json({ items: [
+                { ...role, sharedWithTeamScope: 'team' }, { ...groupRole, sharedWithTeamScope: 'group' },
+                { ...crew, sharedWithTeamScope: 'team_and_group' },
+            ], hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } }));
+        } } });
+        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'draft', cloneFrom: null }} />);
+        await screen.pressByTestIdAsync('settings.profiles.draft.owner.trigger');
+        const teamOption = `settings.profiles.draft.owner:${team.id}`;
+        await vi.waitFor(() => expect(screen.findHostByTestId(teamOption)).not.toBeNull());
+        await screen.pressByTestIdAsync(teamOption);
+        await screen.pressByTestIdAsync('profile-slim-starts-as');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Team reviewer'));
+        expect(screen.getTextContent()).toContain('Release Crew');
+        expect(screen.getTextContent()).not.toContain('Personal reviewer');
+        expect(screen.getTextContent()).not.toContain('Group reviewer');
+    });
+
+    it('copies a saved Preset to a Team without updating its private row', async () => {
+        const source = { ...createEmptyCustomProfile(), name: 'Release prep', description: 'Release checklist' };
+        const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
+            capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
+        const owners: unknown[] = [];
+        const artifacts = teamPresetArtifactBoundary(team, owners);
+        const save = await setupAcknowledgedSave({ teams: true, initialRecord: { v: 1, id: source.id,
+            definition: { kind: 'inline', profile: source }, enabled: true, promptStack: [], skillSeeds: [], secretBindings: {} },
+            artifacts });
+        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: source.id }} />);
+        const menu = await vi.waitFor(() => {
+            const node = screen.findAll((candidate) => candidate.props.testID === 'settings.profiles.detail.menu'
+                && Array.isArray(candidate.props.actions)).at(0);
+            expect(node).toBeDefined();
+            return node!;
+        });
+        vi.mocked(Modal.show).mockClear();
+        await act(async () => { await menu.props.actions.find((action: { id: string }) => action.id === 'copyTo')?.onSelect(); });
+        const sheet = vi.mocked(Modal.show).mock.lastCall?.[0];
+        expect(sheet?.chrome?.testID).toBe('artifact-copy-destination');
+        if (!sheet?.component) throw new Error('Copy to must open the destination sheet');
+        const destination = await renderScreen(React.createElement(sheet.component, { ...sheet.props, onClose: () => {} }));
+        const option = `artifact-copy-destination:${team.id}`;
+        await vi.waitFor(() => expect(destination.findByTestId(option)).toBeTruthy());
+        await destination.pressByTestIdAsync(option);
+        await destination.pressByTestIdAsync('artifact-copy-destination.copy');
+        await vi.waitFor(() => expect(owners).toEqual([{ kind: 'team', teamId: team.id }]));
+        const copied = await vi.waitFor(() => {
+            const bodies = artifacts.list().map(row => JSON.parse(artifacts.readPlainBody(row.id) ?? 'null'))
+                .filter(body => body?.kind === LAUNCH_PROFILE_ARTIFACT_KIND_V1);
+            expect(bodies).toHaveLength(1);
+            return bodies[0].profile;
+        });
+        expect(copied.id).not.toBe(source.id);
+        expect(copied.description).toBe(source.description);
+        expect(save.writtenId()).toBeNull();
     });
 
     // A disabled Save says why, from the same decision that disables it.

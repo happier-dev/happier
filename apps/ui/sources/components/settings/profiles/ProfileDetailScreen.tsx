@@ -7,8 +7,15 @@ import { readLaunchProfileArtifactV1 } from '@happier-dev/protocol/launchProfile
 import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { ProfileLegacyCloneSourceV1, ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { createProfileDuplicateDraftV1 } from '@happier-dev/protocol/profiles/profileOperations';
+import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
+import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
 import { LaunchProfileEditForm } from '@/components/profiles/edit';
+import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
+import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
+import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { isBuiltInLaunchProfile } from '@/components/profiles/edit/launchProfileSave';
 import {
     isLaunchProfileSaveConflict,
@@ -44,6 +51,7 @@ import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } 
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
+import { useProfileCatalogSelection } from '@/sync/store/useProfileCatalog';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { refreshProfileCatalog } from '@/sync/engine/settings/profileCatalogEngine';
 import { randomUUID } from '@/platform/randomUUID';
@@ -242,6 +250,8 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     const navigation = useNavigation();
     const focusedScope = useActiveServerAccountScope();
     const accountScope = props.composerLifetime?.scope ?? focusedScope;
+    const storedOwner = useProfileCatalogSelection(profile.artifactId ? accountScope : null,
+        snapshot => profile.artifactId ? snapshot?.artifactsById.get(profile.artifactId)?.owner : undefined);
     const offline = useSavedPresetOffline(isDraft ? null : accountScope);
     // The authoring owner opens the ordinary New Session draft with this Preset chosen, docked or full page, and shows any refusal.
     const startSession = React.useCallback(() => {
@@ -282,6 +292,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     const saveOptions = React.useMemo(() => ({ scope: composerScope, onApprovalPending, onRefusal }),
         [composerScope, onApprovalPending, onRefusal]);
     const saveLaunchProfile = useSaveLaunchProfile(saveOptions);
+    const [createOwner, setCreateOwner] = React.useState<ArtifactTeamOwner>();
     const [isDirty, setIsDirty] = React.useState(false);
     const isDirtyRef = React.useRef(false);
     const ignoreGuardRef = React.useRef(false);
@@ -363,7 +374,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         let result: Awaited<ReturnType<typeof saveLaunchProfile>>;
         setSaveRefusal(null);
         try {
-            result = await saveLaunchProfile(next, bindings, props.legacyCloneSource);
+            result = await saveLaunchProfile(next, bindings, props.legacyCloneSource, isDraft ? createOwner : undefined);
         } finally {
             if (mountedRef.current) setPendingApproval(null);
         }
@@ -388,7 +399,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             setSaveGeneration((generation) => generation + 1);
         }
         return true;
-    }, [accountScope, leaveTo, mountedRef, navigation, props.composerLifetime, props.fromDraftId, props.returnToComposerHost, router, saveLaunchProfile, props.draftSecretBindings, props.legacyCloneSource]);
+    }, [accountScope, createOwner, isDraft, leaveTo, mountedRef, navigation, props.composerLifetime, props.fromDraftId, props.returnToComposerHost, router, saveLaunchProfile, props.draftSecretBindings, props.legacyCloneSource]);
 
     const requestDecision = React.useCallback(() => promptLaunchProfileUnsavedChanges(profile), [profile]);
     const saveEditor = React.useCallback(async () => await saveRef.current?.() ?? false, []);
@@ -477,6 +488,36 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
                 testID: 'settings.profiles.detail.duplicate',
                 onSelect: () => openProfileCollectionHref(router, newProfileRoute(profile.id), true, 'ProfileDetail.duplicate'),
             },
+            ...(accountScope && !builtIn && isLaunchProfileV2(profile) ? [{
+                id: 'copyTo', title: t('artifacts.browser.actions.copyTo'),
+                testID: 'settings.profiles.detail.copyTo', opensChooser: true,
+                onSelect: (intent?: PageHeaderMenuIntent) => showArtifactCopyDestinationSheet({ scope: accountScope,
+                    copy: async (owner, action) => {
+                        const snapshot = getProfileCatalogSnapshot(accountScope);
+                        const draft = createProfileDuplicateDraftV1({ profile, newProfileId: randomUUID(), now: Date.now(),
+                            name: t('roles.settings.duplicateName', { name: profile.name }),
+                            sourceRow: snapshot?.data?.find(row => row.record.id === profile.id), artifactsById: snapshot?.artifactsById });
+                        if (draft.status !== 'draft' || !isLaunchProfileV2(draft.profile)) {
+                            Modal.alert(t('common.error'), t('profilesPage.readFailedTitle'));
+                            return false;
+                        }
+                        const result = await action.execute('launch_profiles.create', { expectedRevision: 'absent',
+                            profile: createStoredReadSchema(LaunchProfileV2Schema).parse(draft.profile), ...(owner ? { owner } : {}) });
+                        if (!result.ok) {
+                            setSaveRefusal(result);
+                            return false;
+                        }
+                        const created = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].safeParse(result.result);
+                        if (!created.success) return false;
+                        if (created.data.status !== 'updated') {
+                            setSaveRefusal(created.data);
+                            return false;
+                        }
+                        leaveTo(profileRoute(created.data.id), 'ProfileDetail.copied');
+                        return true;
+                    },
+                }, intent?.anchor),
+            }] : []),
             ...(legacy && hasRequiredSecret(legacy) ? [{
                 id: 'defaultSecret',
                 title: t('secrets.defineDefaultForProfileTitle'),
@@ -509,7 +550,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
                 },
             }]),
         ];
-    }, [builtIn, collection, discardEditorDraft, isDraft, leaveTo, legacy, migrationStatus, profile, router, share]);
+    }, [accountScope, builtIn, collection, discardEditorDraft, isDraft, leaveTo, legacy, migrationStatus, profile, router, share]);
 
     if (migrationView && legacy) {
         const conflict = migrationView === 'conflict'
@@ -555,12 +596,15 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             profileFacts={profileFacts}
             lastUsed={!isDraft && !builtIn && listModel.lastUsedProfile === profile.id}
         />
+        {isDraft && !props.fromDraftId && isLaunchProfileV2(profile) ? <ArtifactCreateOwnerField
+            testID="settings.profiles.draft.owner" serverId={accountScope?.serverId ?? null}
+            owner={createOwner} onChange={setCreateOwner} /> : null}
         {openApproval ? (
             <ActionApprovalPendingNotice testID="settings.profiles.detail.approval"
                 message={t('secrets.catalog.approvalPending')} onOpenApproval={openApproval} />
         ) : null}
         {saveRefusal ? (
-            <LaunchProfileSaveNotice testID="settings.profiles.detail.saveRefusal" refusal={saveRefusal}
+            <LaunchProfileSaveNotice testID="settings.profiles.detail.saveRefusal" placement="page-section" refusal={saveRefusal}
                 onKeepMine={isLaunchProfileV2(profile) && !isDraft ? () => { void saveRef.current?.({ ontoCurrent: true }); } : undefined}
                 onShowTheirs={discardEditorDraft} />
         ) : null}
@@ -576,6 +620,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             legacyCloneSource={props.legacyCloneSource}
             machineId={null}
             scope={accountScope}
+            teamId={createOwner?.teamId ?? (storedOwner?.kind === 'team' ? storedOwner.teamId : undefined)}
             sourcePresetName={props.sourcePresetName}
             onSave={handleSave}
             onCancel={cancel}

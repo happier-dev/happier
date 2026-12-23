@@ -118,6 +118,7 @@ const ProfileCollectionPage = React.memo(function ProfileCollectionPage(props: R
             selection={{ multiple: { store: selectionStore } }}
             footer={selection.count > 0 ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
             presentation="page"
+            groupByOwner
             groupDescriptions={{
                 favorites: t('settingsProfilesPage.favoritesDescription'),
                 custom: t('settingsProfilesPage.customDescription'),

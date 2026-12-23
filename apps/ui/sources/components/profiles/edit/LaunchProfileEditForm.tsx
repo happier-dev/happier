@@ -6,7 +6,7 @@ import { ProfileEditForm, type ProfileEditFormProps } from './ProfileEditForm';
 import { SlimProfileEditForm, type SlimProfileEditFormProps } from './SlimProfileEditForm';
 
 export type LaunchProfileEditFormProps = Omit<ProfileEditFormProps, 'profile' | 'onSave' | 'header'>
-    & Pick<SlimProfileEditFormProps, 'scope' | 'folderChanged' | 'sourcePresetName'> & Readonly<{
+    & Pick<SlimProfileEditFormProps, 'scope' | 'folderChanged' | 'sourcePresetName' | 'teamId'> & Readonly<{
     profile: AiLaunchProfile;
     onSave: (profile: AiLaunchProfile, secretBindings?: ProfileRecordV1['secretBindings']) => boolean | Promise<boolean>;
     /** The page head. A Preset edits its name and description there; an older Launch profile keeps them as fields. */
@@ -18,6 +18,6 @@ export function LaunchProfileEditForm(props: LaunchProfileEditFormProps) {
         const { machineId: _machineId, sourcePreservingClone: _sourcePreservingClone, ...presetProps } = props;
         return <SlimProfileEditForm {...presetProps} profile={props.profile} />;
     }
-    const { scope: _scope, folderChanged: _folderChanged, sourcePresetName: _sourcePresetName, renderHeader, ...legacyProps } = props;
+    const { scope: _scope, folderChanged: _folderChanged, sourcePresetName: _sourcePresetName, teamId: _teamId, renderHeader, ...legacyProps } = props;
     return <ProfileEditForm {...legacyProps} header={renderHeader?.(null)} profile={props.profile} onSave={props.onSave} />;
 }

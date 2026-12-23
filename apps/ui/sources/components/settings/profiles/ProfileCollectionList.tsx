@@ -4,6 +4,7 @@ import { usePathname, useRouter } from '@/components/appShell/workspace/destinat
 import { useUnistyles } from 'react-native-unistyles';
 
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
+import { usePresetOwnerGroups } from '@/components/profiles/usePresetOwnerGroups';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
 import { ProfileCompatibilityIcon } from '@/components/sessions/new/components/ProfileCompatibilityIcon';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -69,6 +70,7 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
         machineId: collection.executionTarget?.machine.id ?? null,
         serverId: collection.executionTarget?.serverId ?? null,
     });
+    const owner = usePresetOwnerGroups(model.groups, true);
     const [query, setQuery] = React.useState('');
     const selectionStore = useProfileBulkSelection();
 
@@ -83,24 +85,27 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
     const defaultEnvironmentFavorite = model.groups.favoriteIds.has('');
     const defaultEnvironmentMatches = !searchable || !query.trim()
         || t('profiles.noProfile').toLowerCase().includes(query.trim().toLowerCase());
-    const sections = [
-        { id: 'favorites', title: t('profiles.groups.favorites'), profiles: model.groups.favoriteProfiles, defaultEnvironment: defaultEnvironmentFavorite },
-        { id: 'custom', title: t('profiles.groups.custom'), profiles: model.groups.customProfiles, defaultEnvironment: false },
-        { id: 'shared', title: t('roles.profiles.sharedWithYouTitle'), profiles: model.groups.sharedProfiles, defaultEnvironment: false },
-        { id: 'builtIn', title: t('profiles.groups.builtIn'), profiles: model.groups.builtInProfiles, defaultEnvironment: !defaultEnvironmentFavorite },
+    const sections = React.useMemo(() => [
+        ...(!owner.owner ? [{
+            id: 'favorites', title: t('profiles.groups.favorites'), profiles: model.groups.favoriteProfiles, defaultEnvironment: defaultEnvironmentFavorite,
+        }] : []),
+        ...owner.visibleGroups.map(group => ({ id: group.key, title: group.title, profiles: group.items, defaultEnvironment: false })),
+        ...(!owner.owner ? [{
+            id: 'builtIn', title: t('profiles.groups.builtIn'), profiles: model.groups.builtInProfiles, defaultEnvironment: !defaultEnvironmentFavorite,
+        }] : []),
     ].map((section) => ({
         ...section,
         profiles: searchable ? section.profiles.filter((profile) => matchesQuery(profile, query)) : section.profiles,
         defaultEnvironment: section.defaultEnvironment && defaultEnvironmentMatches,
-    })).filter((section) => section.profiles.length > 0 || section.defaultEnvironment);
-    const visibleProfiles = React.useMemo(() => sections.flatMap(section => section.profiles), [
-        model.groups.favoriteProfiles, model.groups.customProfiles, model.groups.sharedProfiles, model.groups.builtInProfiles, searchable, query,
-    ]);
+    })).filter(section => section.profiles.length > 0 || section.defaultEnvironment),
+    [defaultEnvironmentFavorite, defaultEnvironmentMatches, model.groups, owner.owner, owner.visibleGroups, query, searchable]);
+    const visibleProfiles = React.useMemo(() => sections.flatMap(section => section.profiles), [sections]);
     React.useEffect(() => {
         selectionStore.updateScope({ scopeKey: selectionStore.getSnapshot().scopeKey,
             visibleOrderedKeys: visibleProfiles.map(profile => profile.id),
-            eligibleKeys: visibleProfiles.filter(profile => !profile.isBuiltIn).map(profile => profile.id) });
-    }, [selectionStore, visibleProfiles]);
+            eligibleKeys: [...model.groups.favoriteProfiles, ...model.groups.customProfiles, ...model.groups.sharedProfiles]
+                .filter(profile => !profile.isBuiltIn).map(profile => profile.id) });
+    }, [model.groups, selectionStore, visibleProfiles]);
 
     return (
         <CollectionRowSelectionScope store={selectionStore}>
@@ -112,6 +117,7 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
             count={collection.isInitialLoading || collection.isReadFailed ? undefined : total + 1 + (selection.kind === 'draft' ? 1 : 0)}
             headerAction={(
                 <>
+                {owner.picker}
                 <ProfileSelectionToggle store={selectionStore} />
                 <IconButton
                     testID="settings.profiles.rail.add"

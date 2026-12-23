@@ -54,6 +54,7 @@ export type SlimProfileEditFormProps = Readonly<{
     profile: LaunchProfileV2 & AiLaunchProfileSourceV1;
     /** The Account and Home whose Agents, Machines and Crews the choices come from. */
     scope: ServerAccountScope | null;
+    teamId?: string;
     folderChanged?: boolean;
     /** The Preset a composer draft came from: a value still as that Preset has it says so. */
     sourcePresetName?: string;
@@ -136,7 +137,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
     }], [changeFields, inheritedEngineLabel, inheritsEngine]);
     const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const chipRenderContext = useSessionAuthoringChipRenderContext(anchorRef);
-    const startsAsMenu = usePresetStartsAsMenu({ serverId, startsAs: startsAs ?? null, readOnly: false,
+    const startsAsMenu = usePresetStartsAsMenu({ serverId, scope, teamId: props.teamId, startsAs: startsAs ?? null, readOnly: false,
         onChange: next => setStartsAs(next ?? undefined) });
 
     const reservedEnvironmentVariableNames = React.useMemo(

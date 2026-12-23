@@ -3,6 +3,7 @@ import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { ProfileLegacyCloneSourceV1, ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import type { ProfileOperationResult } from '@happier-dev/protocol/profiles/profileOperations';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 
 import { Modal } from '@/modal';
 import { DEFAULT_PROFILES, getBuiltInProfileNameKey } from '@/sync/domains/profiles/profileUtils';
@@ -48,13 +49,14 @@ export function useSaveLaunchProfile(options?: ProfileActionExecutionOptions & R
     profile: AiLaunchProfile,
     secretBindings?: Readonly<ProfileRecordV1['secretBindings']>,
     legacyCloneSource?: ProfileLegacyCloneSourceV1,
+    owner?: Extract<ArtifactOwnerV1, { kind: 'team' }>,
 ) => Promise<SavedLaunchProfile | null> {
     const activeProfiles = useAiLaunchProfiles(options?.scope === undefined);
     const homeProfiles = useHomeAiLaunchProfiles(options?.scope ?? null);
     const profiles = options?.scope ? homeProfiles : activeProfiles;
     const applyProfileSave = useApplyProfileSave(options);
     const onRefusal = options?.onRefusal;
-    return React.useCallback(async (profile, secretBindings, legacyCloneSource) => {
+    return React.useCallback(async (profile, secretBindings, legacyCloneSource, owner) => {
         const currentProfile = profiles.find(entry => entry.id === profile.id);
         const exists = currentProfile !== undefined;
         const resolution = resolveLaunchProfileSave({
@@ -72,7 +74,7 @@ export function useSaveLaunchProfile(options?: ProfileActionExecutionOptions & R
         }
         try {
             if (!resolution.created && profile.profileRecordRevision === undefined && !profile.artifactId) throw new Error('profile_editor_revision_unavailable');
-            const result = await applyProfileSave({ profile: resolution.profile, secretBindings, legacyCloneSource,
+            const result = await applyProfileSave({ profile: resolution.profile, secretBindings, legacyCloneSource, owner,
                 expectedRevision: resolution.created || profile.profileRecordRevision === undefined ? 'absent' : profile.profileRecordRevision,
                 builtinNames: readBuiltInProfileNames() });
             if (result.status !== 'updated') {

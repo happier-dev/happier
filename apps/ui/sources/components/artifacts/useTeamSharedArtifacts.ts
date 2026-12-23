@@ -17,16 +17,17 @@ export function useTeamSharedArtifacts(input: Readonly<{
     scope: ServerAccountScope | null;
     address: TeamAddress | null;
     teamResourceKind: ArtifactTeamResourceKindV1;
+    kinds?: readonly string[];
     enabled: boolean;
     /** Omitted pages use the Artifact owner's existing default. */
     pageSize?: number;
 }>): TeamPagedList<TeamSharedArtifactRow> {
-    const { scope, address, teamResourceKind, pageSize } = input;
+    const { scope, address, teamResourceKind, kinds, pageSize } = input;
     const serverId = scope?.serverId ?? '';
     return useTeamObservedPagedList<TeamSharedArtifactRow>({
         scope,
         observations: teamSharedArtifactPages,
-        key: JSON.stringify([serverId, scope?.accountId, address?.teamId, teamResourceKind, pageSize]),
+        key: JSON.stringify([serverId, scope?.accountId, address?.teamId, teamResourceKind, pageSize, kinds]),
         enabled: input.enabled && address !== null && serverId === address.serverId,
         getRowKey: artifactKey,
         accountChange: { serverId, affects: event => homeAccountChangeAffectsTeamArtifactBucket(event, teamResourceKind) },
@@ -34,6 +35,7 @@ export function useTeamSharedArtifacts(input: Readonly<{
             if (!scope || !address) return null;
             const result = await runTeamAction({ scope, actionId: 'artifact.list', signal,
                 input: { sharedWithTeamId: address.teamId, teamResourceKind,
+                    ...(kinds === undefined ? {} : { kinds: [...kinds] }),
                     ...(pageSize === undefined ? {} : { limit: pageSize }),
                     ...(cursor === null ? {} : { cursor }) },
                 parse: value => ArtifactActionOutputSchemasV1['artifact.list'].parse(value) });
