@@ -536,20 +536,6 @@ describe('OnboardingWizardSurface', () => {
         expect(screen.findByType(WizardModalShell as never).props.contentTransitionKey).toBe('welcome');
     });
 
-    it('renders a shell chrome accessory when the pre-auth host provides one', async () => {
-        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
-        const screen = await renderScreen(
-            React.createElement(OnboardingWizardSurface as any, {
-                layout: 'portrait',
-                isDesktopShell: true,
-                authEntryOptions: baseAuthOptions,
-                shellChrome: React.createElement('ShellChrome'),
-            }),
-        );
-
-        expect(screen.findAllByType('ShellChrome' as never)).toHaveLength(1);
-    });
-
     it('renders the current body without WizardModalShell in bare chrome mode', async () => {
         const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
         const screen = await renderScreen(

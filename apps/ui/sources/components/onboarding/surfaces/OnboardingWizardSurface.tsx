@@ -4,7 +4,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { usePreventRemove } from 'expo-router/build/react-navigation/native/index';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 
 import { UnauthenticatedStep } from '../unauthShell/UnauthenticatedStep';
 import { StepPrimaryButton } from '../unauthShell/stepBack';
@@ -23,29 +22,12 @@ export type OnboardingWizardSurfacePresentationProps = Readonly<OnboardingWizard
 }>;
 
 export function OnboardingWizardSurfacePresentation(props: OnboardingWizardSurfacePresentationProps) {
-    const safeArea = useChromeSafeAreaInsets();
     const controller = props.controller;
     const testID = props.testID ?? 'onboarding-wizard';
     usePreventRemove(controller.navigationLocked, () => undefined);
 
     return (
         <View testID={props.wizardChromeMode === 'bare' ? testID : undefined} style={{ flex: 1, position: 'relative' }}>
-            {props.shellChrome ? (
-                <View
-                    style={{
-                        position: 'absolute',
-                        top: safeArea.top + 12,
-                        left: safeArea.left + 16,
-                        zIndex: 10,
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 10,
-                    }}
-                    testID="desktop-unauth-shell-chrome"
-                >
-                    {props.shellChrome}
-                </View>
-            ) : null}
             {props.wizardChromeMode === 'bare' ? (
                 <BareOnboardingWorkflowContent
                     controller={controller}

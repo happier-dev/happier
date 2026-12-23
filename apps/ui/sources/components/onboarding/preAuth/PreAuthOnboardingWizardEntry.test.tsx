@@ -194,9 +194,9 @@ vi.mock('@/sync/domains/server/readConfiguredServerUrlEnv', () => ({
 
 vi.mock('@/components/onboarding/surfaces/OnboardingWizardSurface', () => ({
     OnboardingWizardSurface: (props: Record<string, unknown>) =>
-        React.createElement('OnboardingWizardSurface', props, props.shellChrome as React.ReactNode),
+        React.createElement('OnboardingWizardSurface', props),
     OnboardingWizardSurfacePresentation: (props: Record<string, unknown>) =>
-        React.createElement('OnboardingWizardSurfacePresentation', props, props.shellChrome as React.ReactNode),
+        React.createElement('OnboardingWizardSurfacePresentation', props),
 }));
 
 vi.mock('@/components/onboarding/surfaces/useOnboardingWizardController', () => ({
@@ -384,15 +384,15 @@ describe('PreAuthOnboardingWizardEntry', () => {
         expect(wizard.props.wizardLayoutPresentation).toBe('fullscreen');
     });
 
-    it('passes a shell-owned chrome host into the onboarding wizard surface', async () => {
+    it("keeps the window controls in the window's corner, outside the centred step column", async () => {
         tauriDesktopState.value = true;
         desktopWindowBridgeState.getDesktopWindowChromePolicy.mockResolvedValue({ strategy: 'native-macos-traffic-lights' });
 
         const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
         const screen = await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
 
-        const wizard = screen.findByType('OnboardingWizardSurfacePresentation' as never);
-        expect(wizard.props.shellChrome).toBeTruthy();
+        const column = screen.findByType('UnauthenticatedSplitShell' as never);
+        expect(column.findAll((node) => node.props.testID === 'desktop-window-controls-host')).toHaveLength(0);
         expect(screen.findByTestId('desktop-window-controls-host')).toBeTruthy();
         expect(screen.findByTestId('desktop-window-controls-slot')).toBeTruthy();
         // The top-left chrome keeps only the window controls; Updates lives in the workflow pane's footer slot.
@@ -406,8 +406,7 @@ describe('PreAuthOnboardingWizardEntry', () => {
         const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
         const screen = await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
 
-        const wizard = screen.findByType('OnboardingWizardSurfacePresentation' as never);
-        expect(wizard.props.shellChrome ?? null).toBeNull();
+        expect(screen.findByTestId('desktop-window-controls-host')).toBeNull();
         expect(screen.findAllByType('UpdatesEntry' as never)).toHaveLength(0);
         expect(screen.findByType('UnauthenticatedSplitShell' as never).props.footerAccessory ?? null).toBeNull();
     });

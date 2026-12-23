@@ -94,7 +94,6 @@ export type OnboardingWizardSurfaceProps = Readonly<{
     testID?: string;
     layout: 'portrait' | 'landscape';
     isDesktopShell: boolean;
-    shellChrome?: React.ReactNode;
     wizardChromeMode?: 'overlay' | 'embedded' | 'bare';
     wizardLayoutPresentation?: 'auto' | 'card' | 'fullscreen';
     authEntryOptions: AuthEntryOptions;

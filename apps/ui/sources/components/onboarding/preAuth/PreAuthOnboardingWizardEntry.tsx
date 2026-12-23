@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Platform, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
@@ -29,6 +29,7 @@ import { useOnboardingWizardController } from '@/components/onboarding/surfaces/
 import type { WelcomeAuthenticationActionContext } from '@/components/onboarding/surfaces/useOnboardingWizardController';
 import { UnauthenticatedSplitShell } from '@/components/onboarding/unauthShell';
 import { DesktopShellWindowControlsHost } from '@/components/navigation/shell/desktopChrome/DesktopShellWindowControlsHost';
+import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useResolvedDesktopWindowControls } from '@/components/navigation/shell/desktopChrome/useResolvedDesktopWindowControls';
 import { UpdatesEntry } from '@/components/updates/UpdatesPopoverButton';
 import { resolveAppShellChromeHost } from '@/components/appShell/resolveAppShellChromeHost';
@@ -109,6 +110,7 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
         isTablet: false,
         isTerminalConnectRoute: false,
     });
+    const chromeSafeArea = useChromeSafeAreaInsets();
     const resolvedDesktopWindowControls = useResolvedDesktopWindowControls({
         variant: 'expanded',
     });
@@ -280,12 +282,19 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
         }
     }, [homeStepRequested, props.initialStepId, suppliedHomeAddress]);
 
-    // Window controls stay in the top-left chrome where the platform puts them; the Updates entry is the
-    // workflow pane's bottom-right footer control (end of the welcome help row, same corner on later steps).
+    // Window controls stay in the window's top-left corner, over the shell and never in its centred column; the
+    // Updates entry is the workflow pane's bottom-right footer control (end of the welcome help row, same corner on
+    // later steps).
     const shellChrome = shellChromeHost === 'unauth-shell' ? (
-        <DesktopShellWindowControlsHost>
-            {resolvedDesktopWindowControls}
-        </DesktopShellWindowControlsHost>
+        <View
+            testID="desktop-unauth-shell-chrome"
+            pointerEvents="box-none"
+            style={{ position: 'absolute', top: chromeSafeArea.top + 12, left: chromeSafeArea.left + 16, zIndex: 10 }}
+        >
+            <DesktopShellWindowControlsHost>
+                {resolvedDesktopWindowControls}
+            </DesktopShellWindowControlsHost>
+        </View>
     ) : null;
     const workflowFooterAccessory = shellChromeHost === 'unauth-shell'
         ? <UpdatesEntry variant="footer" testID="preauth-updates-entry" />
@@ -302,7 +311,6 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
         accountServiceEntry,
         accountContinuationIntent,
         accountEntryReturnTo: resolveAuthReturnToRoute(),
-        shellChrome,
         initialStepId: resolvedInitialStepId,
         initialServerUrl: suppliedHomeAddress && !suppliedHomeAddress.isAdmitted ? suppliedHomeAddress.serverUrl : undefined,
         onInitialServerUrlConnected: suppliedHomeAddress ? clearSuppliedHomeAddress : undefined,
@@ -325,16 +333,19 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
     const stepId = props.recovery ? 'e2ee-password-recovery' : controller.stepId;
     const shellTestID = props.testID ?? (props.recovery ? 'unauth-shell-e2ee-password-recovery' : resolveUnauthShellRouteTestId(stepId));
     const renderClassicShell = (children: React.ReactNode) => (
-        <UnauthenticatedSplitShell
-            stepId={stepId}
-            isWelcomeStep={stepId === 'welcome'}
-            showMobileWordmark={!!props.recovery}
-            onBack={props.recovery ? props.onRecoveryBack : controller.onBack ?? undefined}
-            footerAccessory={props.recovery ? undefined : workflowFooterAccessory}
-            testID={shellTestID}
-        >
-            {children}
-        </UnauthenticatedSplitShell>
+        <View style={{ flex: 1 }}>
+            <UnauthenticatedSplitShell
+                stepId={stepId}
+                isWelcomeStep={stepId === 'welcome'}
+                showMobileWordmark={!!props.recovery}
+                onBack={props.recovery ? props.onRecoveryBack : controller.onBack ?? undefined}
+                footerAccessory={props.recovery ? undefined : workflowFooterAccessory}
+                testID={shellTestID}
+            >
+                {children}
+            </UnauthenticatedSplitShell>
+            {shellChrome}
+        </View>
     );
 
     return renderClassicShell(props.recovery ?? wizardFallback);
