@@ -40,7 +40,7 @@ import { RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js'
 import { projectAccountRoleActionRefusalV1 } from '../../prompts/roles/accountRoleActions.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { actionInputIssueFailure } from './actionInputValidation.js';
-import { executionRunPermissionModeFromSessionModeV1 } from '../executionRunActionPermissionMode.js';
+import { defaultExecutionRunPermissionMode, executionRunPermissionModeFromSessionModeV1 } from '../executionRunActionPermissionMode.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { isAgentStartActionV1, readAgentStartActionV1, readAgentMachineDriveActionV1, hasAgentMachineDriveActionV1 } from '../agentStartActions.js';
 export { isAgentStartActionV1 } from '../agentStartActions.js';
@@ -345,13 +345,15 @@ export async function openCrewRunStartV1(
     if (!chosen.ok) return { ok: false as const, error: chosen.refusal.code, errorCode: chosen.refusal.code,
         effectAttempted: false, details: chosen.refusal };
     const { fields } = chosen;
+    const intent = opened.role?.runsAs.kind === 'background_run' ? opened.role.runsAs.intent : undefined;
+    // A Role whose run only reads needs no permission named, whatever its starter or Setup may do.
     const permissionMode = input.permissionMode
+        ?? (intent && defaultExecutionRunPermissionMode(intent) === 'read_only' ? 'read_only' as const : undefined)
         ?? (fields.permissionMode && executionRunPermissionModeFromSessionModeV1(fields.permissionMode));
     if (permissionMode === undefined && actionId === EXECUTION_RUN_START_ACTION_ID_V1) {
         return { ...actionInputIssueFailure({ code: 'custom', path: ['permissionMode'], message: 'Permission mode is required' }), effectAttempted: false };
     }
     const { crewRowId: _selector, ...request } = input;
-    const intent = opened.role?.runsAs.kind === 'background_run' ? opened.role.runsAs.intent : undefined;
     const hasAuthoredModel = input.modelSelection !== undefined || input.modelId !== undefined || input.teamCredentialModel !== undefined;
     const model = !hasAuthoredModel && input.childSelection === undefined ? fields.modelSelection : undefined;
     const credentials = chosen.connected.bindings;

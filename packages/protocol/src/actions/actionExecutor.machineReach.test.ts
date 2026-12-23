@@ -10,6 +10,8 @@ import { AiLaunchProfileV1Schema } from '../profiles/read.js';
 import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { SessionSetupBodyV1Schema } from '../sessions/creation/sessionSetupBodyV1.js';
 import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
+import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
+import { ExecutionRunStartRequestSchema } from '../execution/runs/startRequest.js';
 import type { ResolvedRoleV1 } from '../prompts/roles/rolesV1.js';
 
 const source = 'c123456789012345678901234';
@@ -405,6 +407,32 @@ describe('Machine reach through existing Session Action targets', () => {
     expect(outside).toMatchObject({ ok: false });
     expect(outside).not.toMatchObject({ errorCode: 'invalid_parameters' });
     expect(starts).toHaveLength(1);
+  });
+
+  it.each(['execution.run.start', 'subagents.delegate.start'] as const)('hands work to a Role that only reads without being told a permission through %s', async actionId => {
+    const starts: unknown[] = [];
+    const executor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      executionRunStart: async (_sessionId, request) => {
+        starts.push(request);
+        return { runId: 'scout-run', callId: 'scout-call', sidechainId: 'scout-call' };
+      },
+    });
+    const { agentStartContext } = agent;
+    if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
+    const started = await executor.execute(actionId, { sessionId: source, crewRowId: 'look', instructions: 'Find the file',
+      ...(actionId === 'execution.run.start' ? { intent: 'delegate', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } : {}) }, {
+      ...agent, callerPermissionMode: 'default',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' }, agentStartContext: { ...agentStartContext, callerPermissionCeiling: 'default', availableAgentTargetKeys: [targetKey],
+        roles: { scout: { roleId: 'scout', ...BUILT_IN_ROLES_V1.scout } },
+        baseline: { ...agentStartContext.baseline, configuration: {
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } },
+        crew: { source: { kind: 'session_edit', sessionId: source }, rows: [
+          { rowId: 'look', as: 'subagent', job: 'Find things', roleId: 'scout' }] } } });
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+    expect(starts).toHaveLength(1);
+    expect(ExecutionRunStartRequestSchema.safeParse(starts[0]).error?.issues).toBeUndefined();
+    expect(starts).toEqual([expect.objectContaining({ intent: 'task', permissionMode: 'read_only' })]);
   });
 
   it('carries attached Run placement even with unrestricted reach', async () => {

@@ -681,7 +681,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             });
                         const adapterSelection = rolePolicy.surface;
                         if (rolePolicy.status === 'refused') {
-                            throw createExecutionRunCodedError('role_policy_unenforceable', 'Agent cannot enforce the role workspace-write policy');
+                            throw createExecutionRunCodedError('role_policy_unenforceable', 'This Role must not change files, and this Agent cannot be kept from changing them. Use another Agent or another Role.');
                         }
                         if (
                             detachedSessionPrimary
