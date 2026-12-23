@@ -147,7 +147,7 @@ export function SessionsLibrary() {
     }, [display.groupBy, projection.groups, pruneForLibraryFilters, tab]);
     // CPU and Memory sort on the readings delivered when the person sorts (lab r3b `t-sorthelp`); arrivals never reorder.
     const { readings: resourceReadings, order, sort, capturedTargets } = useSessionsLibraryResourceSort(
-        filters.viewerAccountIdByServerId, byUpdated, active,
+        filters.viewerAccountIdByServerId, byUpdated,
     );
     const router = useRouter();
     const navigateToSession = useNavigateToSession();

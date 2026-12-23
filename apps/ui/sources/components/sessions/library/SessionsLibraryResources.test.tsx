@@ -1,9 +1,10 @@
 import * as React from 'react';
+import { AppState } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { createDeferred, renderScreenWithHappierUi } from '@/dev/testkit';
+import { createDeferred, createReactNativeAppStateEmitter, renderScreenWithHappierUi } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHydratedPlainMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -19,6 +20,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
     return createServerScopedMachineRpcBoundaryMock(network.execute);
 });
+const appState = createReactNativeAppStateEmitter('active');
+appState.install(AppState);
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
@@ -357,7 +360,7 @@ it('publishes the whole committed viewport in one replacement when two rows cros
     }
 });
 
-it.each(['offline', 'handoff', 'offscreen handoff', 'offscreen monitoring Off'] as const)('retires a captured Memory sort reading after %s', async mode => {
+it.each(['offline', 'handoff', 'offscreen handoff', 'offscreen monitoring Off', 'leaving the app and coming back'] as const)('settles the captured Memory order after %s', async mode => {
     const serverId = await homes.addHome({ name: 'Library Resources', serverUrl: 'https://library-resources.test',
         serverIdentityId: 'srv_library_resources', accountId: 'owner', currentAccount: true });
     await setActiveServer({ serverId, scope: 'tab' });
@@ -424,6 +427,16 @@ it.each(['offline', 'handoff', 'offscreen handoff', 'offscreen monitoring Off'] 
             await vi.waitFor(() => expect(rowOrder).toEqual(['b', 'a']));
             expect(cells()).toEqual(['64 MiB', '—']);
             expect(snapshots).toHaveLength(2);
+        } else if (mode === 'leaving the app and coming back') {
+            await act(async () => { changeSort?.('memory'); });
+            expect(rowOrder).toEqual(['b', 'a']);
+            await act(async () => { storage.getState().setSocketStatus('paused'); appState.emit('background'); });
+            expect(cells()).toEqual(['—', '—']);
+            await act(async () => { storage.getState().setSocketStatus('connected'); appState.emit('active'); });
+            await vi.waitFor(() => expect(cells()).toEqual(['64 MiB', '420 MiB']));
+            // Coming back reads both Machines again; the order stays the one the person chose.
+            expect(rowOrder).toEqual(['b', 'a']);
+            return;
         } else if (mode === 'offscreen monitoring Off') {
             await screen.update(<Table hideA />);
             expect(cells()).toEqual(['64 MiB']);

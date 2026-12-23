@@ -9,7 +9,6 @@ import { useCapturedSessionSummaryRetirements, useMachineSessionSummary, useMach
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { normalizeCredentialScopeServerId, ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeStates } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
-import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
 export type SessionsLibraryResourceMetric = 'cpu' | 'memory';
 
@@ -62,9 +61,8 @@ function accountMatches(reading: SortReading, accounts: ReadonlyMap<string, stri
     return !accounts || accounts.get(reading.serverId) === reading.binding.scope.accountId;
 }
 
-function retainEligibleSortReadings(chosen: ChosenSort | null, accounts: ReadonlyMap<string, string> | undefined, active: boolean) {
+function retainEligibleSortReadings(chosen: ChosenSort | null, accounts: ReadonlyMap<string, string> | undefined) {
     if (!chosen?.snapshot.size) return chosen;
-    if (!active) return { ...chosen, snapshot: new Map<string, SortReading>() };
     let snapshot: Map<string, SortReading> | undefined;
     for (const [rowKey, reading] of chosen.snapshot) {
         if (accountMatches(reading, accounts)) continue;
@@ -76,15 +74,15 @@ function retainEligibleSortReadings(chosen: ChosenSort | null, accounts: Readonl
 
 /** Sort only on user intent and retire individual captured inputs with their qualified target. */
 export function useSessionsLibraryResourceSort<Row extends Readonly<{ key: string; item: Readonly<{ type: string }> }>>(
-    accounts: ReadonlyMap<string, string> | undefined, fallback: (left: Row, right: Row) => number, presented = true,
+    accounts: ReadonlyMap<string, string> | undefined, fallback: (left: Row, right: Row) => number,
 ) {
     const [chosen, setChosen] = React.useState<ChosenSort | null>(null);
-    const current = React.useMemo(() => retainEligibleSortReadings(chosen, accounts, presented), [accounts, chosen, presented]);
+    const current = React.useMemo(() => retainEligibleSortReadings(chosen, accounts), [accounts, chosen]);
     React.useLayoutEffect(() => {
         if (chosen !== current) {
-            setChosen(previous => previous === chosen ? current : retainEligibleSortReadings(previous, accounts, presented));
+            setChosen(previous => previous === chosen ? current : retainEligibleSortReadings(previous, accounts));
         }
-    }, [accounts, chosen, current, presented]);
+    }, [accounts, chosen, current]);
 
     const [readings] = React.useState<SortReadings>(() => ({
         delivered: new Map(),
@@ -136,8 +134,7 @@ type RetireSortReadings = SortReadings['retire'];
 /** The captured viewport reading uses the same availability decision once its cell scrolls away. */
 function CapturedMachineSortInputs({ captured, retire }: Readonly<{ captured: readonly SortReading[]; retire: RetireSortReadings }>) {
     const { binding, summaryKey } = captured[0]!;
-    const viewed = useHostActivelyViewed();
-    const retired = useCapturedSessionSummaryRetirements(summaryKey, binding, captured, viewed);
+    const retired = useCapturedSessionSummaryRetirements(summaryKey, binding, captured);
     React.useLayoutEffect(() => {
         if (retired.length > 0) retire(retired);
     }, [retired, retire]);

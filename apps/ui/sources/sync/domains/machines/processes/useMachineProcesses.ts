@@ -158,9 +158,10 @@ function useSessionSummaryMachineDisposition(input: Readonly<{
     const withdrawn = useMachineInventoryWithdrawal(input.resource, input.machineIsKnown, input.initiallyKnown);
     const socketStatus = useSessionResourcesHomeSocketStatus(input.serverId);
     const reconnecting = socketStatus === 'connecting' || socketStatus === 'disconnected';
+    const paused = socketStatus === 'paused';
     const available = Boolean(input.binding) && !input.offline && !withdrawn && !reconnecting
-        && socketStatus !== 'paused' && socketStatus !== 'error';
-    return { available, reconnecting, withdrawn };
+        && !paused && socketStatus !== 'error';
+    return { available, paused, reconnecting, withdrawn };
 }
 
 const sameSummaryMachinePresence = (left: MachinePresenceSummary, right: MachinePresenceSummary) =>
@@ -174,11 +175,11 @@ type CapturedSummaryInput = Readonly<{
 
 /** Subscribe to the same summary publication as About without adding a Session ID to its demand. */
 export function useCapturedSessionSummaryRetirements<T extends CapturedSummaryInput>(
-    key: ScopedMachineProcessesStoreKey, binding: ServerAccountScopeLifetime, captured: readonly T[], viewed: boolean,
+    key: ScopedMachineProcessesStoreKey, binding: ServerAccountScopeLifetime, captured: readonly T[],
 ): readonly T[] {
     const { serverId } = binding.scope;
     const presence = useMachinePresenceSummary(serverId, key.machineId, binding, sameSummaryMachinePresence);
-    const { available } = useSessionSummaryMachineDisposition({
+    const { available, paused } = useSessionSummaryMachineDisposition({
         serverId, resource: scopedMachineProcessesResourceKey(key), binding,
         initiallyKnown: captured.some(input => input.machineIsKnown), machineIsKnown: presence.machineIsKnown === true,
         offline: isMachineDaemonReadUnreachable(presence.reachability),
@@ -192,7 +193,8 @@ export function useCapturedSessionSummaryRetirements<T extends CapturedSummaryIn
     const snapshot = React.useMemo(() => {
         let retired: readonly T[] = [];
         return () => {
-            const eligible = viewed && available && binding.isCurrent();
+            // Leaving the app pauses its Home connection; that says nothing about the order the person chose.
+            const eligible = (available || paused) && binding.isCurrent();
             const { accessRefused, failure } = scopedMachineProcessesStore.getState(key);
             const next = captured.filter(input => {
                 const reading = scopedMachineProcessesStore.getSessionSummary(key, input.sessionId)?.reading;
@@ -202,7 +204,7 @@ export function useCapturedSessionSummaryRetirements<T extends CapturedSummaryIn
             if (next.length !== retired.length || next.some((input, index) => input !== retired[index])) retired = next;
             return retired;
         };
-    }, [available, binding, captured, key, viewed]);
+    }, [available, binding, captured, key, paused]);
     return React.useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
