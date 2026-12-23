@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1 } from '@happier-dev/protocol/inputs/deploymentTelemetryEnvironmentOptions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { HappierInputPickerProvider, HappierValidationMessage } from '@happier-dev/plugin-ui/presentation';
@@ -350,6 +351,15 @@ describe('widget setup fields share the typed-field owners', () => {
         expect(screen.findByType(DropdownMenu).props.items).toMatchObject([
             { id: 'follow', checked: false }, { id: 'own', checked: false },
         ]);
+    });
+
+    it('leads to Deployments when an app card has no app to show yet', async () => {
+        const screen = await renderScreen(<WidgetSetupFieldRow
+            entry={{ field: { path: 'environment', title: 'Environment', widget: 'select', optionsSourceId: DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1 } }}
+            row={{ kind: 'needed' }} options={[]} optionsStatus="ready" plainValue={undefined}
+            phone={false} testID="setup.environment" onChange={() => {}} />);
+        expect(screen.getTextContent()).toContain('widgetAdd.noChoices');
+        expect(screen.findByTestId('setup.environment.emptyAction')).not.toBeNull();
     });
 
     it('reads the inherited value and its source when its own fixed catalog is empty', async () => {

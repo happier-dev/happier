@@ -1,3 +1,4 @@
+import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1 } from '@happier-dev/protocol/inputs/deploymentTelemetryEnvironmentOptions';
 import type { InputFieldHint } from '@happier-dev/protocol/inputs/inputFields';
 import { SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1 } from '@happier-dev/protocol/inputs/savedHealthCheckOptions';
 
@@ -31,12 +32,15 @@ export function isNothingToChoose(input: Readonly<{
 /**
  * What an input says when its option source has nothing to offer yet (patterns.md prerequisites: never a form that
  * cannot succeed). Every source says there is nothing to choose; a host source whose choices are made elsewhere names
- * that place: saved Checks are added from an app's Checks and alerts in Services (the Monitoring empty scene's step).
+ * that place: saved Checks are added from an app's Checks and alerts in Services (the Monitoring empty scene's step),
+ * and an app's Environments are the apps deployed there.
  */
 export function readOptionSourceEmptyState(optionsSourceId: string | undefined): OptionSourceEmptyState {
+    const deployments = { label: t('projects.deployments.monitoring.openServices'), href: SERVICES_ROUTE };
     if (optionsSourceId === SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1) {
         return { message: `${t('projects.deployments.monitoring.widgetNoChecks')} · ${t('projects.deployments.monitoring.widgetNoChecksHow')}`,
-            action: { label: t('projects.deployments.monitoring.openServices'), href: SERVICES_ROUTE } };
+            action: deployments };
     }
+    if (optionsSourceId === DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1) return { message: t('widgetAdd.noChoices'), action: deployments };
     return { message: t('widgetAdd.noChoices') };
 }
