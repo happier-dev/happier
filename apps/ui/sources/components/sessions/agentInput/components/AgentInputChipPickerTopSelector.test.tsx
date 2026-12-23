@@ -58,8 +58,9 @@ describe('AgentInputChipPickerTopSelector', () => {
                             label: 'Providers',
                             options: [
                                 { id: 'codex', label: 'Codex', subtitle: 'OpenAI', icon: React.createElement('EngineIcon', { testID: 'codex-icon', size: 24 }) },
-                                { id: 'claude', label: 'Claude' },
-                                { id: 'contributed-agent', label: 'A contributed coding Agent' },
+                                { id: 'claude', label: 'Claude', icon: React.createElement('EngineIcon') },
+                                { id: 'contributed-agent', label: 'A contributed coding Agent', icon: React.createElement('EngineIcon') },
+                                { id: 'inherited', label: 'Scout’s own' },
                             ],
                         },
                     ]}
@@ -86,6 +87,9 @@ describe('AgentInputChipPickerTopSelector', () => {
         for (const button of [codexButton, claudeButton, contributedButton]) {
             expect(button?.findAll((node) => String(node.type) === 'Text')).toEqual([]);
         }
+        // A choice without a mark would be an empty square, so it alone says its name.
+        expect(screen.findByTestId('agent-input-chip-picker.top-selector-option:inherited')?.findAll((node) => String(node.type) === 'Text')
+            .map((node) => node.props.children)).toContain('Scout’s own');
         // The compact strip has no checkmark at all, so the selected mark's name is the only
         // place its state can live — `accessibilityState.selected` is dropped on a button role.
         expect(codexButton?.props.accessibilityLabel).toContain('Codex');

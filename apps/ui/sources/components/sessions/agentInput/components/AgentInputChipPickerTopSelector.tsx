@@ -21,6 +21,7 @@ import { useAgentInputChipPickerRovingFocus } from './useAgentInputChipPickerRov
 import { AgentInputChipPickerSectionLabel } from './AgentInputChipPickerSectionLabel';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { Text } from '@/components/ui/text/Text';
 import { SkeletonMark } from '@/components/ui/lists/SkeletonRows';
 import { t } from '@/text';
 import { AGENT_INPUT_CHIP_PICKER_OPTION_ICON_SIZE } from './agentInputChipPickerOptionStyles';
@@ -109,6 +110,7 @@ export function AgentInputChipPickerTopSelector(props: AgentInputChipPickerTopSe
                                 const hovered = (state as WebHoverablePressableState).hovered === true;
                                 return [
                                     styles.optionButton,
+                                    option.icon ? null : styles.namedOption,
                                     Platform.OS === 'web'
                                         && hovered
                                         && !active
@@ -124,7 +126,8 @@ export function AgentInputChipPickerTopSelector(props: AgentInputChipPickerTopSe
                             }}
                         >
                             <View style={styles.iconSlot}>
-                                {normalizeAgentInputChipPickerOptionIcon(option.icon)}
+                                {option.icon ? normalizeAgentInputChipPickerOptionIcon(option.icon)
+                                    : <Text variant="label" numberOfLines={1}>{option.label}</Text>}
                                 {option.statusMarker && props.selectedOptionId !== option.id ? (
                                     <View style={styles.statusBadge} pointerEvents="none">{normalizeNodeForView(option.statusMarker)}</View>
                                 ) : null}
@@ -183,6 +186,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'center',
         backgroundColor: 'transparent',
+    },
+    // "Scout's own" has no mark while its Role names no Agent: its name stands in the strip instead.
+    namedOption: {
+        width: 'auto',
+        paddingHorizontal: theme.space.s8,
     },
     iconSlot: {
         position: 'relative',
