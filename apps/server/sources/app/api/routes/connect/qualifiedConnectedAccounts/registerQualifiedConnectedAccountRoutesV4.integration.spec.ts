@@ -2135,7 +2135,7 @@ describe("qualified Connected Account V4 route family (integration)", () => {
                 })();
                 expect(readQuota.statusCode, readQuota.body).toBe(200);
                 const sourceReads = quotaSql.filter(query => /^\s*SELECT\b/i.test(query)
-                    && /\bFROM (?:main\.)?ConnectedServiceUsageSource\b/i.test(query));
+                    && /\b(?:FROM|JOIN) (?:main\.)?ConnectedServiceUsageSource\b/i.test(query));
                 expect(sourceReads, "The addressed quota should read its admitted Usage source once").toHaveLength(1);
                 expect(readQuota.json()).toMatchObject({
                     ref,
