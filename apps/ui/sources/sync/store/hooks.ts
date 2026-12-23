@@ -3531,6 +3531,7 @@ export function useMachineListStatusByServerId(enabled = true): Record<string, '
  * really left. App data readiness (sessions) can arrive before the machine list does.
  */
 export function useIsMachineListSettled(serverId: string | null | undefined): boolean {
+  useServerProfilesGeneration(Boolean(serverId));
   return useStorage((state) => {
     if (!serverId) return false;
     const inventory = resolveServerScopedMachineInventory<Machine>({
@@ -3541,7 +3542,7 @@ export function useIsMachineListSettled(serverId: string | null | undefined): bo
       machineListStatusByServerId: state.machineListStatusByServerId,
     });
     return inventory.status === 'idle' && inventory.machines !== null;
-  });
+  }, serverId ? MACHINE_INVENTORY_SCOPE : EMPTY_STORAGE_SCOPE);
 }
 
 export function useIsActiveMachineListSettled(): boolean {
@@ -3549,14 +3550,16 @@ export function useIsActiveMachineListSettled(): boolean {
 }
 
 export function useMachineListStatusForServer(serverId: string): 'idle' | 'loading' | 'signedOut' | 'error' {
+  useServerProfilesGeneration(Boolean(serverId));
   return useStorage((state) => {
+    if (!serverId) return 'loading';
     const inventory = state.machineListStatusByServerId ?? EMPTY_MACHINE_LIST_STATUS_BY_SERVER_ID;
     for (const key of resolveServerScopedMachineInventoryKeys({ serverId, machineListByServerId: inventory })) {
       const status = inventory[key];
       if (status) return status;
     }
     return 'loading';
-  });
+  }, serverId ? MACHINE_INVENTORY_SCOPE : EMPTY_STORAGE_SCOPE);
 }
 
 const EMPTY_MACHINE_POOL_LIST_BY_SERVER_ID: Record<string, MachinePoolViewV1[] | null> = Object.freeze({});

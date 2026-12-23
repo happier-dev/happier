@@ -28,6 +28,12 @@ type HomeMachine = Readonly<{
 export type HomeMachineAvailability = Readonly<{ kind: 'loading' | 'unavailable' | 'empty' | 'present' }>
     | Readonly<{ kind: 'unreachable'; outage: HomeMachineOutage }>;
 
+type HomeMachineFacts = Readonly<{
+    machines: readonly HomeMachine[];
+    availability: HomeMachineAvailability;
+    outage: HomeMachineOutage | null;
+}>;
+
 function describeOutage(presence: MachinePresenceSummary): HomeMachineOutage | null {
     if (presence.reachability !== 'unreachable') return null;
     const machine = presence.sentenceName ?? presence.name ?? t('machine.thisMachineInSentence');
@@ -38,17 +44,21 @@ function describeOutage(presence: MachinePresenceSummary): HomeMachineOutage | n
     return { kind: 'unreachable', sentence: `${machine} · ${t('settingsOverview.machineUnreachableFromHome')}` };
 }
 
-/** Owns Home's roster demand and projects the Machine presence owner's cause for every Home card. */
+/**
+ * Owns Home's roster demand and projects the Machine presence owner's cause for every Home card.
+ * A card nobody sees follows nothing: it holds what it last showed and reads the current facts when shown again.
+ */
 export function useHomeMachineReachability(options: Readonly<{ serverId?: string | null; machineId?: string | null; enabled?: boolean }> = {}) {
     const activeServerId = useActiveServerSnapshot().serverId;
     const serverId = resolveMachineDaemonReadServerId(options.serverId, activeServerId);
-    const enabled = options.enabled !== false && Boolean(serverId);
     const presented = useLayoutPresentationActive();
-    useAccountInventoryDemand(MACHINE_INVENTORY, enabled && presented && serverId === resolveMachineDaemonReadServerId(activeServerId));
+    const enabled = options.enabled !== false && Boolean(serverId);
+    const followedServerId = enabled && presented ? serverId : null;
+    useAccountInventoryDemand(MACHINE_INVENTORY, followedServerId !== null && serverId === resolveMachineDaemonReadServerId(activeServerId));
     const roster = useMachineListForServer(serverId, enabled, presented);
-    const ids = React.useMemo(() => roster ? selectMachineFleet(roster).map(machine => machine.id) : NO_MACHINES, [roster]);
-    const settled = useIsMachineListSettled(enabled ? serverId : null);
-    const status = useMachineListStatusForServer(enabled ? serverId : '');
+    const ids = React.useMemo(() => presented && roster ? selectMachineFleet(roster).map(machine => machine.id) : NO_MACHINES, [presented, roster]);
+    const settled = useIsMachineListSettled(followedServerId);
+    const status = useMachineListStatusForServer(followedServerId ?? '');
     const presence = useMachinePresenceSummaries(serverId, ids);
     const machines = React.useMemo<readonly HomeMachine[]>(() => ids.map((id, index) => {
         const fact = presence[index]!;
@@ -68,5 +78,9 @@ export function useHomeMachineReachability(options: Readonly<{ serverId?: string
     const outage = options.machineId
         ? machines.find(machine => machine.id === options.machineId)?.outage ?? null
         : availability.kind === 'unreachable' ? availability.outage : null;
-    return { machines, availability, outage };
+    const facts: HomeMachineFacts = { machines, availability, outage };
+    const shown = React.useRef<Readonly<{ serverId: string; machineId: string | null | undefined; facts: HomeMachineFacts }> | null>(null);
+    if (!presented) return shown.current?.serverId === serverId && shown.current.machineId === options.machineId ? shown.current.facts : facts;
+    shown.current = { serverId, machineId: options.machineId, facts };
+    return facts;
 }
