@@ -7,6 +7,7 @@ import {
   SPAWN_SESSION_ERROR_DETAIL_KINDS,
 } from '@happier-dev/protocol';
 
+import { createOnChildExited } from '@/daemon/sessions/onChildExited';
 import type { TrackedSession } from '@/daemon/types';
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 
@@ -810,9 +811,11 @@ describe('createSessionRunnerRespawnManager', () => {
   );
 
   it.each([
-    SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
-    SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
-  ])('keeps the original planned restart when its failed replacement also exits (%s)', async (errorCode) => {
+    { errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK, promoted: false },
+    { errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, promoted: false },
+    { errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK, promoted: true },
+    { errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, promoted: true },
+  ])('keeps the original planned restart after $errorCode (promoted: $promoted)', async ({ errorCode, promoted }) => {
     vi.useFakeTimers();
     const onRespawnTerminal = vi.fn();
     const onRespawnSuccess = vi.fn();
@@ -820,7 +823,8 @@ describe('createSessionRunnerRespawnManager', () => {
       startedBy: 'daemon', pid: 111, happySessionId: 'sess-1',
       spawnOptions: { directory: '/tmp', resume: 'thread-1' },
     };
-    const failedReplacement = { ...tracked, pid: 222 };
+    const failedReplacement = { ...tracked, pid: 222, ...(promoted ? { sessionRunnerPid: process.pid } : {}) };
+    const pidToTrackedSession = new Map([[failedReplacement.pid, failedReplacement]]);
     const spawnSession = vi.fn()
       .mockImplementationOnce(async (_options, admission: import('./sessionRunnerRespawn').SessionRunnerRespawnAdmission) => {
         admission.trackReplacement(failedReplacement);
@@ -843,9 +847,23 @@ describe('createSessionRunnerRespawnManager', () => {
       logWarn: () => {},
     });
 
+    const onChildExited = createOnChildExited({
+      pidToTrackedSession,
+      spawnResourceCleanupByPid: new Map(),
+      sessionAttachCleanupByPid: new Map(),
+      getApiMachineForSessions: () => null,
+      removeSessionMarkerFn: async () => {},
+      onUnexpectedExit: manager.handleUnexpectedExit,
+      onPidPromoted: ({ previousTrackedSession, trackedSession }) =>
+        manager.transferReplacement(previousTrackedSession, trackedSession),
+    });
+
     manager.handleUnexpectedExit(tracked, { reason: 'process-missing', code: null, signal: null }, { forceRestart: true });
     await vi.advanceTimersByTimeAsync(0);
-    manager.handleUnexpectedExit(failedReplacement, { reason: 'process-exited', code: 1, signal: null });
+    if (promoted) {
+      await onChildExited(failedReplacement.pid, { reason: 'process-exited', code: 0, signal: null });
+    }
+    await onChildExited(promoted ? process.pid : failedReplacement.pid, { reason: 'process-exited', code: 1, signal: null });
     await vi.advanceTimersByTimeAsync(50);
 
     expect(onRespawnTerminal).not.toHaveBeenCalled();

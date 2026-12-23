@@ -57,7 +57,12 @@ export function createOnChildExited(params: Readonly<{
   getApiMachineForSessions: () => ApiMachineClient | null;
   onUnexpectedExit?: (trackedSession: TrackedSession, exit: ChildExit) => void;
   isExitUnexpectedOverride?: (trackedSession: TrackedSession, exit: ChildExit) => boolean | null | undefined;
-  onPidPromoted?: (input: Readonly<{ fromPid: number; toPid: number; trackedSession: TrackedSession }>) => void;
+  onPidPromoted?: (input: Readonly<{
+    fromPid: number;
+    toPid: number;
+    previousTrackedSession: TrackedSession;
+    trackedSession: TrackedSession;
+  }>) => void;
   shouldPreserveSessionMarkerOnExit?: (input: Readonly<{ pid: number; trackedSession: TrackedSession; exit: ChildExit }>) => boolean | Promise<boolean>;
   onFinalTrackedSessionExitStaged?: (input: Readonly<{
     pid: number;
@@ -131,7 +136,7 @@ export function createOnChildExited(params: Readonly<{
       };
       pidToTrackedSession.set(runnerPid, promoted);
       tracked.startupCustody?.promotePid?.(runnerPid);
-      onPidPromoted?.({ fromPid: pid, toPid: runnerPid, trackedSession: promoted });
+      onPidPromoted?.({ fromPid: pid, toPid: runnerPid, previousTrackedSession: tracked, trackedSession: promoted });
       void Promise.all([tracked.reportMarkerCustody?.pending, tracked.startupCustody?.finalization])
         .then(() => removeSessionMarkerFn(pid)).catch(() => {
           logger.infoFile('[DAEMON RUN] Warning: failed to remove promoted wrapper marker', { pid });

@@ -5913,7 +5913,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             if (!connectedServicesRestartRequestedPids.has(tracked.pid)) return null;
             return true;
           },
-          onPidPromoted: ({ fromPid, toPid }) => {
+          onPidPromoted: ({ fromPid, toPid, previousTrackedSession, trackedSession }) => {
+            sessionRunnerRespawnManager.transferReplacement(previousTrackedSession, trackedSession);
             connectedServiceRuntimeRegistry.transferPid(fromPid, toPid);
             if (connectedServicesRestartRequestedPids.delete(fromPid)) {
               connectedServicesRestartRequestedPids.add(toPid);

@@ -20,6 +20,7 @@ export type DaemonChildExit = Readonly<{ reason: string; code: number | null; si
 export type SessionRunnerRespawnManager = Readonly<{
   markStopRequested: (sessionId: string, request: StopRequest) => void;
   prepareExplicitResumeAdmission: (sessionId: string) => () => void;
+  transferReplacement: (previous: TrackedSession, promoted: TrackedSession) => void;
   handleUnexpectedExit: (
     trackedSession: TrackedSession,
     exit: DaemonChildExit,
@@ -454,6 +455,11 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         stopRequestedBySessionId.delete(sessionId);
         stateBySessionId.get(sessionId)?.controller.clearStopRequested();
       };
+    },
+    transferReplacement: (previous, promoted) => {
+      const state = stateBySessionId.get(normalizeSessionId(promoted.happySessionId));
+      if (state?.pending?.replacement === previous) state.pending.replacement = promoted;
+      if (state?.replacementsAwaitingExit?.delete(previous)) state.replacementsAwaitingExit.add(promoted);
     },
     handleUnexpectedExit: (trackedSession: TrackedSession, exit: DaemonChildExit, options) => {
       if (trackedSession.startedBy !== 'daemon') return;

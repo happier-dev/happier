@@ -602,6 +602,7 @@ const sessionRespawnManagerCapture = vi.hoisted(() => {
         markStopRequested: vi.fn(),
         clearStopRequested,
         prepareExplicitResumeAdmission: (sessionId: string) => () => clearStopRequested(sessionId),
+        transferReplacement: vi.fn(),
         handleUnexpectedExit: vi.fn(),
         __params: params,
       };
