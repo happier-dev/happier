@@ -562,8 +562,7 @@ export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & 
       { headers: { Authorization: `Bearer ${credentials.token}` }, signal: input.signal, validateStatus: () => true },
     );
     input.signal?.throwIfAborted();
-    if (response.status >= 500) throw createHttpStatusError(response.status, 'Machine access class unavailable');
-    if (response.status !== 200) return null;
+    if (response.status !== 200) throw createHttpStatusError(response.status, 'Machine access class unavailable');
     const access = MachineAccessGrantsListResultV1Schema.safeParse(response.data);
     if (!access.success || 'kind' in access.data || access.data.machineId !== input.machineId
       || access.data.access.effectiveAccessClass !== 'full'

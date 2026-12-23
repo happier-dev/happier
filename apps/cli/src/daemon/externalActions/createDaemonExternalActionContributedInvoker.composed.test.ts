@@ -1760,6 +1760,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     { decision: 'approve', viaMeta: true, requesterRefusal: 'access' },
     { decision: 'approve', viaMeta: true, requesterRefusal: 'access', competingClaim: true },
     { decision: 'approve', viaMeta: true, requesterRefusal: 'homeUnavailable' },
+    { decision: 'approve', viaMeta: true, requesterRefusal: 'homeUnavailable', homeStatus: 429 },
   ] as const)('settles a deferred Workflow approval ($decision, meta=$viaMeta, requester refusal=$requesterRefusal, competing=$competingClaim)', async scenario => {
     const { decision, viaMeta } = scenario;
     // The original requester's acquisition refuses after admission: a thrown
@@ -1901,7 +1902,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         let homeAvailable = requesterRefusal !== 'homeUnavailable';
         app.get('/v1/machines/:machineId/access', async (request, reply) => (requesterRefusal === 'access' || !homeAvailable)
           && request.headers.authorization === `Bearer ${requesterCredentials.token}`
-          ? reply.code(homeAvailable ? 403 : 503).send({ error: homeAvailable ? 'forbidden' : 'unavailable' }) : createMachineAccessReadFixture({
+          ? reply.code(homeAvailable ? 403 : 'homeStatus' in scenario ? scenario.homeStatus : 503).send({ error: homeAvailable ? 'forbidden' : 'unavailable' }) : createMachineAccessReadFixture({
           machineId: workspace.machineId, custodianAccountId: installedAccountId, effectiveAccessClass: 'full',
         }));
         const restoreHttp = installAxiosFastifyAdapter({ app, origin: endpoint });
