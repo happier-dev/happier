@@ -2087,6 +2087,8 @@ afterEach(() => {
     { change: 'marked as needing a reconnect', status: 'blocked_by_credential_health' },
     { change: 'already expired', status: 'lease_not_acquired' },
     { change: 'expiring during the health check', status: 'lease_not_acquired' },
+    { change: 'rotated here and marked as needing a reconnect', status: 'blocked_by_credential_health' },
+    { change: 'rotated here and has since expired', status: 'lease_not_acquired' },
   ] as const)('does not hand a joining spawn preflight a credential that was $change while distribution is still pending', async ({ change, status }) => {
     const harness = await buildGroupHomeOwnershipHarness();
     vi.stubGlobal('fetch', vi.fn(async () => ({
@@ -2112,7 +2114,9 @@ afterEach(() => {
       await distributionStarted;
       if (change === 'deleted') {
         vi.spyOn(harness.api, 'getConnectedServiceCredentialSealed').mockResolvedValueOnce(null);
-      } else {
+      } else if (change === 'rotated here and has since expired') {
+        harness.setClock(harness.now + 3600_000);
+      } else if (change !== 'rotated here and marked as needing a reconnect') {
         await harness.rotateOnAnotherMachine(
           'workA',
           'rotated-elsewhere',
@@ -2132,7 +2136,7 @@ afterEach(() => {
           }),
         });
       }
-      if (change === 'marked as needing a reconnect') {
+      if (change === 'marked as needing a reconnect' || change === 'rotated here and marked as needing a reconnect') {
         Object.assign(harness.api, {
           listConnectedServiceProfiles: vi.fn(async () => ({
             serviceId: 'claude-subscription',
