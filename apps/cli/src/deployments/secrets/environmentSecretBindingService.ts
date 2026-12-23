@@ -6,6 +6,7 @@ import { readEnvironmentMachineSecretGrantEnvelope, type MachineSecretGrantIssue
 import type { SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import { LaunchSecretReferenceOverlayError, materializeSavedSecretReferenceBinding } from '@/settings/secrets/secretReferenceOverlay';
 import { sealMachineSecretGrant } from './machineSecretGrant';
+import type { SecretRecipientProof } from './proveSecretRecipient';
 
 /** The Saved Secret could not be read under this operation's custody. */
 const materialMissing = () => new PluginError({ code: 'secret_missing', message: 'Environment binding custody is unavailable',
@@ -37,6 +38,8 @@ export async function prepareEnvironmentSecretBindings(input: Destinations & Rea
     materializer?: SavedSecretMaterializerV1 | (() => Promise<SavedSecretMaterializerV1>);
     /** Canonical admission rechecks principal, exact purpose owners, resources, installations and approval. */
     assertCurrent: () => Promise<void>;
+    /** Required for keys the Home delivered; absent only when every destination is this computer's own local key. */
+    recipientProof?: SecretRecipientProof;
 }>) {
 
     const materializerFactory = typeof input.materializer === 'function' ? input.materializer : undefined;
@@ -45,9 +48,11 @@ export async function prepareEnvironmentSecretBindings(input: Destinations & Rea
     try { return await prepareEnvironmentSecretBindingsV1({ ...input,
         existingGrants: input.existingGrants.filter(grant =>
             readEnvironmentMachineSecretGrantEnvelope(grant.sealedContent)?.issuer.homeId === input.issuer.homeId),
-        sealGrant: draft => {
+        sealGrant: async draft => {
             const { homeId, accountId } = input.issuer;
             if (!accountId) throw new PluginError({ code: 'client_required', message: 'Grant issuer custody is unavailable' });
+            await input.recipientProof?.prove({ machineId: draft.subject.machineId, installationId: draft.subject.installationId,
+                xWingPublicKey: draft.installationXWingPublicKey });
             return sealMachineSecretGrant({ ...draft, issuer: { homeId, accountId } });
         },
         ...(input.materializer ? { resolveSecret: async (binding) => {

@@ -39,7 +39,7 @@ import {
   DeploymentEnvironmentAccessInputV1Schema, DeploymentEnvironmentAccessResultV1Schema,
   type DeploymentEnvironmentAccessInputV1, type DeploymentEnvironmentAccessResultV1,
   DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentReceiptReadBatchInputV1Schema, DeploymentReceiptReadBatchResultV1Schema,
-  type DeploymentReceiptReadBatchInputV1, type DeploymentReceiptReadBatchResultV1,
+  type DeploymentReceiptReadBatchInputV1, type DeploymentReceiptReadBatchResultV1, type DeploymentSecretRecipientV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { MACHINE_ACTIVITY_LIST_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -75,6 +75,8 @@ export type DeploymentReceiptDispatchV1 = { [TAction in ReceiptAction]: Readonly
 export type PreparedDeploymentBindingStorageV1 = Omit<DeploymentBindingsSetStorageInputV1, 'grants'> & Readonly<{
   grants: readonly MachineSecretGrantV1[];
   providerVariables?: Extract<import('@happier-dev/protocol').DeploymentBindingsSetResultV1, { ok: true }>['providerVariables'];
+  /** Reported in the Action result; never transported to Home. */
+  secretRecipients?: DeploymentSecretRecipientV1[];
   /** Daemon-only effects that require the acknowledged Link CAS. Never transported to Home. */
   completeProviderVariables?: () => Promise<Readonly<{
     providerVariables: NonNullable<PreparedDeploymentBindingStorageV1['providerVariables']>;
@@ -301,6 +303,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
     let providerVariables: PreparedDeploymentBindingStorageV1['providerVariables'];
     let completeProviderVariables: PreparedDeploymentBindingStorageV1['completeProviderVariables'];
     let bindingsBody: (Omit<DeploymentBindingsSetStorageInputV1, 'grants'> & Readonly<{ grants: readonly MachineSecretGrantV1[] }>) | undefined;
+    let secretRecipients: PreparedDeploymentBindingStorageV1['secretRecipients'];
     let bindingsPersisted = false;
     const withProviderEffect = (result: ActionExecuteFailure): ActionExecuteFailure => providerVariables
       ? { ...result, effectAttempted: true, details: {
@@ -405,6 +408,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
             if ('errorCode' in prepared) return prepared;
             preparedUpdateBindings = { grants: prepared.grants,
               referencedSavedSecretRevisions: prepared.referencedSavedSecretRevisions };
+            secretRecipients = prepared.secretRecipients;
           }
         }
         const changed = await params.admitAccount(input.serverId, context);
@@ -481,7 +485,8 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         if ('errorCode' in prepared) return prepared;
         preparedBindingArtifact = { contentArtifactId: prepared.contentArtifactId,
           contentHeaderVersion: prepared.contentHeaderVersion, contentBodyVersion: prepared.contentBodyVersion };
-        const { providerVariables: observed, completeProviderVariables: complete, ...storage } = prepared;
+        const { providerVariables: observed, completeProviderVariables: complete, secretRecipients: sealedTo, ...storage } = prepared;
+        secretRecipients = sealedTo;
         providerVariables = observed;
         completeProviderVariables = complete;
         bindingsBody = homeId ? { ...storage, serverId: homeId } : storage;
@@ -557,8 +562,9 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         && response.headers[DEPLOYMENT_STOP_ACCEPTED_HEADER_V1] === '1') observers?.onStopAccepted?.();
       if (providerVariables && 'ok' in parsed.data && !parsed.data.ok && 'error' in parsed.data)
         return withProviderEffect(failure(parsed.data.error));
-      if (actionId === 'deployments.environments.update' && 'ok' in parsed.data && parsed.data.ok && preparedUpdateArtifact)
-        return { ...parsed.data, preparedArtifact: preparedUpdateArtifact };
+      if (actionId === 'deployments.environments.update' && 'ok' in parsed.data && parsed.data.ok && (preparedUpdateArtifact || secretRecipients))
+        return { ...parsed.data, ...(preparedUpdateArtifact ? { preparedArtifact: preparedUpdateArtifact } : {}),
+          ...(secretRecipients ? { secretRecipients } : {}) };
       if (telemetrySave?.success) {
         const saved = telemetrySave.data;
         if (!saved.ok) return failure(saved.error);
@@ -606,7 +612,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
             return withProviderEffect(failure('outcome_unknown'));
         }
       }
-      return { ...parsed.data, preparedArtifact: preparedBindingArtifact,
+      return { ...parsed.data, preparedArtifact: preparedBindingArtifact, ...(secretRecipients ? { secretRecipients } : {}),
         ...(providerVariables ? { providerVariables: normalizeProviderVariables(providerVariables, true) } : {}) };
     } catch (caught) {
       const error = caught instanceof HomeTransportFailure ? caught.transport : caught;

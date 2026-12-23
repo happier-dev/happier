@@ -1,7 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { vi } from 'vitest';
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { ed25519 } from '@noble/curves/ed25519';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
 export const machineSecretGrantTestIssuer = { homeId: 'home', accountId: 'account' };
@@ -69,4 +73,33 @@ export async function readMachineSecretGrantTestSeedForIdentity(
     identity: Pick<MachineInstallationIdentityV1, 'installationId' | 'publicKey'>,
 ): Promise<Uint8Array> {
     return (await machineSecretGrantTestKeysForIdentity(identity)).xWingSeed;
+}
+
+/** The Home's own answer to which Home it is, for a fixture without a saved server profile. */
+export function serveHomeIdentity(homeId: string): void {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+        if (!String(url).includes('/v1/features')) throw new Error(`Unexpected fetch ${String(url)}`);
+        return Response.json(FeaturesResponseSchema.parse({ features: {},
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } } }));
+    });
+}
+
+/**
+ * The Machine row the Home publishes for an installation. `boundBy` is the Account that owns it: the row then carries
+ * the binding that Account's daemon writes at registration.
+ */
+export function publishedMachineInstallationRow(input: Readonly<{
+    installation: Readonly<{ machineId: string; installationId: string; publicKey: string; xWingPublicKey: string }>;
+    owner: Readonly<{ accountId: string; displayName: string }>;
+    boundBy?: Readonly<{ homeId: string; accountId: string; contentRoot: Uint8Array }>;
+}>) {
+    const { installation: { machineId, installationId }, owner, boundBy } = input;
+    const installationPublicKey = decodeBase64(input.installation.publicKey, 'base64url');
+    return { id: machineId, managedMachineRef: null, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+        installationId, installationPublicKey: encodeBase64(installationPublicKey, 'base64'),
+        access: { custodian: owner, role: 'manage' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const },
+        ...(boundBy ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot: boundBy.contentRoot,
+            target: { homeId: boundBy.homeId, accountId: boundBy.accountId, machineId, installationId, installationPublicKey,
+                installationXWingPublicKey: decodeBase64(input.installation.xWingPublicKey, 'base64url') },
+            randomBytes: length => new Uint8Array(randomBytes(length)) }) } : {}) };
 }

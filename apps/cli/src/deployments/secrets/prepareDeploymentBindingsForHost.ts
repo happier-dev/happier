@@ -41,6 +41,7 @@ import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption
 import type { DeploymentBindingPreparationRequestV1, PreparedDeploymentBindingStorageV1 } from '../createCliDeploymentActionDeps';
 import { createDeploymentArtifactForHost } from '../createArtifactForHost';
 import { prepareEnvironmentSecretBindings, type EnvironmentSecretInstallation } from './environmentSecretBindingService';
+import { createSecretRecipientProof } from './proveSecretRecipient';
 import { assertDeploymentSecretInvocationCurrent, readEnvironmentSecretBindingPreparationForHost } from './readEnvironmentSecretLaunchAdmissionForHost';
 import { deploymentUnavailableError, projectDeploymentFailure, readHomeStorageRefusal } from '../deploymentFailure';
 
@@ -140,6 +141,10 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             const storageServerId = context.externalActionExecutionAuthorization?.binding.serverIdentityId ?? host.serverId;
             const issuingAccountId = context.externalActionExecutionAuthorization?.binding.accountId ?? readAccountIdFromToken(credentials.token);
             const issuer = { homeId: storageServerId, accountId: issuingAccountId };
+            const proofFor = (machineIds: readonly string[], ownOnly?: true) => createSecretRecipientProof({ accountId: issuingAccountId, credentials,
+                installedCredentials: host.credentials, serverId: host.serverId, serverHttpBaseUrl: host.serverHttpBaseUrl, machineIds,
+                ...(authorization ? { homeId: authorization.binding.serverIdentityId } : {}), ...(ownOnly ? { ownOnly } : {}),
+                context, signal: context.signal });
             const readMetadata = async () => {
                 const transport = getActionSpec('deployments.environments.get').serverTransport;
                 if (!transport) return refuse('unsupported_action');
@@ -199,6 +204,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 };
                 const prepared = await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environmentId,
                     bindings: backupBindings, previousBindings: backupBindings, existingGrants: [],
+                    recipientProof: proofFor([recipient.machineId], true),
                     runtimeInstallations: [{ ...recipient, publicKey: decodeBase64(recipient.publicKey, 'base64url'),
                         xWingPublicKey: decodeBase64(recipient.xWingPublicKey, 'base64url') }],
                     ...(operation ? { materializer: async () => {
@@ -455,8 +461,13 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                     existingGrants: retainedAdmission.grants });
             }
             const operationalDestinations = [...(dataRolePreparation?.operationalDestinations ?? []), ...managedDataRoleDestinations];
+            const { bindingPreparation } = retainedAdmission;
+            const recipientProof = proofFor([...bindingPreparation.runtimeInstallations, ...(buildInstallation ? [buildInstallation] : []),
+                ...(controllerInstallation ? [controllerInstallation] : []),
+                ...(domainDestinations?.domains.flatMap(domain => domain.installations) ?? []),
+                ...operationalDestinations.flatMap(destination => destination.installations)].map(item => item.machineId));
             const prepared = await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environmentId,
-                bindings: preparedBindings, previousBindings,
+                bindings: preparedBindings, previousBindings, recipientProof,
                 runtimeInstallations: retainedAdmission.bindingPreparation.runtimeInstallations.map(decodeInstallation),
                 ...(managedBackupInstallations ? { managedBackupInstallations } : {}),
                 ...(buildInstallation ? { buildInstallation: decodeInstallation(buildInstallation) } : {}),
@@ -476,7 +487,9 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             const grants = new Map([...prepared.grants, ...retainedOperationalGrants]
                 .map(grant => [machineSecretGrantSubjectKey(grant), grant]));
             await dataRolePreparation?.complete([...grants.values()]);
+            const secretRecipients = recipientProof.recipients();
             return { ...await complete([...grants.values()]), ...(providerVariables ? { providerVariables } : {}),
+                ...(secretRecipients.length ? { secretRecipients } : {}),
                 ...(targetLinkContent ? { targetLinkContent } : {}),
                 ...(completeProviderVariables ? { completeProviderVariables } : {}),
                 ...(telemetrySyncAcknowledgement ? { telemetrySyncAcknowledgement } : {}) };

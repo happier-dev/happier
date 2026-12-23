@@ -1,0 +1,228 @@
+import axios from 'axios';
+import { ed25519 } from '@noble/curves/ed25519';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { ActionExecutorContext, DeploymentBindingsSetInputV1 } from '@happier-dev/protocol';
+import { accountSettingsParse } from '@happier-dev/protocol';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
+import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import type { EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { encryptWithDataKey, getRandomBytes } from '@/api/encryption';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import * as identityStore from '@/daemon/identity/store';
+import type { StoredCredentials } from '@/persistence';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { openMachineSecretGrant } from './machineSecretGrant';
+import { machineSecretGrantTestKeys, publishedMachineInstallationRow, readMachineSecretGrantTestSeedForIdentity, serveHomeIdentity } from './machineSecretGrant.testkit';
+import { createPrepareDeploymentBindingsForHost } from './prepareDeploymentBindingsForHost';
+import { bindMachineConnectorSecretsForHost } from './readEnvironmentSecretLaunchAdmissionForHost';
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+const homeId = 'srv_recipient_proof';
+const serverHttpBaseUrl = 'https://home.test';
+const me = { accountId: 'owner', displayName: 'Ada' };
+const teammate = { accountId: 'teammate', displayName: 'Grace' };
+const ref = formatSharedSavedSecretRefV1('credential');
+const secret = { kind: 'secret' as const, ref, resourceRevision: 1 };
+const workflowStep: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
+    actionCaller: { kind: 'workflowRun', runId: 'preview-run' } as ActionExecutorContext['actionCaller'] };
+
+const testComputer = async (name: string, fill: number) => {
+    const seed = new Uint8Array(32).fill(fill), keys = await machineSecretGrantTestKeys(seed);
+    return { seed, xWingSeed: keys.xWingSeed, wire: { machineId: name, installationId: `${name}-installation`, ...keys.wire } };
+};
+
+/** The Home over HTTP: its admission and Machine rows are the inputs under test; everything above HTTP is real. */
+async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBindingV1[] }> = {}) {
+    const mine = await testComputer('my-computer', 61);
+    const machineKey = new Uint8Array(32).fill(62);
+    const contentRoot = deriveAccountContentRootV2(machineKey);
+    const token = `header.${Buffer.from(JSON.stringify({ sub: me.accountId })).toString('base64url')}.signature`;
+    const nacl = (await import('tweetnacl')).default;
+    const credentials: StoredCredentials = { token, encryption: { type: 'dataKey', machineKey, contentRoot,
+        publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey } };
+    const detail = createDeploymentEnvironmentDetailV1();
+    const environment = { ...detail.environment, serverId: homeId, buildMachineId: undefined };
+    const content = { ...detail.content, bindings: options.bindings ?? [] };
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'saved-secret', credentials, mode: 'e2ee' });
+    const document = await createResourceDataKey({ suite: 'self', purpose: 'artifact', credentials, mode: 'e2ee' });
+    if (resource.mode !== 'e2ee' || document.mode !== 'e2ee') throw new Error('Expected encrypted fixtures');
+    const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, document.dataKey), 'base64');
+    const documents = new Map<string, unknown>([[environment.contentArtifactId, { id: environment.contentArtifactId,
+        ownerAccountId: me.accountId, access: 'owner', publicAudience: 'none', encryptionMode: 'e2ee',
+        dataEncryptionKey: document.dataEncryptionKey, header: encode({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Staging' }),
+        body: encode({ body: JSON.stringify(content) }), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }]]);
+    const currentness = await createAccountSealCurrentnessFixture(credentials, homeId);
+    const state = {
+        preparation: { runtimeInstallations: [mine.wire] } as Record<string, unknown>,
+        rows: new Map<string, ReturnType<typeof publishedMachineInstallationRow>>([[mine.wire.machineId,
+            publishedMachineInstallationRow({ installation: mine.wire, owner: me, boundBy: { homeId, accountId: me.accountId, contentRoot } })]]),
+        machineReads: 0, artifactWrites: 0, connectorWrites: 0,
+    };
+    serveHomeIdentity(homeId);
+    vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: mine.wire.installationId,
+        publicKey: mine.wire.publicKey, createdAt: 1,
+        privateKey: Buffer.concat([mine.seed, ed25519.getPublicKey(mine.seed)]).toString('base64url') });
+    vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const path = new URL(url).pathname;
+        if (path.startsWith('/v1/account/encryption/currentness')) return { status: 200, data: currentness };
+        if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 0 } };
+        if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [{ resourceId: 'credential',
+            encryptionMode: 'e2ee', recipientEnvelope: { encryptedDataKey: resource.dataEncryptionKey, recipientContentPublicKeyFingerprint: 'owner' },
+            entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'Credential', kind: 'token', ownerAccountId: me.accountId,
+                revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+            storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'credential', mode: 'e2ee',
+                content: { v: 1, name: 'Credential', kind: 'token', value: 'private-runtime-value' },
+                resourceDataKey: resource.dataKey, randomBytes: getRandomBytes }) }] } };
+        const id = decodeURIComponent(path.split('/').at(-1)!);
+        return documents.has(id) ? { status: 200, data: documents.get(id) } : { status: 404, data: {} };
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+        if (new URL(url).pathname === '/v1/machines/read-batch') {
+            state.machineReads++;
+            const { machineIds } = MachineReadBatchRequestV1Schema.parse(body);
+            return { status: 200, data: MachineReadBatchResponseV1Schema.parse({ results: machineIds.map(machineId => {
+                const machine = state.rows.get(machineId);
+                return machine ? { machineId, status: 'found', machine } : { machineId, status: 'not_found' };
+            }) }) };
+        }
+        expect(new URL(url).pathname).toBe('/v1/artifacts');
+        state.artifactWrites++;
+        return { status: 200, data: { id: (body as { id: string }).id, headerVersion: 1, bodyVersion: 1 } };
+    });
+    vi.spyOn(axios, 'request').mockImplementation(async config => {
+        if (config.url?.endsWith('/secret-launch-admission'))
+            return { status: 200, data: { ok: true, grants: [], bindingPreparation: state.preparation } };
+        if (config.url?.endsWith('/connector-secret-grant')) {
+            state.connectorWrites++;
+            return { status: 200, data: { ok: true, grant: (config.data as { grant: unknown }).grant } };
+        }
+        return { status: 200, data: { ok: true, environment, targetLinks: detail.targetLinks.map(item => item.targetLink) } };
+    });
+    const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl, async isCurrent() { return true; },
+        snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+            scopeKey: resolveAccountSettingsScopeKeyForToken(token) } });
+    const prepare = createPrepareDeploymentBindingsForHost({ credentials, serverId: homeId, serverHttpBaseUrl, machineId: mine.wire.machineId,
+        accountArtifacts: createCredentialedAccountArtifactStore(credentials, { serverIdentityId: homeId }), savedSecretOperationContext: operation,
+        resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }) });
+    const scope = { serverId: homeId, environmentId: environment.id, expectedRevision: environment.revision };
+    return { ...state, state, mine, credentials, contentRoot, scope,
+        save: (context: ActionExecutorContext = { surface: 'cli', authority: 'present_user' }) => prepare({ context, input: { ...scope,
+            set: [{ purpose: 'variable', phase: 'runtime', name: 'SECRET', source: secret }], remove: [] } }),
+        run: (input: DeploymentBindingsSetInputV1) => prepare({ context: { surface: 'cli', authority: 'present_user' }, input }) };
+}
+
+it('seals to the person’s own computer and names it', async () => {
+    const f = await home();
+    const prepared = await f.save();
+    if ('errorCode' in prepared) throw new Error(JSON.stringify(prepared));
+    expect(prepared.secretRecipients).toEqual([{ machineId: f.mine.wire.machineId, owner: 'you' }]);
+    expect(prepared.grants).toHaveLength(1);
+    expect(await openMachineSecretGrant({ grant: prepared.grants[0]!, machineId: f.mine.wire.machineId,
+        installationId: f.mine.wire.installationId, installationXWingSeed: f.mine.xWingSeed })).toEqual({ kind: 'secret', value: 'private-runtime-value' });
+});
+
+it.each([
+    { save: 'a person’s save', present: true },
+    { save: 'a Workflow save', present: false },
+])('seals nothing for $save when one own computer has no key binding', async ({ present }) => {
+    const f = await home();
+    const unbound = await testComputer('unbound-computer', 63);
+    f.state.preparation = { runtimeInstallations: [f.mine.wire, unbound.wire] };
+    f.state.rows.set(unbound.wire.machineId, publishedMachineInstallationRow({ installation: unbound.wire, owner: me }));
+    const refused = await f.save(present ? undefined : workflowStep);
+    expect(refused).toMatchObject({ ok: false, errorCode: 'installation_key_unbound', effectAttempted: false,
+        details: { machineId: 'unbound-computer', recovery: 'restart_daemon', remedy: expect.stringContaining('unbound-computer') } });
+    expect(refused).not.toHaveProperty('grants');
+    expect(f.state.artifactWrites).toBe(0);
+});
+
+it('seals nothing when an own computer’s key differs from its binding', async () => {
+    const f = await home();
+    const { wire } = await testComputer('other-key', 64);
+    f.state.preparation = { runtimeInstallations: [{ ...f.mine.wire, xWingPublicKey: wire.xWingPublicKey }] };
+    expect(await f.save()).toMatchObject({ ok: false, errorCode: 'installation_key_unbound', details: { machineId: 'my-computer' } });
+    expect(f.state.artifactWrites).toBe(0);
+});
+
+it('names another person’s computer when a person saves, and refuses it in a Workflow', async () => {
+    const f = await home();
+    const theirs = await testComputer('team-server', 65);
+    f.state.preparation = { runtimeInstallations: [f.mine.wire, theirs.wire] };
+    f.state.rows.set(theirs.wire.machineId, publishedMachineInstallationRow({ installation: theirs.wire, owner: teammate }));
+    const prepared = await f.save();
+    if ('errorCode' in prepared) throw new Error(JSON.stringify(prepared));
+    expect(prepared.secretRecipients).toEqual([{ machineId: 'my-computer', owner: 'you' }, { machineId: 'team-server', owner: teammate }]);
+    expect(prepared.grants).toHaveLength(2);
+    const writes = f.state.artifactWrites;
+    expect(await f.save(workflowStep)).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required',
+        details: { machineId: 'team-server', owner: teammate } });
+    expect(f.state.artifactWrites).toBe(writes);
+});
+
+it('sends to a computer the person can’t see only when a person saves or approved it', async () => {
+    const f = await home();
+    const { wire } = await testComputer('hidden', 68);
+    f.state.preparation = { runtimeInstallations: [wire] };
+    const agent: ActionExecutorContext = { surface: 'agent', authority: 'account_automation' };
+    expect(await f.save(agent)).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required', details: { machineId: 'hidden', owner: null } });
+    expect(f.state.artifactWrites).toBe(0);
+    for (const context of [{ ...agent, approvedActionReplay: { artifactId: 'approval' } }, undefined])
+        expect(await f.save(context)).toMatchObject({ secretRecipients: [{ machineId: 'hidden', owner: null }] });
+});
+
+it.each(['unbound', 'someone else’s'] as const)('sends the backup password only to a proven own copy destination, not %s', async kind => {
+    const f = await home({ bindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword', source: secret }] });
+    const destination = await testComputer('destination', 66);
+    f.state.preparation = { runtimeInstallations: [f.mine.wire], copyRestoreInstallation: destination.wire };
+    f.state.rows.set('destination', publishedMachineInstallationRow({ installation: destination.wire, owner: kind === 'unbound' ? me : teammate }));
+    const input = { ...f.scope, copyRestoreSeal: { machineId: 'destination', installationId: destination.wire.installationId } };
+    expect(await f.run(input)).toMatchObject({ ok: false, errorCode: 'installation_key_unbound', details: { machineId: 'destination' } });
+    f.state.rows.set('destination', publishedMachineInstallationRow({ installation: destination.wire, owner: me,
+        boundBy: { homeId, accountId: me.accountId, contentRoot: f.contentRoot } }));
+    expect(await f.run(input)).toMatchObject({ grants: [{ machineId: 'destination' }] });
+});
+
+it('sends the tunnel token to no computer when one of them is unproven', async () => {
+    const f = await home();
+    const unbound = await testComputer('unbound-computer', 67);
+    f.state.rows.set('unbound-computer', publishedMachineInstallationRow({ installation: unbound.wire, owner: me }));
+    const content = { contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 };
+    const targets = [f.mine.wire, unbound.wire];
+    const placements = targets.map(({ machineId, installationId }) => ({ placement: { serverId: homeId, accountId: me.accountId,
+        environmentId: 'environment', targetLinkId: 'link', domainId: 'domain', machineId, installationId, actionOperationId: 'operation',
+        requestId: 'request', nativeServer: 'public' }, content, desired: true, listener: 'public' as const }));
+    const sink = (targetIndexes: readonly number[]) => bindMachineConnectorSecretsForHost({ credentials: f.credentials, serverId: homeId,
+        serverHttpBaseUrl, context: {}, signal: new AbortController().signal, async assertCurrent() {},
+        domain: DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'domain', environmentId: 'environment', targetLinkId: 'link', revision: 2,
+            state: 'applying', ...content, createdByAccountId: me.accountId, createdAtMs: 1, updatedAtMs: 1, placements }),
+        domainAdmissions: targetIndexes.map(index => ({ controller: f.mine.wire, target: targets[index]!, actionOperationId: 'operation' })) });
+    const write = { token: new TextEncoder().encode('tunnel-token'),
+        subject: { provider: { pluginId: 'happier.cloudflare', localId: 'tunnel' }, connectorId: 'connector' } };
+    await expect(sink([0, 1]).write(write)).rejects.toMatchObject({ code: 'installation_key_unbound' });
+    expect(f.state.connectorWrites).toBe(0);
+    await expect(sink([0]).write(write)).resolves.toMatchObject({ grants: [{ machineId: 'my-computer' }] });
+    expect(f.state.connectorWrites).toBe(1);
+});
+
+it.each([2, 20])('reads the receiving computers once for %i of them', async count => {
+    const f = await home();
+    const computers = await Promise.all(Array.from({ length: count }, (_, index) => testComputer(`computer-${index}`, 70 + index)));
+    f.state.preparation = { runtimeInstallations: computers.map(item => item.wire) };
+    for (const { wire } of computers) f.state.rows.set(wire.machineId, publishedMachineInstallationRow({ installation: wire, owner: me,
+        boundBy: { homeId, accountId: me.accountId, contentRoot: f.contentRoot } }));
+    const prepared = await f.save();
+    if ('errorCode' in prepared) throw new Error(JSON.stringify(prepared));
+    expect(prepared.grants).toHaveLength(count);
+    expect(f.state.machineReads).toBe(1);
+});

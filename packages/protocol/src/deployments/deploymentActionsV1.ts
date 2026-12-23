@@ -81,6 +81,7 @@ import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZod
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { MachineInstallationProofV1Schema } from '../machines/identity/installationKeySchemas.js';
+import { MachineCustodianV1Schema } from '../machines/machineAccessV1.js';
 import { DeploymentMachinePlacementDiagnosticV1Schema, type DeploymentMachinePlacementDiagnosticV1 } from './deploymentFailureFactsV1.js';
 export { DeploymentMachinePlacementDiagnosticV1Schema, type DeploymentMachinePlacementDiagnosticV1 };
 import { PluginIdSchema } from '../plugins/pluginId.js';
@@ -557,6 +558,11 @@ export const DeploymentPreviewEnrollmentV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('unavailable'), errorCode: z.string(), failureCause: z.optional(ActionFailureCauseV1Schema) }),
 ]));
 export type DeploymentPreviewEnrollmentV1 = z.infer<typeof DeploymentPreviewEnrollmentV1Schema>;
+/** One computer an Environment's secrets were sealed to. `null`: a computer the caller can't see. */
+export const DeploymentSecretRecipientV1Schema = lazyZodSchema(() => z.strictObject({
+  machineId: DeploymentIdentifierV1Schema, owner: z.nullable(z.union([z.literal('you'), MachineCustodianV1Schema])),
+}));
+export type DeploymentSecretRecipientV1 = z.infer<typeof DeploymentSecretRecipientV1Schema>;
 /** Enrollment follows the persisted edit; a source refusal cannot undo that edit. */
 export const DeploymentEnvironmentUpdateResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...result, projectSourceId: z.optional(DeploymentIdentifierV1Schema),
@@ -569,11 +575,15 @@ export const DeploymentEnvironmentUpdateResultV1Schema = lazyZodSchema(() => z.u
       service: asProtocolZod(PluginContributionIdentityV1Schema),
       options: z.array(z.strictObject({ value: ConnectedAccountActionFormSelectionV1Schema, label: z.string() })),
     })),
-    previewEnrollment: z.optional(DeploymentPreviewEnrollmentV1Schema) }), DeploymentActionFailureV1Schema,
+    previewEnrollment: z.optional(DeploymentPreviewEnrollmentV1Schema),
+    /** The computers this edit sealed values to; see `deployments.bindings.set`. */
+    secretRecipients: z.optional(z.array(DeploymentSecretRecipientV1Schema)) }), DeploymentActionFailureV1Schema,
 ]));
 /** The preparing host returns its exact candidate for the Team Move sharing consumer. */
 export const DeploymentBindingsSetResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...result, preparedArtifact: z.optional(DeploymentArtifactContentReferenceV1Schema),
+    /** The computers this save sealed values to. Absent when it sealed none, and for a Plain Account. */
+    secretRecipients: z.optional(z.array(DeploymentSecretRecipientV1Schema)),
     providerVariables: z.optional(z.strictObject({ v: z.literal(1),
         variables: DeploymentTargetVariablesReadResultV1Schema.shape.variables,
         failures: DeploymentTargetVariablesSyncResultV1Schema.shape.failures,

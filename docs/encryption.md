@@ -150,8 +150,8 @@ that needs Account content is refused with `pq_account_foreign_machine`. The sea
 missing or mismatched installation key pin. For rotated custody, the CLI
 authenticates the key through SELF-wrapped Machine content or, when the Machine
 DEK is OTHER-wrapped, through the Machine's `installationKeySelfBindingV1`.
-The Machine's daemon writes this optional binding during registration and on
-restart. It contains a SELF-sealed, versioned digest of the Home, Account,
+The Machine's daemon writes this optional binding during registration, on
+restart and when it saves a content root it received while running. It contains a SELF-sealed, versioned digest of the Home, Account,
 Machine, installation and Ed25519 public key, under a dedicated wrapping purpose.
 The requester verifies it with its own content root and the exact seal recipient.
 Home clears the binding on installation key replacement or a switch to Plain.
@@ -421,8 +421,33 @@ removals and all settled inputs remain unchanged. Prepared callers retain the
 strict Artifact-reference and complete-capture shape. Installation envelopes
 remain private storage input.
 
-Grant envelopes do not authenticate the sender: the Home can substitute a value
-but cannot decrypt one. Secret-launch proofs carry no freshness nonce or
+Grant envelopes do not authenticate the sender: the Home can substitute a value.
+Only the holder of the recipient's installation key can open a grant, so the
+sealer checks that key first. In current development source,
+`proveSecretRecipient.ts` decides that for Environment bindings, the copy-restore
+backup password and the Cloudflare tunnel token of an E2EE Account:
+
+- **The person's own computer.** The sealer verifies the exact X-Wing key with
+  that Machine's `installationKeySelfBindingV1` under the person's content root.
+  A missing or different binding refuses with `installation_key_unbound`, names
+  the computer and seals nothing. Updating or restarting Happier there publishes
+  the binding. A daemon that receives its content root while running publishes
+  the binding as soon as the root is saved.
+- **Another person's computer.** This binding exists only for own computers. The
+  Home vouches for the key and for whose computer it is (accepted 2026-11-23). The
+  `deployments.bindings.set` and `deployments.environments.update` results
+  therefore list every computer that received a new seal and its owner in
+  `secretRecipients`. The tunnel setup result does not.
+- **Known limits for another person's computer.** The approval is made before the
+  Home names the computers and does not list them. A Workflow step has nobody
+  present, so it refuses a new seal to such a computer with
+  `secret_recipient_review_required`: "This would send secrets to a computer of
+  Grace. Nothing was sent. Save the variables yourself to allow it." An E2EE
+  Team preview that delivers secrets to a teammate's computer therefore waits for
+  a person. An Agent call nobody approved gets the same refusal when the person
+  can't see the computer at all.
+
+Secret-launch proofs carry no freshness nonce or
 timestamp. Deployment requests remain bounded by the current queued/running
 receipt and operation; review and binding preparation admit current authority
 once per request, and binding preparation pins the Environment revision. CLI

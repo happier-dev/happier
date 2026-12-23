@@ -1988,6 +1988,7 @@
     "src/deployments/secrets/environmentSecretBindingService.ts",
     "src/deployments/secrets/prepareDeploymentBindingsForHost.ts",
     "src/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch.ts",
+    "src/deployments/secrets/proveSecretRecipient.ts",
     "src/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost.ts",
     "src/deployments/secrets/secretInvocationCurrentness.ts",
     "src/deployments/serviceAdoptionForHost.ts",

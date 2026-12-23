@@ -113,7 +113,8 @@ import { settleActionOutput } from '@happier-dev/protocol/actions/executor/resul
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
-import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { machineSecretGrantTestKeys, publishedMachineInstallationRow, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 let currentnessChannel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>>;
 beforeEach(async () => { currentnessChannel = await createRequesterCurrentnessSocketHarness(); });
@@ -1487,6 +1488,9 @@ describe('executeExternalAction', () => {
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, raw: unknown) => {
       const path = new URL(String(url)).pathname;
       if (path === `/v1/actions/${actionId}/execution-authorization/verify`) return { status: 200, data: { ok: true } };
+      if (path === '/v1/machines/read-batch') return { status: 200, data: { results: [{ machineId: installed.machineId, status: 'found',
+        machine: publishedMachineInstallationRow({ installation: installed, owner: { accountId, displayName: 'Owner' }, boundBy: { homeId: serverId,
+          accountId, contentRoot: deriveAccountContentRootV2(credentials.encryption.secret) } }) }] } };
       if (path === '/v1/artifacts/read') return artifactReadResponse(raw, id => documents.get(id) ?? null);
       if (path === '/v1/artifacts' && raw && typeof raw === 'object' && 'id' in raw && typeof raw.id === 'string') {
         documents.set(raw.id, { ...raw, ownerAccountId: accountId, access: 'owner', publicAudience: 'none', encryptionMode: 'e2ee',
