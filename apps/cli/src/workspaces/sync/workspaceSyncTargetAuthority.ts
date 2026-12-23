@@ -2841,7 +2841,7 @@ export function createWorkspaceSyncTargetAuthority(
     if (!context || !admission || !installedAccountId || !send || admission.actorAccountId !== installedAccountId
       || admission.machineId !== localMachineId || resolveWorkspaceSyncExecutionMachineIdV1(sourceWorkspace) !== localMachineId) return undefined;
     const targetMachineId = resolveWorkspaceSyncExecutionMachineIdV1(targetWorkspace);
-    return async (method: string, request: unknown, signal?: AbortSignal) => {
+    return async (method: WorkspaceSyncTargetPhaseDescriptor['method'], request: unknown, signal?: AbortSignal) => {
       const { buildActionExecutorContextForRpc, projectWorkspaceSyncPhysicalContextFromActionContext } = await import('@/rpc/handlers/_actionDispatchAdapter');
       const routing = (await import('@happier-dev/protocol/socketRpc')).WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ v: 1,
         sourceWriter: { machineId: localMachineId, installationId: admission.installationId },
@@ -2865,7 +2865,7 @@ export function createWorkspaceSyncTargetAuthority(
       : relationship?.betaWorkspaceRefId === targetWorkspace.id ? relationship.alphaWorkspaceRefId : undefined;
     return snapshot && sourceRefId ? resolveWorkspaceRefById(snapshot.workspaceRefs, sourceRefId, localServerId) : null;
   };
-  const callTargetRead = async <TResult>(input: Readonly<{ relationshipId: string; workspace: WorkspaceRefV1; method: string;
+  const callTargetRead = async <TResult>(input: Readonly<{ relationshipId: string; workspace: WorkspaceRefV1; method: WorkspaceSyncTargetPhaseDescriptor['method'];
     request: unknown; signal?: AbortSignal; context?: RpcHandlerContext; local: () => Promise<TResult>; parse: (raw: unknown) => TResult }>) => {
     const isLocal = isExecutionHere(input.workspace);
     const sourceWorkspace = isLocal ? undefined : findRelationshipSourceWorkspace(input.relationshipId, input.workspace);
@@ -3456,12 +3456,13 @@ export function createWorkspaceSyncTargetAuthority(
       // The installed SOURCE has admitted the requester's Account and stages
       // this exact relationship before signing the physical TARGET call. These
       // are invocation projections of that SOURCE custody, never TARGET rows.
-      const normalRelationship = writerTarget && context?.callerInputAuthorization
-        && (await import('@happier-dev/protocol/actions/actionIds')).isWorkspaceSyncRelationshipWriteActionId(context.callerInputAuthorization.binding.actionId)
-        && !context.workspaceSyncTargetRouting && request.owner.kind === 'relationship'
+      const sourceAuthorization = context?.callerInputAuthorization;
+      const normalRelationship = writerTarget && sourceAuthorization
+        && (await import('@happier-dev/protocol/actions/actionIds')).isWorkspaceSyncRelationshipWriteActionId(sourceAuthorization.binding.actionId)
+        && !context?.workspaceSyncTargetRouting && request.owner.kind === 'relationship'
         ? request.transientRelationship : undefined;
       let sourceInvocation: ActiveProjectAccountRowsSnapshot | undefined;
-      if (normalRelationship && writerTarget) {
+      if (normalRelationship && writerTarget && sourceAuthorization) {
         if (request.owner.kind !== 'relationship' || normalRelationship.relationshipId !== request.owner.relationshipId
           || normalRelationship.controllerMachineId !== writerTarget.source.sourceMachineId
           || writerTarget.target.targetMachineId !== localMachineId) {
@@ -3475,7 +3476,7 @@ export function createWorkspaceSyncTargetAuthority(
           { id: targetId, serverId: localServerId, machineId: localMachineId,
             rootPath: writerTarget.target.targetRootPath, createdAtMs: normalRelationship.createdAtMs },
         ], relationships: [normalRelationship], organizations: [], rows: [], graphRevision: 'absent',
-          loadedAtMs: 0, scopeKey: context!.callerInputAuthorization!.binding.accountId };
+          loadedAtMs: 0, scopeKey: sourceAuthorization.binding.accountId, accountMode: sourceAuthorization.binding.accountEncryptionMode };
       }
       const admittedContext = context?.workspaceSyncSourceWriterTargetRouting && !context.workspaceSyncTargetRouting
         ? (await import('./workspaceSyncSeedTransfer')).projectWorkspaceSyncWriterTargetContext(context, localMachineId)

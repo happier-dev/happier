@@ -44,7 +44,7 @@ export async function matchesRotatedAccountSettingsCurrentness(
 ): Promise<boolean> {
   const contentRoot = encryption.type === 'rotatedContent' ? encryption.contentRoot : deriveAccountContentRootV2(encryption.secret);
   try {
-    return await matchesRotatedTerminalProvisioningCurrentness({ contentRoot, recoveryLocator: encryption.recoveryLocator }, currentness);
+    return await matchesRotatedTerminalProvisioningCurrentness({ type: 'rotatedContent', contentRoot, recoveryLocator: encryption.recoveryLocator }, currentness);
   } finally {
     if (encryption.type === 'legacy') contentRoot.fill(0);
   }

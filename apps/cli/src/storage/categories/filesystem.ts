@@ -83,7 +83,7 @@ export function opaqueItemTitle(path: string, ownerTitle: string): string {
     return /^[a-f0-9]{64}$/iu.test(name) ? ownerTitle : name;
 }
 export function item(categoryId: HappierStorageCategoryIdV1, path: string, verdict: StorageCategoryVerdict,
-    options: Partial<Pick<StorageCategoryItem, 'title' | 'lastChangedAt' | 'lastUsedAt' | 'evidence' | 'kind'>> = {}): StorageCategoryItem {
+    options: Partial<Pick<StorageCategoryItem, 'title' | 'lastChangedAt' | 'lastUsedAt' | 'evidence' | 'kind' | 'requesterAccountId'>> = {}): StorageCategoryItem {
     return { itemId: createHash('sha256').update(`${categoryId}\0${path}`).digest('hex'),
         kind: 'category-item', categoryId, path, title: basename(path), evidence: [], ...verdict, ...options };
 }

@@ -60,7 +60,7 @@ describe('createWorkflowRunCommittedNotificationHandler', () => {
     }));
   });
 
-  it.each(['cancelled', 'waiting_for_review'] as const)('does not emit a workflow update for %s settlement', async (state) => {
+  it.each(['cancelled', 'waiting_for_review', 'skipped'] as const)('does not emit a workflow update for %s settlement', async (state) => {
     const dispatch = vi.fn();
     const handler = createWorkflowRunCommittedNotificationHandler({
       getSettingsSnapshot: () => ({ settings: null, settingsSecretsReadKeys: [] }),

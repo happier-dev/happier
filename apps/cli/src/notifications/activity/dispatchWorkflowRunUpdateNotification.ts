@@ -38,7 +38,7 @@ function updateKindForResult(
       ? 'completed_with_failures'
       : 'completed';
   }
-  if (result.state === 'cancelled' || result.state === 'waiting_for_review') return null;
+  if (result.state === 'cancelled' || result.state === 'waiting_for_review' || result.state === 'skipped') return null;
   return result.state;
 }
 

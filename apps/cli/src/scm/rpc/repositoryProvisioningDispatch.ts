@@ -355,7 +355,7 @@ export async function runScmRepositoryCloneRoute(input: {
             return repositoryCloneUnsupportedResponse('Git repository clone is unavailable.');
         }
 
-        const performClone = () => gitBackend.repositoryClone({
+        const clone = await gitBackend.repositoryClone({
             context: createNonRepositoryGitContext({
                 workingDirectory: normalizedWorkingDirectory,
                 cwd: destinationParent.resolvedPath,
@@ -366,7 +366,6 @@ export async function runScmRepositoryCloneRoute(input: {
                 destinationParentPath: destinationParent.resolvedPath,
             },
         });
-        const clone = await performClone();
         return clone.success && input.request.initialCheckout && !input.request.managedCheckout
             ? observeCloneInitialCheckout(input.request.initialCheckout, clone) : clone;
     };

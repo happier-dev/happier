@@ -1505,7 +1505,7 @@ function spawnTargetSessionHolderChild(launch: SessionHolderLaunch & Readonly<{ 
     const prepare = async () => {
         const prepareLaunch = target.prepareLaunch?.bind(target);
         const prepared = prepareLaunch
-            ? await measureSessionLaunchPhase('guest_runner_payload', correlation, () =>
+            ? await measureSessionLaunchPhase('guest_runner_payload', correlation, async () =>
                 prepareLaunch({ command: launch.command, args: launch.args, ...(launch.cwd !== undefined ? { cwd: launch.cwd } : {}),
                     ...(launch.env ? { env: launch.env } : {}), ...(launch.requiredFiles ? { requiredFiles: launch.requiredFiles } : {}),
                     ...(launch.providerEnvironmentKeys ? { providerEnvironmentKeys: launch.providerEnvironmentKeys } : {}),

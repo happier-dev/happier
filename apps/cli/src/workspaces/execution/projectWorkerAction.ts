@@ -168,7 +168,10 @@ export function createProjectWorkerAction(options: Readonly<{
             ? readWorkspaceSyncCopyRetirementReceiptV1(context.externalActionExecutionAuthorization.binding) ?? context.actionRequestId!
             : context.actionRequestId!, actionInput: request } } : {}),
       });
-      return { status: 'retired', ...(observation?.uncheckedMachineIds ? { uncheckedMachineIds: observation.uncheckedMachineIds } : {}) };
+      return {
+        status: 'retired',
+        ...(observation?.uncheckedMachineIds ? { uncheckedMachineIds: [...observation.uncheckedMachineIds] } : {}),
+      };
     } catch (error) {
       const projected = normalizeActionExecutorThrownError(error);
       const code = readActionErrorCodeV1(error) ?? projected.errorCode;

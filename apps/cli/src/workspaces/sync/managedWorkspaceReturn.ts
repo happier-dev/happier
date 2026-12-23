@@ -74,7 +74,7 @@ export function projectManagedWorkspaceReturnFailure(error: unknown,
 }
 
 export type ManagedWorkspaceReturnApplyEntry = Omit<ApplyCapturedWorkspaceSyncEntryAtRootInput,
-  'rootPath' | 'recoveryDirectory' | 'assertCurrentAuthority'>;
+  'rootPath' | 'recoveryDirectory' | 'stageOnTarget' | 'assertCurrentAuthority'>;
 export type ManagedWorkspaceReturnTarget = (workspace: Extract<WorkspaceAddressV2, { kind: 'managed' }>,
   use: (apply: (entry: ManagedWorkspaceReturnApplyEntry) => Promise<NativeConfinedApplyOutcome>) => Promise<void>) => Promise<void>;
 

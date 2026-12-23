@@ -8,22 +8,24 @@ export type RepositoryCheckpointTranscriptEvidence = Readonly<{
     earliestUserPrompt?: Readonly<{ seq: number; localId?: string | null }>;
     turns: readonly TurnChangeSet[];
 }>;
-export type RepositoryCheckpointTranscriptPage = Readonly<{
-    hasMore: boolean; nextAfterSeq: number | null;
-}> & (Readonly<{
+type TranscriptPagePosition = Readonly<{ hasMore: boolean; nextAfterSeq: number | null }>;
+export type RepositoryCheckpointTranscriptMessagesPage = TranscriptPagePosition & Readonly<{
     messages: readonly Readonly<{ content: unknown; seq: number; createdAt: number; localId?: string | null }>[];
-}> | Readonly<{ evidence: RepositoryCheckpointTranscriptEvidence }>);
+}>;
+export type RepositoryCheckpointTranscriptPage = RepositoryCheckpointTranscriptMessagesPage
+    | (TranscriptPagePosition & Readonly<{ evidence: RepositoryCheckpointTranscriptEvidence }>);
 
-export type ReadRepositoryCheckpointTranscriptPage = (input: Readonly<{
-    sessionId: string; scopeId?: string; afterSeq?: number;
-}>) => Promise<RepositoryCheckpointTranscriptPage>;
+type TranscriptPageRequest = Readonly<{ sessionId: string; scopeId?: string; afterSeq?: number }>;
+export type ReadRepositoryCheckpointTranscriptPage = (input: TranscriptPageRequest) => Promise<RepositoryCheckpointTranscriptPage>;
+/** Opened rows, for a caller that reads the messages themselves. */
+export type ReadRepositoryCheckpointTranscriptMessagesPage = (input: TranscriptPageRequest) => Promise<RepositoryCheckpointTranscriptMessagesPage>;
 
 /** Transport adapter: reuse currentness, authorization and the one mode-aware content opener. */
 export function createRepositoryCheckpointTranscriptPageReader(input: Readonly<{
     credentials: StoredCredentials;
     resolveAuthorizationHeaders?: (request: Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     signal?: AbortSignal;
-}>): ReadRepositoryCheckpointTranscriptPage {
+}>): ReadRepositoryCheckpointTranscriptMessagesPage {
     return async ({ sessionId, afterSeq }) => {
         const [
             { resolveSessionTransportContext },

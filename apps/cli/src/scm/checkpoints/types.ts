@@ -108,7 +108,7 @@ export type RepositoryCheckpointCaptureResult =
     }>;
 
 export type RepositoryCheckpointAliasRequest = Readonly<{
-    context: ScmBackendContext;
+    context: GitCheckpointBackendContext;
     sourceRef: RepositoryCheckpointRef;
     targetRef: RepositoryCheckpointRef;
     /** The commit this caller's own capture wrote to `sourceRef`; the ref is then not re-read. */
@@ -140,7 +140,7 @@ export type RepositoryCheckpointDiffBaseRefSource =
 export type RepositoryCheckpointAttributionScope = CheckpointAttributionScope;
 
 export type RepositoryCheckpointDiffRequest = Readonly<{
-    context: ScmBackendContext;
+    context: GitCheckpointBackendContext;
     baseRef: RepositoryCheckpointRef;
     finalRef: RepositoryCheckpointRef;
     baseRefSource: Exclude<RepositoryCheckpointDiffBaseRefSource, 'unavailable'>;

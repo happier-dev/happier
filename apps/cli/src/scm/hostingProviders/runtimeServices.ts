@@ -435,7 +435,7 @@ export function createHostScmHostingProviderRuntimeServices(
             const appClone = githubAppCloneToken.getStore();
             if (appClone && requestSnapshot.provider.kind === 'github'
                 && requestSnapshot.providerId === appClone.providerId && requestSnapshot.host === appClone.host
-                && requestSnapshot.boundAccountOnly === true) {
+                && 'boundAccountOnly' in requestSnapshot && requestSnapshot.boundAccountOnly === true) {
                 return { kind: 'available', token: appClone.token };
             }
             const owner = resolveHostingConnectedAccountsOwner(input);

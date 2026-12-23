@@ -19,11 +19,12 @@ import { canonicalWorktreeRootIdentity, getHostWorktreePortsOwner, resolvePhysic
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 
 /** Only the containing operation supplies review, cancellation and settlement. */
-export function requireProjectCheckoutRemovalOperation(context: ActionExecutorContext & Partial<ProjectSetupOperationContext>): ProjectSetupOperationContext {
+export function requireProjectCheckoutRemovalOperation(context: ActionExecutorContext & Partial<Omit<ProjectSetupOperationContext, 'actionRequestId' | 'resumeActionRequest'>>): ProjectSetupOperationContext {
     if (!context.signal || !context.operationOwnerUpdate || !context.operationAcceptance || !context.operationProgress) {
         throw Object.assign(new Error('project_setup_operation_unavailable'), { code: 'project_setup_operation_unavailable' });
     }
-    return { ...context, signal: context.signal, operationOwnerUpdate: context.operationOwnerUpdate,
+    return { ...context, actionRequestId: context.actionRequestId ?? undefined, resumeActionRequest: context.resumeActionRequest || undefined,
+        signal: context.signal, operationOwnerUpdate: context.operationOwnerUpdate,
         operationAcceptance: context.operationAcceptance, operationProgress: context.operationProgress };
 }
 

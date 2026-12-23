@@ -473,6 +473,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
         }
       }, signal);
       if (!definitionRetired) throw ownerError('workspace_copy_removal_unavailable', 'Target did not settle the reviewed retirement');
+      return undefined;
     } catch (cause) {
       const error = retirementRefusal ?? cause;
       if (!definitionRetired) throw error;
