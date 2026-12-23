@@ -324,10 +324,9 @@ COPY apps/cli/scripts ./apps/cli/scripts
 COPY apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs ./apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs
 COPY apps/cli/tsconfig*.json ./apps/cli/
 COPY apps/ui/scripts ./apps/ui/scripts
-COPY apps/ui/sources/sync/domains/plugins/availability/bundledDeclarationJsonCodec.mjs ./apps/ui/sources/sync/domains/plugins/availability/bundledDeclarationJsonCodec.mjs
-# Public profile renderer fonts (staged into the server bundle).
-COPY apps/ui/sources/components/artifacts/publicViewerTheme.ts ./apps/ui/sources/components/artifacts/publicViewerTheme.ts
-COPY apps/ui/sources/assets/fonts ./apps/ui/sources/assets/fonts
+# The public viewer bundled with the server draws with the app's own presenters, themes and
+# fonts, so it needs the app sources. Only the bundle leaves this builder stage.
+COPY apps/ui/sources ./apps/ui/sources
 # Generated sources the bundle consumes: Prisma clients for the selected providers
 # (runtime and the migration step) and Protocol's embedded feature policy.
 RUN pnpm --filter @happier-dev/server run generate:providers \
