@@ -154,7 +154,7 @@ export function createSparedHeldAgentCustody(input: Readonly<{
          * the runner reports it: if it ends without taking the Agent over, its exit spares the
          * Agent again and a Stop ends it.
          */
-        handOver(sessionId: string, runner: TrackedSession | undefined): void {
+        handOver(sessionId: string, runner: TrackedSession | null): void {
             const entry = spared.get(sessionId);
             if (!entry || !runner) return;
             spared.delete(sessionId);

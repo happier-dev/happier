@@ -2077,7 +2077,8 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
         respawned.push(spawn);
         return spawn;
       },
-      onRespawnSuccess: ({ sessionId }) => spared.handOver(sessionId),
+      onRespawnSuccess: ({ sessionId }) => spared.handOver(sessionId,
+        [...harness.tracked.values()].find(tracked => tracked.happySessionId === sessionId) ?? null),
       onRespawnTerminal: async ({ sessionId }) => { await spared.end(sessionId); },
       logDebug: () => {}, logWarn: () => {},
     });
