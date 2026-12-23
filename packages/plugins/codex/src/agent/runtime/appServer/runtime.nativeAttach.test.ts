@@ -26,6 +26,7 @@ import { sanitizeNativeAgentSessionBoundaryError } from '@/agent/runtime/registr
 import { classifyPrimarySessionRuntimeIssue, readSessionPreparationFailureDiagnostic } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { readSessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import type { ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createNativeAgentSessionInteractionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
@@ -1046,6 +1047,35 @@ describe('native Codex attachment preparation', () => {
         expect(shown[0]).toEqual({ type: 'message', message: 'Requests go to another model.' });
         expect(shown[1]).toMatchObject({ type: 'message', message: expect.stringContaining('Code Mode is unavailable.') });
         expect(JSON.stringify(shown)).not.toContain('private-provider-token');
+      } finally {
+        await session.dispose();
+      }
+    }, { publishSessionEvent: async event => { shown.push(event); return { status: 'custodied' }; } });
+  });
+
+  it('says once that an MCP server did not start, under the name the person gave it', async () => {
+    const shown: unknown[] = [];
+    await withFixture(async ({ openConfiguredSession, emitNotification, requests }) => {
+      const session = await openConfiguredSession(undefined, { 'Issue tracker': { command: 'fixture-bridge' } });
+      // Codex reports the name Happier wrote into the conversation's own configuration.
+      const config = requests.find(({ method }) => method === 'thread/start')?.params.config as Record<string, unknown>;
+      const nativeName = Object.keys(config).join(' ').match(/mcp_servers\.(\S+)\.command/u)?.[1];
+      const report = (threadId: string, name: string | undefined, status: string) => emitNotification('mcpServer/startupStatus/updated',
+        { threadId, name, status, error: status === 'failed' ? 'PRIVATE_NATIVE_REASON' : null });
+      try {
+        expect(nativeName).toBeTruthy();
+        expect(nativeName).not.toBe('Issue tracker');
+        report('another-thread', 'elsewhere', 'failed');
+        report('fresh-thread', nativeName, 'starting');
+        report('fresh-thread', nativeName, 'failed');
+        report('fresh-thread', nativeName, 'failed');
+        report('fresh-thread', 'second', 'failed');
+        await vi.waitFor(() => expect(shown).toHaveLength(2));
+        expect(shown.map(event => readSessionCapabilityNoticeV1(event)?.items)).toEqual([
+          [{ kind: 'mcp_server', name: 'Issue tracker', code: 'mcp_server_start_failed' }],
+          [{ kind: 'mcp_server', name: 'second', code: 'mcp_server_start_failed' }],
+        ]);
+        expect(JSON.stringify(shown)).not.toContain('PRIVATE_NATIVE_REASON');
       } finally {
         await session.dispose();
       }

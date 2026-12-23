@@ -1,6 +1,6 @@
 import { agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createCodexManagedHooks } from './managedHooks.js';
-import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
+import { projectSessionRuntimeFailureCause, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, type SessionCapabilityNoticeV1 } from '@happier-dev/plugin-sdk/sessions';
 import { AGENT_UNSUPPORTED_CONTENT_TEXT } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { createHash, randomUUID } from 'node:crypto';
 import { createCodexCompactionOperation, type CodexCompactionOperation } from './compaction.js';
@@ -2341,7 +2341,9 @@ export function createCodexAppServerRuntime(
 
   const shownNotices = new Set<string>();
   /** One quiet transcript line per different text; Codex repeats the same one on every turn. */
-  const publishNotice = (notificationParams: unknown, event: Readonly<{ type: 'message'; message: string }>): void => {
+  const publishNotice = (notificationParams: unknown, event: Readonly<{
+    type: 'message'; message: string; [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]?: SessionCapabilityNoticeV1;
+  }>): void => {
     // Codex can report before the thread/start response names this conversation.
     const noticeThreadId = readThreadId(notificationParams);
     if (threadId && noticeThreadId && noticeThreadId !== threadId) return;
@@ -2560,6 +2562,15 @@ export function createCodexAppServerRuntime(
     nextClient.registerNotificationHandler('warning', (notificationParams) => {
       const message = trimStringValue(readRecord(notificationParams)?.message);
       if (message) publishNotice(notificationParams, { type: 'message', message: redactBugReportSensitiveText(message) });
+    });
+    nextClient.registerNotificationHandler('mcpServer/startupStatus/updated', (notificationParams) => {
+      const report = readRecord(notificationParams);
+      const nativeName = trimStringValue(report?.name);
+      if (report?.status !== 'failed' || !nativeName) return;
+      // Codex's own reason can carry the launch configuration, so only the server is named.
+      const name = [...mcpServerKeys].find(([, key]) => key === nativeName)?.[0] ?? nativeName;
+      publishNotice(notificationParams, { type: 'message', message: `${name} couldn't start`,
+        [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: { v: 1, items: [{ kind: 'mcp_server', name, code: 'mcp_server_start_failed' }] } });
     });
     nextClient.registerNotificationHandler('thread/started', nativeChildren.registerProvenance);
     nextClient.registerNotificationHandler('turn/started', (notificationParams): void | Promise<void> => {
