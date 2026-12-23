@@ -170,7 +170,9 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       return false;
     };
     const readApprovedWorkflowInvocation = async (runId: string, context: ActionExecutorContext, actionId: string) => {
-      const admission = await input.readWorkflowActionAdmission?.({ runId, phase: 'approval_replay',
+      const invocationRecordId = origin.workflowInvocationRecordId;
+      if (invocationRecordId && !replayArtifactId) return null;
+      const admission = await input.readWorkflowActionAdmission?.({ runId, phase: 'approval_replay', invocationRecordId,
         context: { ...context, actionRequestId: origin.requestId, ...(signal ? { signal } : {}) } });
       if (!admission || admission.run.ownerAccountId !== input.accountId) return null;
       const invocation = await admission.readActionInvocation('approval_replay');
@@ -183,7 +185,9 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       // The step can retain a presentation input while its Ask holds the Action's prepared
       // input, which the approval owner never changes. The step's own receipt links the two.
       const recordedAsk = replayArtifactId ? ActionApprovalRequestCreatedResultSchema.safeParse(execution.output) : undefined;
-      const recordsAnotherAsk = recordedAsk?.success === true && recordedAsk.data.artifactId !== replayArtifactId;
+      const recordsAnotherAsk = recordedAsk?.success === true
+        ? recordedAsk.data.artifactId !== replayArtifactId || (invocationRecordId !== undefined && recordedAsk.data.actionId !== actionId)
+        : invocationRecordId !== undefined;
       const matchesApprovedEffect = !recordsAnotherAsk
         && (recordedAsk?.success === true || sameStrictJsonValue(effect.input, approved.input));
       const requester = matchesApprovedEffect ? readAdmittedWorkflowApprovalRequester(origin, admission) : null;
@@ -477,7 +481,9 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         const runId = origin.caller.runId;
         const approved = await readApprovedWorkflowInvocation(runId, { runtimeAccountId: origin.accountId,
           actionCaller: origin.caller, executionRunWorkflowRunId: runId }, request.actionId);
-        if (approved && !admitApprovedWorkflow(approved, origin.caller)) return stale('workflow_authorization_changed');
+        if (approved ? !admitApprovedWorkflow(approved, origin.caller) : origin.workflowInvocationRecordId !== undefined) {
+          return stale('workflow_authorization_changed');
+        }
       }
       return current();
     } catch (error) {

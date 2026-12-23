@@ -3505,6 +3505,7 @@ export type ActionExecutorDeps = Readonly<{
   /** Revalidates the origin against current credential/runtime/target owners before effects. */
   isApprovalExecutionOriginCurrent?: (args: Readonly<{
     origin: ApprovalExecutionOriginV1;
+    replayArtifactId?: string;
     request: ApprovalRequest;
     signal?: AbortSignal;
     reportStale?: ReportApprovalOriginStale;

@@ -39,6 +39,7 @@ import { ActionCallerSurfaceV1Schema } from '../actions/actionSettings.js';
 import { ActionRequestAttributionV1Schema, isSharedRequesterActionV1, type ActionRequestAttributionV1 } from '../actions/actionRequestAttributionV1.js';
 import { ActionFailureCauseV1Schema, ActionOperationCredentialUseV1Schema } from '../actions/actionExecutionResult.js';
 import { SessionMessageRefV1Schema } from '../sessions/messages/sessionMessageRefV1.js';
+import { WorkflowInvocationRecordIdSchema } from '../workflows/workflowIdsV1.js';
 import { DiscussionReplyReturnV1Schema } from '../workflows/workflowDiscussionPublicationV1.js';
 import { DiscussionIdSchema } from '../discussions/references.js';
 import { ReviewCommentActorRefV1Schema } from '../reviews/comments/v1.js';
@@ -339,6 +340,8 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   requesterSessionMachineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   runId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   runOccurrenceId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  /** Existing progress record for a retained Workflow Agent input. */
+  workflowInvocationRecordId: zMini.optional(WorkflowInvocationRecordIdSchema),
   /** Original admitted permission inputs; current runtime policy is rechecked before replay. */
   callerPermissionMode: zMini.optional(zMini.nullable(asProtocolZod(AgentPermissionIntentV1Schema))),
   sessionAgentSpawnPolicyV1: zMini.optional(SessionAgentSpawnPolicyV1StrictSchema),
@@ -351,6 +354,9 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   actionId: ActionIdSchema,
   requestId: z.string().check(z.trim(), z.minLength(1)),
 }).check(z.superRefine((value, ctx) => {
+  if (value.workflowInvocationRecordId !== undefined && value.caller.kind !== 'workflowRun') {
+    ctx.addIssue({ code: 'custom', path: ['workflowInvocationRecordId'], message: 'Workflow invocation placement requires a Workflow caller' });
+  }
   const grantCaller = value.pluginPermissionGrantCallerMaterializationV1;
   if (grantCaller && (!isPluginPermissionGrantRequestActionV1(value.actionId) || value.caller.kind !== 'plugin'
     || grantCaller.pluginId !== value.caller.pluginId || grantCaller.machineId !== value.machineId

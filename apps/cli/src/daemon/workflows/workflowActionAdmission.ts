@@ -273,8 +273,8 @@ export function createCredentialedWorkflowRunEncryptionResolver(params: Readonly
 
 /** One exact accepted Run and its sealed invocation rows, shared by policy and reviewed consent. */
 export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmissionReaderParams):
-  (request: Readonly<{ runId: string; context: ActionExecutorContext; phase?: 'approval_replay' }>) => Promise<WorkflowActionAdmission | null> {
-  return async ({ runId, context, phase }) => {
+  (request: Readonly<{ runId: string; context: ActionExecutorContext; phase?: 'approval_replay'; invocationRecordId?: string }>) => Promise<WorkflowActionAdmission | null> {
+  return async ({ runId, context, phase, invocationRecordId }) => {
     const requestId = context.actionRequestId;
     const externalOrigin = context.externalActionExecutionAuthorization?.binding.workflowActionOrigin;
     const externalRun = externalOrigin?.runId === runId && externalOrigin.requestId === requestId;
@@ -288,8 +288,8 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
     if (!requestId || !(externalRun
       || localRun)) return null;
     const parsedRequestId = parseWorkflowActionRequestId(runId, requestId);
-    if (!parsedRequestId) return null;
-    const { logicalInvocationId, attempt } = parsedRequestId;
+    const retainedInvocationId = !parsedRequestId && phase === 'approval_replay' ? invocationRecordId : undefined;
+    if (!parsedRequestId && !retainedInvocationId) return null;
     context.signal?.throwIfAborted();
     const options = context.signal ? { signal: context.signal } : {};
     const [rawStored, material] = await Promise.all([
@@ -340,8 +340,16 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
         invocationId: id }, options)).invocation);
       return row?.index.id === id ? row : undefined;
     };
+    const retained = retainedInvocationId ? await readInvocation(retainedInvocationId) : undefined;
+    const identity = parsedRequestId ?? (retained?.index.lifecycle === 'waiting_for_approval'
+      && (retained.progress.blockKind === 'agent' || retained.progress.blockKind === 'step')
+      && retained.progress.execution?.kind === 'action' && retained.progress.execution.actionRequestId === requestId
+      ? { logicalInvocationId: retained.progress.logicalInvocationRecordId, attempt: retained.index.attempt } : null);
+    if (!identity) return null;
+    const { logicalInvocationId, attempt } = identity;
     const readActionInvocation = async (invocationPhase: 'prepare' | 'dispatch' | 'approval_replay') => {
       if ((invocationPhase === 'approval_replay') !== (phase === 'approval_replay')) return undefined;
+      if (retained) return retained;
       let detail = record(record(await params.storage.execute({ operation: 'invocations.get', runId,
         invocationId: logicalInvocationId }, options)).invocation);
       let index = WorkflowRunInvocationIndexV1Schema.safeParse(detail.index);

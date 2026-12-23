@@ -8,8 +8,9 @@ import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from '
 import { ApprovalRequestV2Schema, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, FeaturesResponseSchema, ResolvedRoleV1Schema } from '@happier-dev/protocol';
 import { buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -103,6 +104,9 @@ const custodyCases = [
   { custody: 'another Run', signedStart: true },
   { custody: 'a Run owned by another Account', signedStart: false },
   { custody: 'this Run', signedStart: true, normalizedAsk: 'recorded' },
+  { custody: 'this Run', signedStart: true, normalizedAsk: 'recorded', nativeInput: true },
+  { custody: 'this Run', signedStart: true, normalizedAsk: 'different', nativeInput: true },
+  { custody: 'another person', signedStart: true, normalizedAsk: 'recorded', nativeInput: true },
   { custody: 'this Run', signedStart: true, normalizedAsk: 'different' },
   { custody: 'a Run owned by another Account', signedStart: true, normalizedAsk: 'recorded' },
   // An unsigned Start leaves the Ask without a signed root or input signature, so the
@@ -141,11 +145,13 @@ const custodyCases = [
 ] as const;
 
 it.each(custodyCases)(
-  'replays an approved native Workflow Run start with the Run requester custody, never the installed credential ($custody, signed Start: $signedStart, normalized Ask: $normalizedAsk, approved: $approvedAction, frozen Role: $frozenRole, Run ends: $runEnds, profile from: $profileFrom, Ask: $ask, verifies: $verifies)',
+  'replays approved native Workflow Run work with the Run requester custody, never the installed credential ($custody, signed Start: $signedStart, normalized Ask: $normalizedAsk, approved: $approvedAction, frozen Role: $frozenRole, Run ends: $runEnds, profile from: $profileFrom, Ask: $ask, verifies: $verifies, native input: $nativeInput)',
   async (scenario) => {
     const { custody, signedStart } = scenario;
     const normalizedAsk = 'normalizedAsk' in scenario ? scenario.normalizedAsk : undefined;
-    const approvedActionId = 'approvedAction' in scenario ? scenario.approvedAction : EXECUTION_RUN_START_ACTION_ID_V1;
+    const nativeInput = 'nativeInput' in scenario;
+    const approvedActionId = nativeInput ? EXECUTION_RUN_SEND_ACTION_ID_V1
+      : 'approvedAction' in scenario ? scenario.approvedAction : EXECUTION_RUN_START_ACTION_ID_V1;
     const nestedReview = approvedActionId === REVIEW_START_ACTION_ID_V1;
     const profileFrom = 'profileFrom' in scenario ? scenario.profileFrom : undefined;
     const approvalProfileId = profileFrom === 'step' ? 'step-profile' : profileFrom === 'deleted' ? 'deleted-profile' : profileFrom ? 'team-profile' : undefined;
@@ -219,7 +225,9 @@ it.each(custodyCases)(
           : reply.code(403).send({ error: 'forbidden' }));
       // Home's opaque Workflow Run storage; the real admission reader opens it with the installed credential.
       const runOwnerAccountId = custody === 'a Run owned by another Account' ? 'mallory' : 'owner';
-      const requestId = `${runId}/review/0`;
+      const workflowSessionInput = { purpose: 'invocation' as const, runId, invocationRecordId: 'review' };
+      const localInputId = deriveWorkflowSessionInputLocalIdV2(workflowSessionInput);
+      const requestId = nativeInput ? `${localInputId}:execution-run-send` : `${runId}/review/0`;
       const starter = { requestRef: 'workflow-invocation', requester: { serverId: homeId, accountId: 'owner' } };
       const cwd = realMachine ? join(homeDir, 'reviewed-repository') : '/repo';
       if (realMachine) {
@@ -248,7 +256,8 @@ it.each(custodyCases)(
         writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(), startedWithCliVersion: 'fixture',
           controlToken: 'fixture-control-token' });
       }
-      const authoredInput = nestedReview ? { target: { kind: 'detached' }, cwd, scope: 'repository',
+      const authoredInput = nativeInput ? { runId: 'retained-conversation', runtimeSelection: {} }
+        : nestedReview ? { target: { kind: 'detached' }, cwd, scope: 'repository',
         reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null,
           ...(frozenRole ? { roleId: frozenRole.roleId } : runEnds === 'refused' ? { roleId: 'never-accepted' } : {}) }],
         ...(verifiedRound ? { reviewRound: verifiedRound, reviewReviewerId: 'step-2-reviewer-1', reviewRoundSettlement: 'workflow' } : {}),
@@ -258,10 +267,11 @@ it.each(custodyCases)(
         instructions: normalizedAsk ? 'Presented to the Workflow' : 'Review the pinned change', permissionMode: normalizedAsk ? 'read-only' : 'read_only', retentionPolicy: 'ask' in scenario ? 'ephemeral' : 'resumable',
         runClass: 'bounded', ioMode: 'request_response' };
       const spec = await loadActionSpecAsync(approvedActionId);
-      const input = normalizedAsk
-        ? spec.inputSchema?.parse({ ...authoredInput, instructions: 'Review the pinned change' }) : authoredInput;
+      const input = nativeInput ? spec.inputSchema?.parse({ runId: 'retained-conversation', sessionId: null,
+        message: 'Send the approved message', delivery: 'prompt', resume: true, localInputId })
+        : normalizedAsk ? spec.inputSchema?.parse({ ...authoredInput, instructions: 'Review the pinned change' }) : authoredInput;
       if (nestedReview) expect(input).not.toEqual({ ...authoredInput, instructions: 'Review the pinned change' });
-      else if (normalizedAsk) {
+      else if (normalizedAsk && !nativeInput) {
         expect('permissionMode' in authoredInput && authoredInput.permissionMode).toBe('read-only');
         expect(input).toMatchObject({ permissionMode: 'read_only' });
       }
@@ -293,10 +303,10 @@ it.each(custodyCases)(
         serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
         binding: { v: 1, purpose: 'invocation_progress', accountId: runOwnerAccountId, runId, recordId: 'review', sequence: '1',
           parentRecordId: 'root', memberOrdinal: reviewOrdinal, attempt: '0' }, progress: { kind: 'happier.workflow-progress.v1',
-          blockKind: 'action', invocationPath: { blockId: 'review', scope: [] }, attempt: '0',
+          blockKind: nativeInput ? 'step' : 'action', invocationPath: { blockId: 'review', scope: [] }, attempt: '0',
           logicalInvocationRecordId: 'review', execution: { kind: 'action', actionId: approvedActionId,
             actionRequestId: normalizedAsk === 'recorded by another step' ? `${runId}/other/0` : requestId,
-            localInputId: 'local', input: authoredInput,
+            localInputId: nativeInput ? localInputId : 'local', input: authoredInput,
             ...(approvalArtifactId ? { output: { kind: 'approval_request_created', artifactId: approvalArtifactId,
               actionId: approvedActionId } } : {}) } } }));
       const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
@@ -345,6 +355,7 @@ it.each(custodyCases)(
           targetSessionId: null, context: { surface: 'agent', authority: 'account_automation', actionCaller: caller,
             serverId, serverIdentityId: homeId, runtimeAccountId: 'owner', actionRequestId: requestId,
             executionRunWorkflowRunId: runId, agentStartWorkDepth: 1, callerPermissionMode: 'read-only',
+            ...(nativeInput ? { workflowSessionInput } : {}),
             executionRunTargetMachineId: machineId, ...(approvalProfileId ? { approvalProfileId } : {}),
             ...(realMachine ? { externalActionTarget: { ...machineTarget, project: { machineId, directory: cwd } } } : {}),
             // The installed ingress signs the exact bound input of a signed Run's step, as executeExternalAction does.
@@ -424,6 +435,7 @@ it.each(custodyCases)(
           }
           if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) return capabilities.describe();
           if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return null;
+          if (method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND && nativeInput) return { ok: true };
           if (method !== SESSION_RPC_METHODS.EXECUTION_RUN_START) throw new Error(`Unexpected Machine method ${method}`);
           if (!options?.rpcContext?.requesterSessionBootstrap && !options?.rpcContext?.callerInputAuthorization) {
             return { ok: false, errorCode: 'project_requester_credentials_unavailable',
@@ -550,6 +562,20 @@ it.each(custodyCases)(
           runStorage: runStorage.operations(), relayed,
           machineCalls: machineCalls.map(call => ({ method: call.method, rpcContextKeys: Object.keys(call.rpcContext ?? {}),
             ...(call.method === SESSION_RPC_METHODS.EXECUTION_RUN_START ? { answer: call.answer } : {}) })) });
+        if (nativeInput) {
+          const sends = machineCalls.filter(call => call.method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND);
+          if (custody === 'this Run' && normalizedAsk === 'recorded') {
+            expect(sends, evidence).toHaveLength(1);
+            expect(sends[0], evidence).toMatchObject({
+              request: { runId: 'retained-conversation', message: 'Send the approved message', localInputId },
+              rpcContext: { requesterSessionBootstrap: { credentials: { token: runRequester.token } } },
+            });
+            expect(settled, evidence).toMatchObject({ status: 'executed', execution: { ok: true } });
+          } else {
+            expect(sends, evidence).toEqual([]);
+          }
+          return;
+        }
         const starts = machineCalls.filter(call => call.method === SESSION_RPC_METHODS.EXECUTION_RUN_START);
         // The installed custodian credential never stands in for the Run's requester.
         expect(JSON.stringify(starts.map(call => call.rpcContext?.requesterSessionBootstrap ?? null)), evidence)

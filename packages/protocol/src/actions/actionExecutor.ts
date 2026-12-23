@@ -1821,6 +1821,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
   async function isApprovalExecutionOriginCurrentForRequest(args: Readonly<{
     request: ApprovalRequest;
+    replayArtifactId?: string;
     expectedOriginServerId?: string | null;
     expectedServerIdentityId?: string | null;
     signal?: AbortSignal;
@@ -1849,6 +1850,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       check: async reportStale => await deps.isApprovalExecutionOriginCurrent!({
         origin: origin.data,
         request: args.request,
+        ...(args.replayArtifactId === undefined ? {} : { replayArtifactId: args.replayArtifactId }),
         ...(args.signal ? { signal: args.signal } : {}),
         reportStale,
         onVerifiedDaemonReplayHome: args.onVerifiedDaemonReplayHome,
@@ -2304,6 +2306,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         return current;
       }
       if (!retainedPluginContext) return await isApprovalExecutionOriginCurrentForRequest({ request, reportStale,
+        replayArtifactId: args.artifactId,
         expectedOriginServerId: args.expectedOriginServerId ?? args.artifactServerId,
         onVerifiedDaemonReplayHome: homeId => { replayHome = homeId; },
         onVerifiedCanvasDiscussionReplay: bind => { bindCanvasDiscussionReplay = bind; },

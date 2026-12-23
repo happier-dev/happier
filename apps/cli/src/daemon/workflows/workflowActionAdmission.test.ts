@@ -8,6 +8,7 @@ import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORI
   type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { WorkflowAcceptedSnapshotV1Schema, type WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -39,11 +40,13 @@ afterEach(() => vi.restoreAllMocks());
 async function pausedWorkflow(encrypted = false, dispatch = false, originalAuthorization?: ExternalActionExecutionAuthorizationV1,
   preparedContent?: Readonly<{ contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number }>,
   origin: WorkflowAcceptedOriginV1 = { kind: 'direct' },
-  runOrigin?: Parameters<typeof createWorkflowRunStorageTestkit>[0]['origin']) {
+  runOrigin?: Parameters<typeof createWorkflowRunStorageTestkit>[0]['origin'],
+  nativeSendArtifactId?: string) {
   const runId = '52bd37c4-99c6-41cf-90a5-3a1be2b1e031';
   const accountId = 'owner';
   const invocationId = 'exact-child';
-  const requestId = `${runId}/${invocationId}/0`;
+  const localInputId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId: invocationId });
+  const requestId = nativeSendArtifactId ? `${localInputId}:execution-run-send` : `${runId}/${invocationId}/0`;
   const actionId = 'deployments.teardown' as const;
   const actionInput = { serverId: 'identity', environmentId: 'environment', targetLinkId: 'target',
     expectedRevision: 1, expectedTargetLinkRevision: 1, requestKey: 'teardown', reason: 'manual' as const, ...preparedContent };
@@ -93,9 +96,12 @@ async function pausedWorkflow(encrypted = false, dispatch = false, originalAutho
     await storage.execute({ operation: 'initialize', runId, expectedRevision: 0,
       checkpointEnvelope: '{}', rootInvocation: { id: 'root', contentEnvelope: rootEnvelope } });
   }
-  const progress = { kind: 'happier.workflow-progress.v1' as const, blockKind: 'action' as const,
+  const progress = { kind: 'happier.workflow-progress.v1' as const, blockKind: nativeSendArtifactId ? 'step' as const : 'action' as const,
     invocationPath: { blockId: 'teardown', scope: [] }, attempt: '0', logicalInvocationRecordId: invocationId,
-    execution: { kind: 'action' as const, actionId, actionRequestId: requestId, localInputId: 'local', input: actionInput } };
+    execution: nativeSendArtifactId ? {
+      kind: 'action' as const, actionId: 'execution.run.send', actionRequestId: requestId, localInputId, input: { runId: 'retained-conversation' },
+      output: { kind: 'approval_request_created', artifactId: nativeSendArtifactId, actionId: 'execution.run.send' },
+    } : { kind: 'action' as const, actionId, actionRequestId: requestId, localInputId: 'local', input: actionInput } };
   const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ ...mode,
     binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: invocationId, sequence: '1',
       parentRecordId: 'root', memberOrdinal: '0', attempt: '0' }, progress }));
@@ -124,7 +130,7 @@ async function pausedWorkflow(encrypted = false, dispatch = false, originalAutho
     storage: createWorkflowRunStorageClient({ token: 'account-token', serverHttpBaseUrl: 'https://home.example' }),
     resolveEncryption: async () => encryption,
   });
-  return { runId, accountId, actionId, actionInput, authorization, context, readAdmission, storage, encryption };
+  return { runId, accountId, actionId, actionInput, authorization, context, readAdmission, storage, encryption, invocationId };
 }
 
 describe('accepted Workflow Action approval replay', () => {
@@ -299,6 +305,24 @@ describe('accepted Workflow Action approval replay', () => {
       actionCaller: { kind: 'workflowRun', runId: h.runId,
         authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } },
     } })).toBeNull();
+  });
+
+  it('opens the exact waiting Step for a retained Workflow send approval', async () => {
+    const h = await pausedWorkflow(false, false, undefined, undefined, undefined, undefined, 'retained-send-ask');
+    const read = createWorkflowActionAdmissionReader({ storage: h.storage,
+      nativeAccountId: h.accountId, resolveEncryption: async () => h.encryption });
+    const request = { runId: h.runId, phase: 'approval_replay' as const, invocationRecordId: h.invocationId,
+      context: { actionRequestId: h.context.actionRequestId, runtimeAccountId: h.accountId,
+        executionRunWorkflowRunId: h.runId, actionCaller: { kind: 'workflowRun' as const, runId: h.runId,
+          authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } } } } };
+    const accepted = await read(request);
+    expect((await accepted?.readActionInvocation('approval_replay'))?.progress.execution).toMatchObject({
+      kind: 'action', actionId: 'execution.run.send', actionRequestId: h.context.actionRequestId,
+      output: { artifactId: 'retained-send-ask' },
+    });
+    const wrongRequest = await read({ ...request, context: { ...request.context, actionRequestId: 'another-send' } });
+    expect(wrongRequest).toBeNull();
+    expect(await read({ ...request, context: { ...request.context, runtimeAccountId: 'other-account' } })).toBeNull();
   });
 
   it('compares signed host replay against the accepted ceiling rather than editable approval content', async () => {

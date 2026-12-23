@@ -1,6 +1,7 @@
 import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, ApprovalRequestOriginV1Schema, isApprovalRequesterConfirmationBoundToOriginV1, type ApprovalRequesterConfirmationV1, type ApprovalExecutionOriginCallerV1, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestOriginV1 } from '../../approvals/approvalRequestV1.js';
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
-import { ACTION_ID_FAMILIES_V1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId, type ActionId } from '../actionIds.js';
+import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId, type ActionId } from '../actionIds.js';
+import { deriveWorkflowSessionInputLocalIdV2 } from '../../sessions/messages/sessionInputAdmission.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '../sessionStateFieldActions.js';
 import type { ActionCaller, ActionExecutorContext } from './types.js';
@@ -378,6 +379,12 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   // stamp travels in its own signed root, not in this approval origin.
   const admittedWorkflowLeafDepth = params.context.actionCaller?.kind === 'workflowRun'
     ? readAdmittedAgentStartV1(params.actionId, params.context, inputRecord)?.workDepth : undefined;
+  const requestId = normalizeId(params.context.actionRequestId) || normalizeId(inputRecord.creationKey);
+  const workflowInput = params.context.workflowSessionInput;
+  const workflowInvocationRecordId = params.actionId === EXECUTION_RUN_SEND_ACTION_ID_V1
+    && caller.kind === 'workflowRun' && workflowInput?.purpose === 'invocation' && workflowInput.runId === caller.runId
+    && requestId === `${deriveWorkflowSessionInputLocalIdV2(workflowInput)}:execution-run-send`
+    ? workflowInput.invocationRecordId : undefined;
   const candidate = {
     v: 1,
     authority,
@@ -388,6 +395,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     ...(caller.kind === 'workflowRun' && params.context.newSessionApprovalProfileId !== undefined
       ? { newSessionApprovalProfileId: params.context.newSessionApprovalProfileId } : {}),
     ...(admittedWorkflowLeafDepth === undefined ? {} : { agentStartWorkDepth: admittedWorkflowLeafDepth }),
+    ...(workflowInvocationRecordId === undefined ? {} : { workflowInvocationRecordId }),
     caller,
     ...(grantCallerMaterialization ? { pluginPermissionGrantCallerMaterializationV1: grantCallerMaterialization } : {}),
     ...(params.hostChild && caller.kind === 'host' ? { hostChild: true as const } : {}),
@@ -437,7 +445,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     ...(params.context.actionRequestAttributionV1 ? { actionRequestAttributionV1: params.context.actionRequestAttributionV1 } : {}),
     ...(executionTarget ? { target: executionTarget } : {}),
     actionId: params.actionId,
-    requestId: normalizeId(params.context.actionRequestId) || normalizeId(inputRecord.creationKey),
+    requestId,
   };
   const parsed = ApprovalExecutionOriginV1Schema.safeParse(candidate);
   if (!parsed.success) {

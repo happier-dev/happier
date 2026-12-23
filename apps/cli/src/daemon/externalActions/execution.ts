@@ -876,10 +876,11 @@ resolveServerFeaturesSnapshot?: () =>
               ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
           })
         : externalActionApprovalExecutionOriginCurrentness;
-      const replayApprovalCurrentness: typeof invocationApprovalCurrentness = replay && invocationApprovalCurrentness
+      const replayApprovalCurrentness: typeof invocationApprovalCurrentness = (replay || actionId === 'approval.request.decide')
+        && invocationApprovalCurrentness
         ? async args => {
             let admitted: AdmittedWorkflowApprovalRequester | undefined;
-            if (!await invocationApprovalCurrentness({ ...args, replayArtifactId: replay.artifactId,
+            if (!await invocationApprovalCurrentness({ ...args, replayArtifactId: replay?.artifactId ?? args.replayArtifactId,
               onWorkflowRequesterAdmitted: requester => { admitted = requester; } })) return false;
             if (admitted) workflowReplayAuthorization = args.origin.externalActionExecutionAuthorization;
             if (admitted && externalActionInstallationIdentity && !workflowReplayRequester) {

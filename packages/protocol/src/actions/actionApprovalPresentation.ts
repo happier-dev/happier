@@ -92,7 +92,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function projectPublicApprovalExecutionOrigin(origin: ApprovalExecutionOriginV1 | StoredApprovalRequestV2['executionOriginV1']) {
   const { externalActionExecutionAuthorization: _authorization, externalActionInputSignature: _signature,
     originalActionEnvelope: _envelope, requesterSessionMachineId: _requesterMachine,
-    pluginPermissionGrantCallerMaterializationV1: _grantPublisher, ...metadata } = origin;
+    pluginPermissionGrantCallerMaterializationV1: _grantPublisher, workflowInvocationRecordId: _workflowInvocation, ...metadata } = origin;
   return metadata;
 }
 
