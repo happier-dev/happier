@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, ACCOUNT_SETTING_ARTIFACTS, isAccountSettingsReadOnlySourceKeyV1 } from '../../account/settings/accountSettings.js';
-import { isApprovalRequiredByActionsSettings } from '../actionApprovalPolicy.js';
+import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from '../decisionAuthority.js';
 import { listUiFeatureToggleDefinitions } from './featurePreferenceMutations.js';
@@ -241,12 +241,14 @@ describe('Collection deletion approval presentation', () => {
     const spec = getActionSpec('settings.invoke');
     const input = { anchor, input: { kind: 'collection_space', entityKind, mutation: { op: 'delete', spaceId: 'saved' } } };
     expect(spec.safetyForInput?.(input)).toBe('danger');
-    expect(isApprovalRequiredByActionsSettings('settings.invoke', accountSettingsParse({}).actionsSettingsV1,
-      { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }, undefined, undefined, input)).toBe(true);
+    const ownPress = { actionId: spec.id, spec, settings: accountSettingsParse({}).actionsSettingsV1,
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } } as const;
+    expect(resolveActionApprovalRouting({ ...ownPress, input })).toMatchObject({ required: false, uiConfirmationRequired: true });
     const reset = { anchor, input: { kind: 'collection_space', entityKind, mutation: { op: 'resetDefault' } } };
     expect(spec.safetyForInput?.(reset)).toBe('safe');
-    expect(isApprovalRequiredByActionsSettings('settings.invoke', accountSettingsParse({}).actionsSettingsV1,
-      { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }, undefined, undefined, reset)).toBe(false);
+    const resetPress = resolveActionApprovalRouting({ ...ownPress, input: reset });
+    expect(resetPress.required).toBe(false);
+    expect(resetPress.uiConfirmationRequired).toBeUndefined();
   });
 });
 

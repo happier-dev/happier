@@ -158,14 +158,15 @@ describe('configured deployment backup Actions', () => {
         effects++; return entry.result as DeploymentBackupActionResultV1<TId>;
       },
       // Approval Artifact persistence is the external host boundary.
-      approvalsCreate: async () => ({ artifactId: 'prune-review' }),
+      approvalsCreate: async () => { throw new Error('An own press must not create an approval card'); },
     });
     const actionsSettings = setScopedActionApprovalPreference({ actionId: spec.id,
       scope: { kind: 'environment', environmentId: common.environmentId }, surface: 'ui', mode: 'required',
       settings: ActionsSettingsV1Schema.parse({ v: 1, actions: {} }) });
     const user = { ...context, surface: 'ui', authority: 'present_user', actionsSettings } as const;
+    // The person's own Ask is answered in place, never by an approval card.
     expect(await executor.execute(spec.id, entry.input, user)).toMatchObject({
-      ok: true, result: { kind: 'approval_request_created', artifactId: 'prune-review' },
+      ok: false, errorCode: 'action_interactive_review_required',
     });
     expect(effects).toBe(0);
     const waived = setScopedActionApprovalPreference({ actionId: spec.id,

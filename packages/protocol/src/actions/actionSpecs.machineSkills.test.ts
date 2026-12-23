@@ -76,10 +76,14 @@ describe('machine skill Action contracts', () => {
       for (const surface of ['ui', 'cli', 'agent', 'mcp'] as const) {
         const context = { surface, authority: 'present_user', actionCaller: { kind: 'host' } } as const;
         const settings = normalizeActionsSettingsV1({ v: 1, actions: {} });
-        expect(resolveActionApprovalRouting({ actionId: spec.id, spec, settings, context }).required)
-          .toBe(surface !== 'ui' || spec.id === uninstall.id);
+        // The person's own press answers the approval; removal still asks in place.
+        const decision = resolveActionApprovalRouting({ actionId: spec.id, spec, settings, context });
+        expect(decision.required).toBe(surface !== 'ui');
+        expect(decision.uiConfirmationRequired === true).toBe(surface === 'ui' && spec.id === uninstall.id);
         const waived = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [spec.id]: [surface] } });
-        expect(resolveActionApprovalRouting({ actionId: spec.id, spec, settings: waived, context }).required).toBe(false);
+        const waivedDecision = resolveActionApprovalRouting({ actionId: spec.id, spec, settings: waived, context });
+        expect(waivedDecision.required).toBe(false);
+        expect(waivedDecision.uiConfirmationRequired).toBeUndefined();
       }
     }
   });

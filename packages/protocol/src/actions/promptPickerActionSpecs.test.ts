@@ -20,9 +20,11 @@ describe('mounted prompt and device message-pin Actions', () => {
     const spec = getActionSpec(actionId);
     const context = { surface: 'ui', authority: 'present_user' } as const;
     const settings = normalizeActionsSettingsV1({});
-    expect(resolveActionApprovalRouting({ actionId, spec, context, settings }).required).toBe(false);
+    const direct = resolveActionApprovalRouting({ actionId, spec, context, settings });
+    expect(direct.required).toBe(false);
+    expect(direct.uiConfirmationRequired).toBeUndefined();
     expect(resolveActionApprovalRouting({ actionId, spec, context, settings: normalizeActionsSettingsV1({ v: 1,
-      actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } }) }).required).toBe(true);
+      actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } }) })).toMatchObject({ required: false, uiConfirmationRequired: true });
     expect(resolveActionApprovalRouting({ actionId, spec, context: { surface: 'agent', authority: 'account_automation' }, settings }).required).toBe(true);
   });
   it('admits a pin read without automation approval while pin mutations retain review', async () => {
@@ -46,7 +48,8 @@ describe('mounted prompt and device message-pin Actions', () => {
     expect(PUBLIC_ACTION_INPUT_SCHEMAS[actionId].safeParse(request.input).success).toBe(true);
     expect(PUBLIC_ACTION_OUTPUT_SCHEMAS[actionId].safeParse(request.result).success).toBe(true);
     expect(spec.inputSchema.safeParse({ ...request.input, unexpected: true }).success).toBe(false);
-    const clientActionExecute: NonNullable<ActionExecutorDeps['clientActionExecute']> = async invocation => {
+    // The mounted client is the boundary; the host-private execute callbacks never cross its wire.
+    const clientActionExecute: NonNullable<ActionExecutorDeps['clientActionExecute']> = async ({ execute: _execute, executeChild: _executeChild, ...invocation }) => {
       const wire = UiActionDispatchRequestV1Schema.parse({ v: 1, ...invocation, context: { surface: invocation.context.surface, authority: invocation.context.authority } });
       return parseClientActionDispatchResult(wire.actionId, { v: 1, execution: { ok: true, result: request.result } })!;
     };
