@@ -214,7 +214,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         const workbench = await createRegisteredWorkbenchFixture([savedQuery], {
             queryViewers: ['chart-viewer', 'refused'],
             connectionViewers: ['chart-viewer'],
-        }, true);
+        }, [{ period: '2026-12-09', total: 4 }, { period: '2026-12-10', total: 2 }]);
         const resource = kit.registration('resources', ANALYTICS_VIEW_DOCUMENT_ID);
         if (!resource) throw new Error('The saved-view document is unavailable');
         let saved: { header: Record<string, unknown>; body: string } | undefined;

@@ -470,7 +470,9 @@ export async function sendEmailNotification(request: NotificationSendRequest, co
   const connection = await readEmailNotificationConnection(selected.data.connectionId, context);
   if (!connection) return { ...identity, status: 'failed', code: 'notification_connection_unavailable' };
   const result = await deliverEmailHostMessage({ ...connection, endpoint: selected.data.endpoint,
-    ...(selected.data.newThread ? { newThread: selected.data.newThread } : {}), deliveryKey: request.deliveryId,
+    // The mail is about this notification; the saved subject only stands in when it has no title.
+    ...(selected.data.newThread ? { newThread: { ...selected.data.newThread, subject: request.title || selected.data.newThread.subject } } : {}),
+    deliveryKey: request.deliveryId,
     content: { text: [request.title, request.body].filter(Boolean).join('\n') }, linkPreviewPolicy: 'suppress' }, context,
   { ...(request.html === undefined ? {} : { html: request.html }),
     ...(request.attachments === undefined ? {} : { attachments: request.attachments }) });

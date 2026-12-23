@@ -45,6 +45,7 @@ describe('email core with an external contributed raw transport', () => {
       expect(f.submissions).toHaveLength(1);
       const message = await simpleParser(Buffer.from(f.submissions[0]!.mimeBase64, 'base64'));
       expect(message.to).toMatchObject({ value: [{ address: 'alice@example.com' }] });
+      expect(message.subject).toBe('App needs attention');
       expect(message.text).toContain('App needs attention\nA saved health check failed.');
     } finally { await f.dispose(); }
   });

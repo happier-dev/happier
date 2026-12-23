@@ -30,7 +30,7 @@ export const sourceRefusalCode = 'collection_unavailable';
 export async function createRegisteredWorkbenchFixture(
     refs: readonly SavedDatabaseQueryRefV1[],
     grants: { queryViewers: readonly string[]; connectionViewers: readonly string[] },
-    series = false,
+    series?: readonly Readonly<{ period: string; total: number }>[],
 ) {
     const ownerAccountId = refs[0]!.ownerAccountId;
     const connectionRef = { ownerAccountId, connectionId: 'orders-db' };
@@ -43,9 +43,13 @@ export async function createRegisteredWorkbenchFixture(
     for (const ref of refs) {
         await queryRows.put({ rowId: ref.rowId, body: {
             ...ref, queryId: 'orders', label: 'Recent orders', connectionRef,
-            sql: series ? 'SELECT period, total FROM daily_orders ORDER BY period' : `SELECT ? AS status, id AS "Order" FROM orders
+            sql: series ? `SELECT period, total FROM daily_orders
+                  WHERE unixepoch(period) * 1000 >= ? AND unixepoch(period) * 1000 < ? ORDER BY period` : `SELECT ? AS status, id AS "Order" FROM orders
                   WHERE CAST(substr(id, 3) AS INTEGER) BETWEEN ? AND ? ORDER BY id`,
-            parameters: series ? [] : [
+            parameters: series ? [
+                { name: 'from', defaultValue: { type: 'integer', value: '0' } },
+                { name: 'to', defaultValue: { type: 'integer', value: String(Date.UTC(2100, 0, 1)) } },
+            ] : [
                 { name: 'status', defaultValue: { type: 'text', value: 'all' } },
                 { name: 'from', defaultValue: { type: 'integer', value: '1' } },
                 { name: 'to', defaultValue: { type: 'integer', value: '4096' } },
@@ -72,7 +76,7 @@ export async function createRegisteredWorkbenchFixture(
         `);
         if (series) database.exec(`
             CREATE TABLE daily_orders (period DATE NOT NULL, total INTEGER NOT NULL);
-            INSERT INTO daily_orders VALUES ('2026-12-09', 4), ('2026-12-10', 2);
+            INSERT INTO daily_orders VALUES ${series.map(({ period, total }) => `('${period}', ${total})`).join(', ')};
         `);
     } finally { database.close(); }
 
