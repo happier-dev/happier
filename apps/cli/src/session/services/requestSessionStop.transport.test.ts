@@ -59,6 +59,8 @@ import type { RpcHandler } from '@/api/rpc/types';
 import { MACHINE_SESSION_STOP_RPC_SCOPES } from '@/rpc/handlers/actionSpecRpcRegistration';
 import { registerSessionLifecycleRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { handleActionsCommand } from '@/cli/commands/actions';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 
 const boundary = vi.hoisted(() => ({
   socket: null as unknown, mode: 'timeout', connections: 0, stopAcknowledgement: undefined as unknown,
@@ -290,6 +292,8 @@ describe('requestSessionStop machine transport', () => {
       // Mirror the relay's existing finite forwarding deadline, not a caller-owned timer.
       if (boundary.mode === 'timeout') setTimeout(() => callback?.({ ok: false, error: 'RPC call timeout' }), 30_000);
       if (boundary.mode === 'stopped') callback?.(stopped);
+      if (boundary.mode === 'signal_incomplete') callback?.({ ok: true, result: await socketRpcCodec.encodeResponse(content,
+        { status: 'incomplete', reason: 'runner_signal_incomplete', effectAttempted: true }, decoded.callId) });
       if (boundary.mode === 'retirement_failed') callback?.({ ok: true, result: await socketRpcCodec.encodeResponse(content,
         { status: 'incomplete', reason: 'terminal_control_serviceability_retirement_failed', effectAttempted: true,
           failureCause: { phase: 'stop.plain_control_serviceability_retirement', errorClass: 'Error', errorCode: null, httpStatus: 503 } }, decoded.callId) });
@@ -808,6 +812,28 @@ describe('requestSessionStop machine transport', () => {
     await expect(result).resolves.toMatchObject({ ok: true, sessionId, stopped: false, effectAttempted: true,
       failureCause: { phase: 'stop.plain_control_serviceability_retirement', errorClass: 'Error', errorCode: null, httpStatus: 503 },
       stopOutcome: { status: 'stopped_cleanup_incomplete', reason: 'terminal_control_serviceability_retirement_failed' } });
+  });
+
+  it('exits 1 with the Machine Stop reason when the runner signal is incomplete', async () => {
+    boundary.mode = 'signal_incomplete';
+    const output = captureStdoutJsonOutput<unknown>();
+    const executor = createDeleteExecutor();
+    const priorExitCode = process.exitCode;
+    try {
+      const command = handleActionsCommand(['invoke', 'session.stop', '--input-json', JSON.stringify({ sessionId }), '--yes', '--json'], {
+        readCredentialsFn: async () => ({ ...credentials, credentialProvenance: 'stored_session' }),
+        createExecutorFn: () => ({ ...executor, resolveSessionTarget: async id => ({ ok: true, sessionId: id }) }),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await command;
+      expect(output.json(), output.chunks.join('')).toMatchObject({ ok: false, kind: 'actions_invoke', error: {
+        code: 'session_stop_unconfirmed', effectAttempted: true,
+        details: { sessionId, stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'runner_signal_incomplete' } },
+      } });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = priorExitCode;
+    }
   });
 
   it.each(['owner_rpc', 'read_account_currentness'] as const)(

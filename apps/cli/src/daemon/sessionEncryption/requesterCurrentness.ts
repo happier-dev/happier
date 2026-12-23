@@ -1,4 +1,4 @@
-import { parseActionExecuteFailure, readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, projectActionFailureCauseV1, readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PluginError, isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
@@ -67,11 +67,12 @@ export function projectRequesterHomeReadFailure(error: unknown): unknown {
   const classification = classifyServerEndpointError(error);
   if (unavailableActionRead || classification.retryable) {
     const code = 'project_requester_home_unavailable';
+    const cause = projectActionFailureCauseV1(error, 'requester.home_read');
     return new PluginError({ code, retryable: true,
       message: 'Requester Home is temporarily unavailable. Retry when it is available.',
       failureCause: failure?.failureCause ?? {
-        phase: 'requester.home_read', errorClass: 'Error', errorCode: code,
-        httpStatus: classification.statusCode ?? null,
+        ...cause, errorCode: cause.errorCode ?? (unavailableActionRead ? 'server_unreachable' : code),
+        httpStatus: cause.httpStatus ?? classification.statusCode ?? null,
         nativeErrorReason: unavailableActionRead && classification.kind === 'protocol_error'
           ? 'server_unreachable' : classification.kind,
       } });

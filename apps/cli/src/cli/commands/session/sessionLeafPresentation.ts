@@ -150,6 +150,19 @@ export const SESSION_UNARCHIVE_PRESENTATION = archivePresentation(ACTION_CLI_ENV
 
 export const SESSION_STOP_PRESENTATION: ActionCliPresentation = {
   envelopeKind: fixedEnvelopeKind(ACTION_CLI_ENVELOPE_KINDS['session.stop']),
+  classifyResult: (payload) => {
+    const result = SessionStopResultSchema.safeParse(payload);
+    if (!result.success || result.data.stopped || result.data.stopOutcome?.status !== 'physical_stop_unconfirmed') return null;
+    const { sessionId, stopOutcome, failureCause, effectAttempted, processFailure, holdFailure, holdRecorded } = result.data;
+    return {
+      errorCode: 'session_stop_unconfirmed',
+      errorMessage: `stop could not be confirmed (${stopOutcome.reason})`,
+      details: { sessionId, stopOutcome, ...(processFailure ? { processFailure } : {}),
+        ...(holdFailure ? { holdFailure, holdRecorded } : {}) },
+      ...(failureCause ? { failureCause } : {}),
+      ...(effectAttempted !== undefined ? { effectAttempted } : {}),
+    };
+  },
   presentSuccess: async (payload, context) => {
     const result = SessionStopResultSchema.parse(payload);
     if (context.json) {

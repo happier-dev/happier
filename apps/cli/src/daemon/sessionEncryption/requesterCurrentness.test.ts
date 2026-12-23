@@ -13,14 +13,14 @@ import { emptyConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/conn
 import { createAccountSettingsConnectedAccountSecrets } from '../connectedServices/qualifiedConnectedAccountDaemonPersistence';
 
 it.each([
-  [{ response: { status: 503 } }, 'server_error', 503],
-  [{ code: 'ETIMEDOUT' }, 'timeout', null],
-  [{ code: 'ECONNREFUSED' }, 'network', null],
-  [{ ok: false, errorCode: 'server_unreachable' }, 'server_unreachable', null],
-] as const)('retains the safe classification of a failed Home read (%j)', (error, reason, status) => {
+  [{ response: { status: 503 } }, 'server_error', 503, 'project_requester_home_unavailable'],
+  [{ code: 'ETIMEDOUT' }, 'timeout', null, 'ETIMEDOUT'],
+  [{ code: 'ECONNREFUSED' }, 'network', null, 'ECONNREFUSED'],
+  [{ ok: false, errorCode: 'server_unreachable' }, 'server_unreachable', null, 'server_unreachable'],
+] as const)('retains the safe classification of a failed Home read (%j)', (error, reason, status, code) => {
   expect(projectRequesterHomeReadFailure(error)).toMatchObject({
     code: 'project_requester_home_unavailable', retryable: true,
-    data: { failureCause: { nativeErrorReason: reason, httpStatus: status } },
+    data: { failureCause: { phase: 'requester.home_read', errorCode: code, nativeErrorReason: reason, httpStatus: status } },
   });
 });
 
