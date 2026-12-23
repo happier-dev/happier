@@ -24,6 +24,7 @@ import { EncryptionCache } from '@/sync/encryption/encryptionCache';
 import { SecretBoxEncryption, type Decryptor, type Encryptor } from '@/sync/encryption/encryptor';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { flushActivityUpdates, handleSocketUpdate, handleUpdateContainer } from './socket';
+import { ActivityUpdateAccumulator } from '@/sync/engine/activity/activityUpdateAccumulator';
 import { sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
 import { projectUiSessionRuntimeAwareness } from '@/sync/domains/session/attention/runtimePresentation';
 import { SESSION_LIST_DOCUMENT_ADMISSION } from '@/sync/domains/session/sessionDocumentAdmission';
@@ -630,6 +631,32 @@ describe('socket update handling: plaintext update-session', () => {
                 activeAt: 150,
             }),
         ]);
+    });
+
+    it.each([[1_990], [2_040]])('shows a Session online again when its host died and a new one took over (Home facts written at %i)', async (writtenAt) => {
+        vi.useFakeTimers();
+        const serverId = String(getActiveServerSnapshot().serverId ?? '').trim();
+        const session = { ...buildSession('s_host_replaced'), serverId, updatedAt: 900, activeAt: 1_000 };
+        const applySessions = storage.getState().applySessions;
+        applySessions([session]);
+        markSessionSurfaceVisible(session.id);
+        const accumulator = new ActivityUpdateAccumulator((updates, options) =>
+            flushActivityUpdates({ updates, applySessions, ...options }), 500, sessionRuntimeObservations);
+        // The Home sends each change as a durable update first, stamped when it is written, then as activity.
+        const receive = async (active: boolean, activeAt: number, createdAt: number) => {
+            await handleUpdateContainer({ ...buildBaseParams({ applySessions }), sourceServerId: serverId,
+                updateData: { id: `u_${createdAt}`, seq: createdAt, createdAt,
+                    body: { t: 'update-session', id: session.id, active, activeAt } } });
+            socketApplyFrame.flushNow();
+            accumulator.addUpdate({ type: 'activity', id: session.id, active, activeAt, thinking: false }, { sourceServerId: serverId });
+            await vi.advanceTimersByTimeAsync(600);
+        };
+        await receive(false, 1_000, 1_500);
+        expect(storage.getState().sessions[session.id]).toMatchObject({ active: false, presence: 1_000 });
+
+        await receive(true, 2_000, writtenAt);
+
+        expect(storage.getState().sessions[session.id]).toMatchObject({ active: true, presence: 'online' });
     });
 
     it('orders thinking resurrection against the full-publication witness', async () => {

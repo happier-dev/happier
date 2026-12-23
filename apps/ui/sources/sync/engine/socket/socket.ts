@@ -436,10 +436,10 @@ function shouldApplyActivityPatch(
     }
     // Equal timestamps cannot let a delayed working heartbeat undo a published stop.
     const isThinkingResurrection = patch.thinking === true && current.thinking !== true;
-    const publicationUpdatedAt = readSessionFullPublicationUpdatedAt(current);
-    return isThinkingResurrection
-        ? patch.activeAt > publicationUpdatedAt
-        : patch.activeAt >= publicationUpdatedAt;
+    if (isThinkingResurrection) return patch.activeAt > readSessionFullPublicationUpdatedAt(current);
+    // `activeAt` alone orders attachment: each new host gets a later one, a close keeps it. The Home writes
+    // its durable update after that time, so `updatedAt` would refuse every host that just came online.
+    return current.active ? patch.activeAt >= current.activeAt : patch.activeAt > current.activeAt;
 }
 
 function shouldApplyActivityRenderablePatch(
