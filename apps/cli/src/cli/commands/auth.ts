@@ -146,8 +146,9 @@ export async function handleAuthCliCommand(context: CommandContext): Promise<voi
         code: homeUnavailable ? 'AUTH_WAIT_HOME_UNAVAILABLE'
           : readGuestAuthErrorCode(diagnostic.code) ?? (phase === 'wait' ? 'AUTH_WAIT_FAILED' : 'AUTH_REQUEST_FAILED'),
         category,
-        // This refusal's text is the CLI's own next step, never Home or credential data.
-        ...(signInRefusal ? { message: signInRefusal.message } : {}),
+        // These texts are the CLI's own next step, never Home or credential data.
+        ...(signInRefusal ? { message: signInRefusal.message }
+          : diagnostic.code === 'HOME_TOO_OLD' ? { message: diagnostic.message } : {}),
         ...(carrierFailure ? { carrierFailure } : {}),
         ...(diagnostic.status !== undefined ? { status: diagnostic.status } : {}),
         ...(diagnostic.serverCode !== undefined ? { serverCode: diagnostic.serverCode } : {}),
