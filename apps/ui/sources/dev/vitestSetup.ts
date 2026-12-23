@@ -3,7 +3,7 @@ import { testResetsForTests } from './vitestTestResets';
 import '@/boot/configureZodLocale';
 import './vitestDomTextEncoding';
 import './vitestDomBlob';
-import './vitestDomStyle';
+import { ignoreIndexedStyleWrites } from './vitestDomStyle';
 import * as React from 'react';
 import { afterAll, afterEach, beforeEach, TestRunner, vi } from 'vitest';
 
@@ -20,6 +20,8 @@ import {
     hasBundledPluginUiArtifactsConsumer,
     loadBundledPluginUiArtifacts,
 } from '@/sync/domains/plugins/availability/bundledPluginUiArtifactsLoader';
+
+afterAll(ignoreIndexedStyleWrites(globalThis));
 
 // Native lists and frame-deferred controls need the same timer-backed platform
 // boundary in every Node suite, before their modules or effects can schedule work.
