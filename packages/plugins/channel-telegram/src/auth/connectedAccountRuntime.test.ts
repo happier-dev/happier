@@ -82,7 +82,10 @@ describe('Telegram connected account runtime', () => {
     expect(stored.get('token')).toBe('123:bot-token');
   });
 
-  it('rejects an invalid bot token instead of storing it', async () => {
+  it.each([
+    ['a revoked token', 401, 'Unauthorized'],
+    ['text that is no token', 404, 'Not Found'],
+  ])('rejects %s instead of storing it', async (_case, status, description) => {
     const mode = telegramConnectedAccountRuntime.authentication.modes['bot-token'];
     if (!mode || mode.kind !== 'manual') throw new Error('Expected the Telegram manual authentication mode');
     const stored = new Map<string, string>();
@@ -92,9 +95,9 @@ describe('Telegram connected account runtime', () => {
         async request() {
           return jsonResponse({
             ok: false,
-            error_code: 401,
-            description: 'Unauthorized',
-          }, 401);
+            error_code: status,
+            description,
+          }, status);
         },
       },
       attemptCredentials: {

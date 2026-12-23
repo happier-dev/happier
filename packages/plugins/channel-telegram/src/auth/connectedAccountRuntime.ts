@@ -51,14 +51,14 @@ async function confirmTelegramBot(
   if (result.kind === 'notReady' && result.reason === 'credentialInvalid') {
     return {
       status: 'rejected',
-      diagnostic: diagnostic('telegram_bot_token_rejected', 'Telegram rejected the bot token.'),
+      diagnostic: diagnostic('telegram_bot_token_rejected', "Telegram didn't accept this bot token. Copy it again from @BotFather."),
     };
   }
   return {
     status: 'unavailable',
     diagnostic: diagnostic(
       'telegram_bot_identity_unavailable',
-      'Telegram bot identity could not be confirmed.',
+      "Telegram couldn't confirm this bot. Try again in a moment.",
     ),
   };
 }

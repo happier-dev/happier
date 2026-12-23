@@ -236,7 +236,8 @@ function mapReadFailure(envelope: Exclude<ReturnType<typeof parseBotApiEnvelope>
   if (envelope.errorCode === 409) {
     return { kind: 'providerConflict', diagnostic: envelope.description };
   }
-  if (envelope.errorCode === 401) {
+  // Telegram answers 404 when the token in the address isn't one of its tokens at all.
+  if (envelope.errorCode === 401 || envelope.errorCode === 404) {
     return { kind: 'notReady', reason: 'credentialInvalid', diagnostic: envelope.description };
   }
   if (envelope.errorCode === 403) {

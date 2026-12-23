@@ -27,12 +27,12 @@ function probeFailure(failure: DiscordApiFailure): DiscordBotProbeFailure {
   if (failure.reason === 'credentialInvalid') {
     return {
       status: 'rejected',
-      diagnostic: diagnostic('discord_bot_token_rejected', 'Discord rejected the bot token.'),
+      diagnostic: diagnostic('discord_bot_token_rejected', "Discord didn't accept this bot token. Copy it again from your application's Bot page."),
     };
   }
   return {
     status: 'unavailable',
-    diagnostic: diagnostic('discord_bot_identity_unavailable', 'Discord bot identity could not be confirmed.'),
+    diagnostic: diagnostic('discord_bot_identity_unavailable', "Discord couldn't confirm this bot. Try again in a moment."),
   };
 }
 
