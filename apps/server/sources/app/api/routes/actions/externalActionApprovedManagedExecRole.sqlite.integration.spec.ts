@@ -4,8 +4,10 @@ import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol';
-import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
+import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
   bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
@@ -16,7 +18,6 @@ import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerE
 import { managedQb56Input } from '@/app/api/routes/actions/managedQb56Input.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { createExternalActionAuthorizedRequestHeaders } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 
 // A guest who may run commands on a managed Machine asks to run one; Allow is new admission, so the guest's current
 // access to that managed Machine decides it again at the replay's root verification. Running work carries no mark
@@ -73,8 +74,14 @@ it('refuses the replay of an allowed managed exec once its guest lost Can manage
     const replay = async (marked: boolean) => {
       const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(MANAGED_EXEC_ACTION_ID_V1);
       const body = { v: 1, ...(root.binding.admittedMachineRole ? { admittedMachineRole: root.binding.admittedMachineRole } : {}) };
-      const headers = createExternalActionAuthorizedRequestHeaders({ authorization: root, effectActionId: MANAGED_EXEC_ACTION_ID_V1, target,
-        installationId: controller.installationId, method: 'POST', path, body, privateKey: keys.secretKey });
+      const headers = {
+        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: MANAGED_EXEC_ACTION_ID_V1,
+        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+          effectActionId: MANAGED_EXEC_ACTION_ID_V1, target, installationId: controller.installationId,
+          requestId: root.binding.requestId, method: 'POST', path, body, privateKey: keys.secretKey }),
+      };
       return await app.inject({ method: 'POST', url: path, payload: body,
         headers: { ...headers, ...(marked ? { [APPROVED_ASK_REPLAY_VERIFY_HEADER_V1]: '1' } : {}) } });
     };
