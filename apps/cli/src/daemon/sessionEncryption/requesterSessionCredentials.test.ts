@@ -2021,8 +2021,7 @@ describe('requester Session lifecycle custody', () => {
       expect(ownerRead, JSON.stringify({ ownerRead, paths: host.requests.slice(before).map(request => request.path) })).toMatchObject({ status: 'ready', overrides: { reviewer: { instructionsOverride: roleInstructionsFromTextV1(instructions) } } });
       expect(reply, JSON.stringify({ reply, catalogReadsDuringStart: after - before }))
         .toMatchObject({ runId: expect.any(String) });
-      expect((await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, {}) as { runs: unknown[] }).runs)
-        .toEqual([expect.objectContaining({ intent: 'review' })]);
+      // The ephemeral Run is reaped once the fixture runtime ends it, so the proof is the prompt it received, below.
       // The bounded Run provisions and prompts its native runtime after the start reply.
       const runId = (reply as { runId: string }).runId;
       await vi.waitFor(async () => {
