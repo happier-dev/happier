@@ -62,6 +62,7 @@ export type VoiceConversationToolBarrier = Readonly<{
     calls: readonly VoiceRealtimeToolCallV1[];
     signal?: AbortSignal | null;
     turnOrigin?: SpokenActionTurnOrigin;
+    personTurnSeq?: number;
   }>): Promise<Readonly<{ status: 'submitted' | 'cancelled' | 'failed' }>>;
   /** Terminal response/attempt cancellation. */
   cancel(responseId: string): void;
