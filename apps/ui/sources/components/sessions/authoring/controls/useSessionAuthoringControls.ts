@@ -25,6 +25,7 @@ import { buildExtendedContextModelControl } from '@/sync/domains/models/extended
 import {
     findModelOptionForEffectiveModelId,
     getModelOptionsForSession,
+    readObservedSessionModelOption,
     resolveSessionModelLabel,
     supportsFreeformModelSelectionForSession,
     type ModelOption,
@@ -374,9 +375,12 @@ export function useSessionAuthoringControls(
         metadata,
     ]);
 
-    const selectedModelForControls = React.useMemo(() => (
-        findModelOptionForEffectiveModelId(modelOptions, effectiveModelPolicy.selectedModelId)
-    ), [effectiveModelPolicy.selectedModelId, modelOptions]);
+    const selectedModelForControls = React.useMemo(() => {
+        const modelId = effectiveModelPolicy.selectedModelId;
+        const offered = findModelOptionForEffectiveModelId(modelOptions, modelId);
+        if (offered?.modelOptions?.length || input.sessionActive !== true) return offered;
+        return readObservedSessionModelOption(agentId, composerOptionsInput, modelId) ?? offered;
+    }, [agentId, composerOptionsInput, effectiveModelPolicy.selectedModelId, input.sessionActive, modelOptions]);
 
     const selectedModelOptionControls = React.useMemo(() => {
         const baseControls = canChangeConfigOption && selectedModelForControls?.modelOptions?.length

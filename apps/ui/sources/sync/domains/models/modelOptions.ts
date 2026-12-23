@@ -173,24 +173,39 @@ function isPreflightListCurrentForTarget(params: Readonly<{
     return Boolean(preflightTargetKey) && preflightTargetKey === currentTargetKey;
 }
 
+function projectModelOption(model: PreflightModelList['availableModels'][number]): ModelOption | null {
+    const value = typeof model?.id === 'string' ? model.id : '';
+    const label = typeof model?.name === 'string' ? model.name : '';
+    if (!value.trim() || !label.trim()) return null;
+    const extendedContextModelId = readExtendedContextModelId(model.extendedContextModelId);
+    return {
+        value,
+        label,
+        description: typeof model.description === 'string' ? model.description : '',
+        ...(model.searchRank === undefined ? {} : { searchRank: model.searchRank }),
+        ...(model.upstreamRef ? { upstreamRef: model.upstreamRef } : {}),
+        ...(extendedContextModelId ? { extendedContextModelId } : {}),
+        ...(Array.isArray(model.modelOptions) && model.modelOptions.length > 0 ? { modelOptions: model.modelOptions } : {}),
+    };
+}
+
+/** The Agent's current model is available for display even without an offered catalog. */
+export function readObservedSessionModelOption(
+    agentType: AgentType,
+    metadata: ComposerOptionsInputV1 | null | undefined,
+    modelId: string | null | undefined,
+): ModelOption | null {
+    const state = readSessionModelsState(metadata);
+    if (!isSessionModelCatalogForAgent(state, agentType) || state.currentModelId !== modelId) return null;
+    const model = state.availableModels?.find(candidate => candidate.id === modelId);
+    return model ? projectModelOption(model) : null;
+}
+
 export function getModelOptionsForPreflightModelList(list: PreflightModelList): readonly ModelOption[] {
-    const dynamic = (list.availableModels ?? [])
-        .flatMap((m) => {
-            const value = typeof m?.id === 'string' ? m.id : '';
-            const label = typeof m?.name === 'string' ? m.name : '';
-            if (!value.trim() || !label.trim()) return [];
-            return [{
-                value,
-                label,
-                description: typeof m.description === 'string' ? m.description : '',
-                ...(m.searchRank === undefined ? {} : { searchRank: m.searchRank }),
-                ...(m.upstreamRef ? { upstreamRef: m.upstreamRef } : {}),
-                ...(readExtendedContextModelId(m.extendedContextModelId)
-                    ? { extendedContextModelId: readExtendedContextModelId(m.extendedContextModelId) }
-                    : {}),
-                ...(Array.isArray(m.modelOptions) && m.modelOptions.length > 0 ? { modelOptions: m.modelOptions } : {}),
-            }];
-        });
+    const dynamic = (list.availableModels ?? []).flatMap(model => {
+        const option = projectModelOption(model);
+        return option ? [option] : [];
+    });
 
     const withDefault: ModelOption[] = [
         { value: 'default', label: getModelLabel('default'), description: '' },
@@ -458,7 +473,8 @@ export function resolveSessionModelLabel(
     modelId: string | null | undefined,
 ): string | null {
     const option = findModelOptionForEffectiveModelId(getModelOptionsForSession(agentType, metadata), modelId);
-    return option?.label.trim() ? option.label : null;
+    if (option?.label.trim() && option.label !== option.value) return option.label;
+    return readObservedSessionModelOption(agentType, metadata, modelId)?.label ?? option?.label.trim() ?? null;
 }
 
 export function resolveCanonicalModelOptionId<T extends Readonly<{

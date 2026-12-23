@@ -6,8 +6,6 @@ import type {
 import { PI_PROVIDER_ID } from '../providerBinding.js';
 import { normalizePiThinkingLevel } from '../../protocol/thinking.js';
 
-type PiThinkingEffort = 'low' | 'medium' | 'high' | 'xhigh';
-
 function readString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
@@ -18,12 +16,8 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
     : null;
 }
 
-function normalizeThinkingEffort(value: unknown): PiThinkingEffort {
-  const normalized = readString(value)?.toLowerCase();
-  if (normalized === 'low' || normalized === 'medium' || normalized === 'high' || normalized === 'xhigh') {
-    return normalized;
-  }
-  return normalized === 'max' ? 'xhigh' : 'medium';
+function normalizeThinkingEffort(value: unknown) {
+  return readString(value)?.toLowerCase() === 'max' ? 'xhigh' : normalizePiThinkingLevel(value);
 }
 
 export function qualifyPiModelId(providerRaw: unknown, modelIdRaw: unknown, providerModelId?: string): string | null {
@@ -70,6 +64,8 @@ export function createPiModelCatalogEntry(params: Readonly<{
         type: 'select',
         currentValue: normalizeThinkingEffort(params.thinkingEffort),
         options: [
+          { value: 'off', name: 'Off' },
+          { value: 'minimal', name: 'Minimal' },
           { value: 'low', name: 'Low' },
           { value: 'medium', name: 'Medium' },
           { value: 'high', name: 'High' },
@@ -93,7 +89,7 @@ export function buildPiRuntimeModelsSnapshot(params: Readonly<{
   const currentModelId = qualifyPiModelId(current?.provider, current?.id, params.providerModelId);
   const thinkingEffort = normalizeThinkingEffort(state?.thinkingLevel);
   const previousModels = params.previous?.models;
-  let models = previousModels ?? null;
+  let models = params.previous?.observedAt === 0 ? null : previousModels ?? null;
   if (params.availableModels !== undefined) {
     const available = readRecord(params.availableModels);
     if (!Array.isArray(available?.models)) return null;
@@ -110,7 +106,7 @@ export function buildPiRuntimeModelsSnapshot(params: Readonly<{
         label: model.label,
         rank: model.rank,
         supportsThinking: model.reasoning === true,
-        thinkingEffort,
+        thinkingEffort: qualifyPiModelId(model.provider, model.id, params.providerModelId) === currentModelId ? thinkingEffort : null,
       });
       if (!entry) return [];
       const previous = previousById.get(entry.id);
@@ -125,17 +121,33 @@ export function buildPiRuntimeModelsSnapshot(params: Readonly<{
     // State refreshes update the normalized catalog, without re-reading the native observation.
     models = models.map((model) => {
       const thinking = model.modelOptions?.[0];
-      return !thinking || thinking.currentValue === thinkingEffort ? model : {
+      const currentValue = model.id === currentModelId ? thinkingEffort : null;
+      return !thinking || thinking.currentValue === currentValue ? model : {
         ...model,
-        modelOptions: [{ ...thinking, currentValue: thinkingEffort }],
+        modelOptions: [{ ...thinking, currentValue }],
       };
     });
+  } else if (currentModelId) {
+    const currentModel = createPiModelCatalogEntry({
+      providerModelId: params.providerModelId,
+      provider: current?.provider,
+      modelId: current?.id,
+      name: current?.name,
+      supportsThinking: current?.reasoning === true || (current?.reasoning !== false && thinkingEffort !== null && thinkingEffort !== 'off'),
+      thinkingEffort,
+    });
+    const previous = previousModels?.[0];
+    if (currentModel) {
+      models = [previous && previous.id === currentModel.id && previous.name === currentModel.name
+        && previous.modelOptions?.[0]?.currentValue === currentModel.modelOptions?.[0]?.currentValue
+        && Boolean(previous.modelOptions) === Boolean(currentModel.modelOptions) ? previous : currentModel];
+    }
   }
   if (models && previousModels && models.length === previousModels.length
     && models.every((model, index) => model === previousModels[index])) {
     models = previousModels;
   }
-  const observedAt = params.observedAt ?? params.previous?.observedAt;
+  const observedAt = params.observedAt ?? params.previous?.observedAt ?? (currentModelId ? 0 : undefined);
   const effort = params.providerConnectionId && currentModelId && currentModelId === params.providerModelId
     ? { modelId: currentModelId, providerConnectionId: params.providerConnectionId,
       value: normalizePiThinkingLevel(state?.thinkingLevel) }
@@ -151,7 +163,7 @@ export function buildPiRuntimeModelsSnapshot(params: Readonly<{
     models,
     // Registry refresh and configured auth establish candidates, not account entitlement.
     catalogConfidence: 'account_unverified',
-    ...(currentModelId ? { currentModelId } : {}),
+    ...(currentModelId ? { currentModelId, currentModelEvidence: 'provider_observed' as const } : {}),
     ...(observedAt !== undefined ? { observedAt } : {}),
     ...(effort ? { currentReasoningEffort: effort } : {}),
   };

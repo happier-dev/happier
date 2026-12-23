@@ -47,6 +47,35 @@ describe('useSessionAuthoringControls session modes', () => {
         await hook.unmount();
     });
 
+    it('shows the reported effort and title when only the running model is known', async () => {
+        const modelId = 'vendor/current-model';
+        const hook = await renderHook(() => useSessionAuthoringControls(modeInput({
+            agentId: 'pi',
+            canChangeModel: true,
+            canChangeConfigOption: true,
+            sessionActive: true,
+            modelMode: modelId,
+            metadata: {
+                path: '/tmp', host: 'test-host', flavor: 'pi',
+                sessionModelsV1: { v: 1, agentId: 'pi', updatedAt: 0, currentModelId: modelId, availableModels: [{
+                    id: modelId, name: 'Current model', modelOptions: [{
+                        id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: 'high',
+                        options: [{ value: 'high', name: 'High' }, { value: 'low', name: 'Low' }],
+                    }],
+                }] },
+                sessionConfigOptionOverridesV1: { v: 1, updatedAt: 2, overrides: {
+                    reasoning_effort: { value: 'low', updatedAt: 2 },
+                } },
+            },
+            modelOptionsOverride: [{ value: 'default', label: 'Default', description: '' }],
+        })));
+        expect(hook.getCurrent().selectedEffortLabel).toBe('High');
+        expect(hook.getCurrent().selectedModelLabel).toBe('Current model');
+        expect(hook.getCurrent().selectedModelOptionControls?.[0]?.isPending).toBe(true);
+        expect(hook.getCurrent().modelOptions.map(option => option.value)).toEqual(['default']);
+        await hook.unmount();
+    });
+
     it('renders unresolved retained Agent targets without claiming an applied model', async () => {
         for (const agentId of ['custom-acp', '', 'bad:target']) {
             const hook = await renderHook(() => useSessionAuthoringControls(modeInput({

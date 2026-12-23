@@ -292,13 +292,15 @@ describe('createNativeAgentSessionPublications', () => {
     const disposeNativeSource = vi.fn();
     const binding = publications.services.models.bind({
       read: () => ({
-        ...(unverified ? { catalogConfidence: 'account_unverified' as const, observedAt: 0 } : {}),
+        ...(unverified ? { catalogConfidence: 'account_unverified' as const, observedAt: 20 } : {}),
         currentModelId: 'native-current',
+        currentModelEvidence: 'provider_observed',
         models: [
           {
             id: 'native-current',
             name: 'Native current',
           },
+          { id: 'vendor/private-option', name: 'Private option' },
         ],
       }),
       subscribe: () => ({
@@ -310,7 +312,11 @@ describe('createNativeAgentSessionPublications', () => {
     expect(metadata.sessionModelsV1).toMatchObject({
       agentId: 'qwen',
       currentModelId: 'native-current',
-      availableModels: unverified ? [] : [{ id: 'native-current', name: 'Native current' }],
+      updatedAt: unverified ? 0 : expect.any(Number),
+      availableModels: [
+        { id: 'native-current', name: 'Native current' },
+        ...(!unverified ? [{ id: 'vendor/private-option', name: 'Private option' }] : []),
+      ],
     });
     expect(updateMetadata).toHaveBeenCalled();
     expect(onMetadata).toHaveBeenCalledOnce();

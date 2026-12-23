@@ -36,7 +36,7 @@ describe('createPiSessionModelsSource', () => {
     now = 200;
     source.observeCatalog(catalog());
     expect(source.read().observedAt).toBe(200);
-    expect(source.read().models).toBe(original.models);
+    expect(source.read().models).toBe(withCurrentModel.models);
     expect(first).toHaveLength(4);
     source.observeCatalog(catalog('Renamed A'));
     expect(source.read().models?.[0]?.name).toBe('Renamed A');
@@ -71,7 +71,11 @@ describe('createPiSessionModelsSource', () => {
       onError: () => undefined,
     });
     await source.refresh();
-    expect(source.read()).toEqual({ models: null, currentModelId: 'openai/current', catalogConfidence: 'account_unverified' });
+    expect(source.read()).toMatchObject({
+      models: [{ id: 'openai/current', modelOptions: [{ id: 'reasoning_effort', currentValue: 'high' }] }],
+      currentModelId: 'openai/current', currentModelEvidence: 'provider_observed',
+      catalogConfidence: 'account_unverified', observedAt: 0,
+    });
     source.dispose();
   });
 

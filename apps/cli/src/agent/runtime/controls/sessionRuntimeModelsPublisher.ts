@@ -173,7 +173,7 @@ function mergeState(params: Readonly<{
   return {
     v: 1,
     agentId: params.agentId,
-    updatedAt: params.runtime.observedAt === 0 ? params.base?.updatedAt ?? 0 : params.observedAt,
+    updatedAt: params.runtime.observedAt === 0 ? (preserveBaseCatalog ? params.base?.updatedAt ?? 0 : 0) : params.observedAt,
     currentModelId,
     availableModels,
     ...(params.previous?.activeSelectionV1

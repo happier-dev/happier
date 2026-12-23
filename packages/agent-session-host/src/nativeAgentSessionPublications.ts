@@ -128,10 +128,15 @@ export function createNativeAgentSessionPublications<
       },
     });
   };
-  const modelPublication = createCatalogPublication<AgentSessionModelsSnapshot>(Object.freeze({ models: null }), (snapshot) => projectAgentSessionModelsSnapshot({
-    ...snapshot,
-    models: isProviderSourceModelCatalogConfidenceUsable(snapshot.catalogConfidence) ? snapshot.models : [],
-  }));
+  const modelPublication = createCatalogPublication<AgentSessionModelsSnapshot>(Object.freeze({ models: null }), (snapshot) => {
+    if (isProviderSourceModelCatalogConfidenceUsable(snapshot.catalogConfidence)) {
+      return projectAgentSessionModelsSnapshot(snapshot);
+    }
+    const observed = snapshot.currentModelEvidence === 'provider_observed'
+      || snapshot.currentModelEvidence === 'provider_selection_committed';
+    const current = observed ? snapshot.models?.find(model => model.id === snapshot.currentModelId) : undefined;
+    return projectAgentSessionModelsSnapshot({ ...snapshot, observedAt: 0, models: current ? [current] : [] });
+  });
   const modePublication = createCatalogPublication<AgentSessionModesSnapshot>(Object.freeze({ modes: null }), (snapshot) => Object.freeze({
     modes: snapshot.modes,
     ...(snapshot.observedAt === undefined ? {} : { observedAt: snapshot.observedAt }),
