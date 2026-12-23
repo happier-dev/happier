@@ -75,7 +75,7 @@ describe('createActionToolExecutorBridge', () => {
     if (!spawn) throw new Error('Missing Voice Session creation tool');
     const schema = zodSchemaToJsonSchemaObject(spawn.meta.inputSchema, { target: 'draft-7' });
     expect(schema.properties).not.toHaveProperty('newSession');
-    expect(schema.required).not.toContain('agentTarget');
+    expect(schema.required ?? []).not.toContain('agentTarget');
   });
 
   it('keeps the visible unavailable-check notice beside the native Action result', async () => {
@@ -199,8 +199,6 @@ describe('createActionToolExecutorBridge', () => {
       languageIntelligenceQuery: async args => { queries.push(args); return { status: 'loading' }; },
       languageIntelligenceRestart: async args => { queries.push(args); return { status: 'unavailable', reason: 'session_unavailable' }; },
       approvalsCreate: async ({ request }) => { approvals.push(ApprovalRequestSchema.parse(request)); return { artifactId: 'scoped-edit' }; },
-      approvalsWaitForDecision: async ({ request }) => ({ decision: 'reject', request }),
-      approvalsUpdate: async () => ({ ok: true }),
     });
     const bridge = createActionToolExecutorBridge({ executor: {
       execute: (id, input, context) => executor.execute(id, input, { ...context, serverId: 'home', runtimeAccountId: 'account' }),
@@ -240,11 +238,13 @@ describe('createActionToolExecutorBridge', () => {
       .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
     const files = [{ path: target.path, expectedHash: 'a'.repeat(64), edits: [] }];
     for (const actionId of ['code.rename.apply', 'code.file.rename.apply'] as const) {
-      expect(await dispatch(actionId, { ...target, files })).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+      expect(await dispatch(actionId, { ...target, files })).toMatchObject({ ok: true,
+        result: { kind: 'approval_request_created', artifactId: 'scoped-edit' } });
     }
     const operation = { kind: 'codeAction', expectedHash: 'a'.repeat(64), action: { serverId: 'server', title: 'Fix',
       range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, files, hasCommand: false } };
-    expect(await dispatch('code.codeAction.apply', { ...target, operation })).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+    expect(await dispatch('code.codeAction.apply', { ...target, operation })).toMatchObject({ ok: true,
+      result: { kind: 'approval_request_created', artifactId: 'scoped-edit' } });
     expect(approvals).toMatchObject([
       { actionId: 'code.rename.apply', actionArgs: { machineId: 'session-machine', rootPath: '/session/repo', ...target, files } },
       { actionId: 'code.file.rename.apply', actionArgs: { machineId: 'session-machine', rootPath: '/session/repo', ...target, files } },
@@ -267,8 +267,6 @@ describe('createActionToolExecutorBridge', () => {
       workspaceFilesReplacePreview: async input => { requests.push(input); return { ok: true, files: [], skipped: { notText: 0 }, hasMore: false, coverage: 'complete' }; },
       machineProcessesAction: async ({ input }) => { requests.push(input); return { row: null }; },
       approvalsCreate: async ({ request }) => { approval = ApprovalRequestSchema.parse(request); return { artifactId: 'replace-approval' }; },
-      approvalsWaitForDecision: async ({ request }) => ({ decision: 'reject', request }),
-      approvalsUpdate: async () => ({ ok: true }),
     });
     const bridge = createActionToolExecutorBridge({ surface: 'agent', defaultSessionMachineId: 'session-machine',
       defaultSessionRootPath: '/session/repo', executor: {
@@ -290,7 +288,10 @@ describe('createActionToolExecutorBridge', () => {
     const operation = { kind: 'replace', matcher: { query: 'before', replacement: 'after' }, files: [{ path: 'a.ts', expectedHash: 'a'.repeat(64) }] };
     const result = await bridge.executeActionByToolName('action_execute', { actionId: 'workspace.files.replace', input: { operation } }, 'session',
       { actionRequestId: 'scoped-replace' });
-    expect(result, result.ok ? 'unexpected effect' : result.errorCode).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true,
+      result: { kind: 'approval_request_created', artifactId: 'replace-approval' } });
+    // The agent gets the request; nothing changes before a person decides.
+    expect(requests).toHaveLength(3);
     expect(approval).toMatchObject({ actionId: 'workspace.files.replace', actionArgs: { machineId: 'session-machine', rootPath: '/session/repo', operation } });
   });
 
@@ -298,6 +299,7 @@ describe('createActionToolExecutorBridge', () => {
     const approvals: unknown[] = [];
     const executor = createActionExecutor({
       ...createCliActionDeps({ token: 'test-token', sessionId: 'invoking-session', mode: 'plain', ctx: null }),
+      readActionApprovalProfileId: async () => undefined,
       // Artifact persistence is the external boundary; discovery, binding,
       // validation, approval policy and the request producer remain real.
       approvalsCreate: async ({ request }) => {
@@ -328,6 +330,7 @@ describe('createActionToolExecutorBridge', () => {
     const executor = createActionExecutor({
     readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"session.list": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...createCliActionDeps({ token: 'test-token', sessionId: 'lead', mode: 'plain', ctx: null }),
+      readActionApprovalProfileId: async () => undefined,
       sessionList,
 
     });
@@ -361,6 +364,7 @@ describe('createActionToolExecutorBridge', () => {
       readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings,
         approvalWaivedSurfaces: { 'session.list': Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces } }),
       ...createCliActionDeps({ token: 'test-token', sessionId: 'lead', mode: 'plain', ctx: null }),
+      readActionApprovalProfileId: async () => undefined,
       sessionList,
     });
     const bridge = createActionToolExecutorBridge({ surface: 'agent', executor, isActionEnabled: () => true });
@@ -369,7 +373,7 @@ describe('createActionToolExecutorBridge', () => {
     expect(sessionList).not.toHaveBeenCalled();
   });
 
-  it('defaults normal agent listing to the led subtree and retains an explicitly restricted corpus', async () => {
+  it('lists the requester\'s Sessions for an agent and retains an explicitly restricted corpus', async () => {
     // The list port is the authenticated server HTTP boundary; the bridge and executor stay real.
     const sessionList = vi.fn(async () => markSessionListQueryResultV1({
       sessions: [], nextCursor: null, hasNext: false,
@@ -378,13 +382,17 @@ describe('createActionToolExecutorBridge', () => {
     const executor = createActionExecutor({
     readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"session.list": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...createCliActionDeps({ token: 'test-token', sessionId: 'lead', mode: 'plain', ctx: null }),
+      readActionApprovalProfileId: async () => undefined,
       sessionList,
 
     });
     const bridge = createActionToolExecutorBridge({ surface: 'agent', executor });
     const result = await bridge.executeActionByToolName('action_execute', { actionId: 'session.list', input: {} }, 'lead');
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-    expect(sessionList).toHaveBeenCalledWith(expect.objectContaining({ query: expect.objectContaining({ underSessionId: 'lead' }) }));
+    // The Home answers with the Sessions this person may open; only a named subtree narrows them.
+    expect(sessionList).toHaveBeenCalledTimes(1);
+    expect(sessionList).not.toHaveBeenCalledWith(expect.objectContaining({
+      query: expect.objectContaining({ underSessionId: expect.anything() }) }));
     const restricted = createActionToolExecutorBridge({
       surface: 'agent', executor, resolveSessionListAccess: () => 'current_session',
     });
@@ -403,6 +411,7 @@ describe('createActionToolExecutorBridge', () => {
     const executor = createActionExecutor({
     readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"session.list": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...createCliActionDeps({ token: 'test-token', sessionId: 'lead', mode: 'plain', ctx: null }),
+      readActionApprovalProfileId: async () => undefined,
       sessionList,
 
     });
@@ -445,11 +454,13 @@ describe('createActionToolExecutorBridge', () => {
     const executor = createActionExecutor({
     readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"session.board.get": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...createCliActionDeps({ token: 'test-token', sessionId: 'session-1', mode: 'plain', ctx: null }),
+      readActionApprovalProfileId: async () => undefined,
       sessionBoardAction,
 
     });
     const bridge = createActionToolExecutorBridge({
       surface: 'agent',
+      resolveSessionListAccess: () => 'current_session',
       executor: {
         execute: (actionId, input, context) => executor.execute(actionId, input, {
           ...context,
@@ -780,7 +791,7 @@ describe('createActionToolExecutorBridge', () => {
         runClass: 'bounded',
         ioMode: 'request_response',
       },
-    }, 'sess-1')).resolves.toEqual({ ok: true, result: {} });
+    }, 'sess-1')).resolves.toEqual({ ok: true, result: { ok: true } });
 
     expect(calls).toEqual([
       expect.objectContaining({

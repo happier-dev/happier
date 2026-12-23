@@ -78,7 +78,7 @@ describe('callBuiltInHappierTool plugin tools', () => {
         token: 'token',
         encryption: {
           type: 'legacy',
-          secret: new Uint8Array([1, 2, 3, 4]),
+          secret: new Uint8Array(32).fill(1),
         },
       },
       sessionId: 'sess-1',

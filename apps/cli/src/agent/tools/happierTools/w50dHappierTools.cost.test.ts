@@ -28,18 +28,18 @@ afterEach(() => {
 function buildPluginCatalog(count: number): readonly ProjectedPluginToolCatalogEntry[] {
   const entries: ProjectedPluginToolCatalogEntry[] = [];
   for (let i = 0; i < count; i += 1) {
-    entries.push({
+    entries.push(Object.freeze({
       toolId: `w50d.plugin/tool-${i}`,
       name: `w50d_plugin_tool_${i}`,
       actionId: `w50d.plugin/actions/tool-${i}`,
       title: `W50D Tool ${i}`,
       description: `Synthetic tool ${i}`,
-      surfaces: ['agent', 'mcp'],
+      surfaces: Object.freeze(['agent', 'mcp'] as const),
       inputSchema: { type: 'object', properties: { value: { type: 'string' } } },
       safety: 'safe',
       toolExposure: { agent: 'direct', mcp: 'direct' },
       expectedContributorOccurrenceId: `occ-${i}`,
-    });
+    }));
   }
   return Object.freeze(entries);
 }

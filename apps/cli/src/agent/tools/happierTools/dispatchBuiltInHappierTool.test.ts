@@ -610,8 +610,8 @@ describe('built-in Happier tools', () => {
     const executeActionByToolName = vi.fn(async () => ok({ unreachable: true }));
 
     const result = await dispatchBuiltInHappierTool({
-      toolName: 'search_conversations',
-      args: { query: { q: 'needle' } },
+      toolName: 'desktop_displays_list',
+      args: {},
       sessionId: 'sess-1',
       surface: 'cli',
       deps: {

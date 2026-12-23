@@ -35,7 +35,7 @@ describe('Session Machine defaults through the agent tool surface', () => {
         return { state: 'reporting', sample: null, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
       },
     });
-    const bridge = (machineId?: string) => createActionToolExecutorBridge({ surface,
+    const bridge = (machineId?: string) => createActionToolExecutorBridge({ surface, requiredDirectActionIds: ['machines.vitals.get'],
       defaultSessionMachineId: machineId, executor,
     });
     for (const toolName of surface === 'agent' ? ['action_execute', 'machines_vitals_get'] : ['action_execute']) {

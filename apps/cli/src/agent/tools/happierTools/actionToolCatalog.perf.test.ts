@@ -12,18 +12,18 @@ import { createActionToolExecutorBridge } from './createActionToolExecutorBridge
 function buildPluginCatalog(count: number): readonly ProjectedPluginToolCatalogEntry[] {
   const entries: ProjectedPluginToolCatalogEntry[] = [];
   for (let i = 0; i < count; i += 1) {
-    entries.push({
+    entries.push(Object.freeze({
       toolId: `perf.plugin/tool-${i}`,
       name: `perf_plugin_tool_${i}`,
       actionId: `perf.plugin/actions/tool-${i}`,
       title: `Perf Tool ${i}`,
       description: `Synthetic plugin tool ${i}`,
-      surfaces: ['agent', 'mcp'],
+      surfaces: Object.freeze(['agent', 'mcp'] as const),
       inputSchema: { type: 'object', properties: { value: { type: 'string' } } },
       safety: 'safe',
       toolExposure: { agent: 'direct', mcp: 'direct' },
       expectedContributorOccurrenceId: `occ-${i}`,
-    });
+    }));
   }
   return Object.freeze(entries);
 }

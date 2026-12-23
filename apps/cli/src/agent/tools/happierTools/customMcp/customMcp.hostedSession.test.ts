@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SdkErrorCode } from '@/mcp/sdk/server';
 import { runAddedHostedSession, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { probeMcpStdioServerTools } from '@/mcp/servers/probeMcpStdioServerTools';
 import { callResolvedCustomHappierTool } from './callResolvedCustomHappierTool';
@@ -96,7 +97,7 @@ describe('custom MCP hosted Session environment', () => {
           const config = { command: process.execPath, args: ['-e',
             `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'started');\n${server}`] };
           await expect(probeMcpStdioServerTools({ config })).rejects.toMatchObject({ code: 'mcp_tool_catalog_unavailable' });
-          await expect(declaredToolNames()).rejects.toMatchObject({ code: -32000 });
+          await expect(declaredToolNames()).rejects.toMatchObject({ code: SdkErrorCode.ConnectionClosed });
           await expect(access(marker)).rejects.toMatchObject({ code: 'ENOENT' });
           return;
         }

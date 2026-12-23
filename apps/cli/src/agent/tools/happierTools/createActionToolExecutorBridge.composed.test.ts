@@ -8,13 +8,27 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createActionToolExecutorBridge } from './createActionToolExecutorBridge';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createBotTemplateActionExecuteV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
 import { projectBotTemplateArtifactHeaderV1, type BotTemplateReleaseV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SessionCreationTargetPreparationRequestV1Schema, SessionCreationTargetPreparationResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
+
+// The Machine transport boundary: the only request these cases send answers that the chosen folder exists.
+vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>(),
+  callExactMachineRpc: async ({ method, request }: { method: string; request: unknown }) => {
+    if (method !== RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) throw new Error(`Unexpected Machine request: ${method}`);
+    const { directory } = SessionCreationTargetPreparationRequestV1Schema.parse(request);
+    if (directory.kind !== 'path') throw new Error('Expected a Session folder path');
+    return SessionCreationTargetPreparationResultV1Schema.parse({ ok: true, directory: directory.path, directoryKind: 'path',
+      directoryCreationRequired: false, checkout: null });
+  },
+}));
 
 describe('createActionToolExecutorBridge composed host policy', () => {
   it.each([
@@ -34,7 +48,7 @@ describe('createActionToolExecutorBridge composed host policy', () => {
     let policy = SessionAgentSpawnPolicyV1StrictSchema.parse({ machineReach: { kind: 'own_machine' } });
     const bridge = createActionToolExecutorBridge({ surface: 'agent',
       executor: { execute: (id, operands, context) => executor.execute(id, operands, {
-        ...context, actionCaller: caller,
+        ...context, actionCaller: caller, machineDriveReach: policy.machineReach,
         actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
         agentStartContext: { caller, baseline: { machineId: 'source-machine', directory: '/repo' },
           ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'read-only' },
@@ -170,6 +184,8 @@ describe('createActionToolExecutorBridge composed host policy', () => {
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
     app.get('/v1/account/entity-rows/acp', async () => ({ status: 'present', revision: 1,
       content: { t: 'plain', v: { v: 1, definitions: [] } } }));
+    // The caller's stored record says whether a paused Bot still may start work.
+    app.get('/v2/sessions/:sessionId', async () => ({ session: createSessionRecordFixture({ id: 'live-host' }) }));
     const restoreHttp = installAxiosFastifyAdapter({ app, origin: resolveServerHttpBaseUrl() });
     const approvals: unknown[] = [];
     const spawn = vi.fn(async () => { throw new Error('Unapproved child must not start'); });
@@ -180,6 +196,9 @@ describe('createActionToolExecutorBridge composed host policy', () => {
       rawSession: { path: '/repo/current', machineId: 'live-machine', workDepth: 0 },
       getCurrentSessionMetadata: () => ({ path: '/repo/current', machineId: 'live-machine', permissionMode: 'read-only' }),
       getCurrentSessionBackendTarget: () => ({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }),
+      // A running Session knows the model it applied; a child on the same Agent inherits it.
+      getCurrentAppliedChildSelection: () => ({ status: 'applied', modelId: 'live-model', connectedServices: null,
+        backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }),
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings, allowEnvironmentOverride: false }),
       readRoleSources: createRoleSourceReaderV1({}),
       sessionSpawnDirectTargetTransport: { machineId: 'live-machine',

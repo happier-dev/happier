@@ -153,7 +153,7 @@ describe('session-bound Action tool context', () => {
             DaemonLocalServicePublicPreviewRevokeRequestV1Schema.parse(config?.data);
             returnedSnapshot = LocalServicePublicPreviewSnapshotV1Schema.parse({ ...snapshot,
               exposures: [{ ...exposure, state: 'revoked', revokedAt: 3_000 }] });
-            return { data: { ok: true } };
+            return { data: { protocolVersion: 1, snapshot: returnedSnapshot } };
           },
         } });
       const featureGate = createLocalServicesDaemonFeatureGate({ env: {}, resolveServerFeaturesSnapshot: () => ({

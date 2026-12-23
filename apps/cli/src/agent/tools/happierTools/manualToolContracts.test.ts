@@ -117,6 +117,7 @@ describe('normalizeExecutionRunStartToolInput', () => {
       sessionId: 'sess_mcp_1',
       args: {
         intent: 'delegate',
+        instructions: 'Inspect the change.',
         backendTarget: { kind: 'builtInAgent', agentId: 'pi' },
         connectedServices: 'native',
       },

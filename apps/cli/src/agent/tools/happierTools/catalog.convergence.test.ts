@@ -27,7 +27,7 @@ describe('Happier built-in tool catalog convergence', () => {
 
   it.each([
     { name: 'execution_run_start', actionId: 'execution.run.start', surface: 'cli' },
-    { name: 'plugins_reload', actionId: 'plugins.reload', surface: 'agent' },
+    { name: 'session_tasks_set', actionId: 'session.tasks.set', surface: 'agent' },
   ] as const)('keeps $name Action-backed and withdraws it when its canonical policy disables it', ({ name, actionId, surface }) => {
     const registry = createResolvedContributionRegistry({ agents: [] });
     const enabledTools = listBuiltInHappierTools({
@@ -59,7 +59,8 @@ describe('HAPPIER_BUILT_IN_TOOLS', () => {
     for (const spec of backedSpecs) {
       const tool = byName.get(String(spec.bindings?.mcpToolName).trim());
       expect(tool?.actionId, spec.id).toBe(spec.id);
-      expect(tool?.inputSchema, spec.id).toBe(spec.inputSchema);
+      // An Action may ask an Agent for less than it accepts from a person.
+      expect(tool?.inputSchema, spec.id).toBe(spec.surfaceBindings?.mcp?.inputSchema ?? spec.inputSchema);
     }
     expect(new Set(HAPPIER_BUILT_IN_TOOL_NAMES).size).toBe(HAPPIER_BUILT_IN_TOOL_NAMES.length);
   });
@@ -123,8 +124,9 @@ describe('HAPPIER_BUILT_IN_TOOLS', () => {
       expect(directMcpToolNames.has(spec.bindings?.mcpToolName ?? ''), actionId).toBe(false);
     }
     for (const actionId of ['localServices.actions.copyUrl'] as const) {
+      // Reachable through action_execute; no tool name is made up for it.
       const spec = getActionSpec(actionId);
-      expect(spec.surfaces.mcp).toBe(false);
+      expect(spec.surfaces.mcp).toBe(true);
       expect(spec.bindings?.mcpToolName).toBeUndefined();
       const name = spec.bindings?.mcpToolName ?? actionId.replaceAll('.', '_');
       expect(mcpToolNames.has(name)).toBe(false);
@@ -139,7 +141,7 @@ describe('HAPPIER_BUILT_IN_TOOLS', () => {
       }
     }
     const navigate = getActionSpec('browser.navigate');
-    expect(navigate.surfaces.mcp).toBe(false);
+    expect(navigate.surfaces.mcp).toBe(true);
     expect(navigate.bindings?.mcpToolName).toBeUndefined();
     expect(directMcpToolNames.has('browser_navigate')).toBe(false);
     expect(mcpToolNames.has('browser_navigate')).toBe(false);

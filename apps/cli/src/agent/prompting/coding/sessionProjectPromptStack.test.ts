@@ -60,7 +60,7 @@ it('inherits the selected Project Design System after the Artifact head advances
   const attachment = { purpose: 'design_system', ref: { kind: 'design_system', artifactId: 'system', serverId },
     revision: { kind: 'published', bodyVersion: 1 } };
   vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, canManage: false, source: {
-    id: 'source', revision: 2, name: 'Design Source', audience: [], createdByAccountId: 'publisher', attachments: [attachment],
+    id: 'source', revision: 2, name: 'Design Source', owner: { kind: 'account', accountId: 'publisher' }, audience: [], createdByAccountId: 'publisher', attachments: [attachment],
     repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'owner/repo', cloneUrl: 'https://github.com/owner/repo.git', visibility: 'public' }, protocol: 'https' },
   } } });
@@ -193,7 +193,7 @@ it('uses only current Source context for a Source-backed Project and retains the
     { key: workspaceKey, revision: 1, content: { t: 'plain', v: { key: workspaceKey, value: workspace } } },
     { key: organizationKey, revision: 1, content: { t: 'plain', v: { key: organizationKey, value: { promptStack: [entry('personal')] } } } },
   ]);
-  const source = { id: 'source', revision: 2, name: 'Current Source', createdByAccountId: 'account', audience: [],
+  const source = { id: 'source', revision: 2, name: 'Current Source', owner: { kind: 'account', accountId: 'account' }, createdByAccountId: 'account', audience: [],
     repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'owner/repo', cloneUrl: 'https://github.com/owner/repo.git', visibility: 'public' }, protocol: 'https' } };
   const sourceRead = vi.spyOn(axios, 'request').mockResolvedValueOnce({ status: 200, data: { ok: true, canManage: false, source: {

@@ -203,12 +203,8 @@ describe('callBuiltInHappierTool', () => {
       sessionId: 'sess-1',
       toolName: 'action_execute',
       args: {
-        actionId: 'browser.navigate',
-        input: {
-          sessionId: 'sess-1',
-          browserViewId: 'browser-view-1',
-          url: 'https://example.test/',
-        },
+        actionId: 'devices.simulator.list',
+        input: { sessionId: 'sess-1' },
       },
     });
 

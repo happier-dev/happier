@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { readCatalogEntriesSnapshot } from '@/agent/catalog/registry';
 
 import { buildSessionTranscriptRetrievalInvocation } from './buildSessionTranscriptRetrievalInvocation';
-import type { AgentToolsDelivery } from './resolveAgentToolsDelivery';
+import type { ResolvedCatalogEntry } from '@/plugins/projection/registry/types';
 
 /**
  * The replay seed tells the target Agent how to read the history it could not
@@ -16,7 +16,7 @@ describe('buildSessionTranscriptRetrievalInvocation', () => {
   const base = { sessionId: 'sess_1', directory: '/home/u/project' };
 
   /** The entry the caller admitted; only its declared delivery decides the form. */
-  const agent = (agentId: string, toolDelivery: AgentToolsDelivery) => ({
+  const agent = (agentId: string, toolDelivery: ResolvedCatalogEntry['toolDelivery']) => ({
     agentId,
     agentCatalogEntry: { ...readCatalogEntriesSnapshot().claude!, id: agentId, toolDelivery },
   });
@@ -87,7 +87,7 @@ describe('buildSessionTranscriptRetrievalInvocation', () => {
   it('renders nothing for an Agent the host hands no Happier tools', () => {
     // Both runtime channels are gated on this same catalog declaration, so a
     // pointer would name a tool this Agent was never given.
-    expect(buildSessionTranscriptRetrievalInvocation({ ...base, ...agent('antigravity', 'unsupported') })).toBeNull();
+    expect(buildSessionTranscriptRetrievalInvocation({ ...base, ...agent('antigravity', undefined) })).toBeNull();
   });
 
   it('renders nothing without a session to point at', () => {

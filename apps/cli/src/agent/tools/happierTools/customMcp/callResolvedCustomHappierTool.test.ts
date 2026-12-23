@@ -19,8 +19,8 @@ vi.mock('@modelcontextprotocol/client', () => ({
       return await connectMock(transport);
     }
 
-    async callTool(request: unknown, resultSchema?: unknown, options?: unknown) {
-      return await callToolMock(request, resultSchema, options);
+    async callTool(request: unknown, options?: unknown) {
+      return await callToolMock(request, options);
     }
 
     async close() {
@@ -29,6 +29,14 @@ vi.mock('@modelcontextprotocol/client', () => ({
     }
   },
 }));
+
+// The transport asks the real process for its protocol first; an older server refuses that method.
+const DISCOVERY_REFUSING_SERVER = `
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method } = JSON.parse(line);
+  if (method === 'server/discover') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } }) + '\\n');
+});
+`;
 
 describe('callResolvedCustomHappierTool', () => {
   const envKeys = [
@@ -65,7 +73,7 @@ describe('callResolvedCustomHappierTool', () => {
       args: {},
       operationContext,
       mcpServers: {
-        qa_marker_stdio_20260306: { command: process.execPath, args: ['-e', 'process.stdin.resume()'] },
+        qa_marker_stdio_20260306: { command: process.execPath, args: ['-e', DISCOVERY_REFUSING_SERVER] },
       },
       processEnv: { PATH: '/usr/bin' },
     });
@@ -76,10 +84,9 @@ describe('callResolvedCustomHappierTool', () => {
     });
     expect(callToolMock).toHaveBeenCalledWith(
       { name: 'get_marker', arguments: {} },
-      undefined,
       expect.objectContaining({ timeout: expect.any(Number) }),
     );
-    const requestOptions = callToolMock.mock.calls[0]?.[2] as { timeout?: unknown } | undefined;
+    const requestOptions = callToolMock.mock.calls[0]?.[1] as { timeout?: unknown } | undefined;
     expect(typeof requestOptions?.timeout).toBe('number');
     expect(requestOptions?.timeout).toBeGreaterThan(60_000);
     expect(closeMock).toHaveBeenCalledTimes(1);
@@ -99,7 +106,7 @@ describe('callResolvedCustomHappierTool', () => {
       args: { runId: 'run_123', timeoutSeconds: 120 },
       operationContext,
       mcpServers: {
-        qa_marker_stdio_20260306: { command: process.execPath, args: ['-e', 'process.stdin.resume()'] },
+        qa_marker_stdio_20260306: { command: process.execPath, args: ['-e', DISCOVERY_REFUSING_SERVER] },
       },
       processEnv: {
         PATH: '/usr/bin',
@@ -108,7 +115,6 @@ describe('callResolvedCustomHappierTool', () => {
 
     expect(callToolMock).toHaveBeenCalledWith(
       { name: 'execution_run_wait', arguments: { runId: 'run_123', timeoutSeconds: 120 } },
-      undefined,
       expect.objectContaining({ timeout: 165_000 }),
     );
   });

@@ -75,7 +75,7 @@ describe('isSessionAgentToolAvailable', () => {
       await post('Profiler.enable');
       await post('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
       await post('Profiler.takePreciseCoverage');
-      isSessionAgentToolAvailable({ toolName: 'session_compact', accountSettings: {} });
+      isSessionAgentToolAvailable({ toolName: 'session_tasks_set', accountSettings: {} });
       const coverage = await post<{ result: Array<{ functions: Array<{ functionName: string; ranges: Array<{ count: number }> }> }> }>('Profiler.takePreciseCoverage');
       const evaluated = coverage.result.flatMap(script => script.functions)
         .filter(fn => fn.functionName === 'isDirectManualToolAvailable')
