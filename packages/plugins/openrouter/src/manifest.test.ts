@@ -105,7 +105,7 @@ describe('OpenRouter plugin manifest', () => {
       hostAccess: { required: [{ capability: 'network', scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://openrouter.ai' }], methods: ['GET'] } }], optional: [] },
       contributes: {
         providers: [{ id: 'openrouter' }],
-        connectedAccountDescriptors: [{ id: 'openrouter-api-key', authentication: { modes: [{ id: 'token', directExport: expect.any(Object) }] } }],
+        connectedAccountDescriptors: [{ id: 'openrouter-api-key', authentication: { modes: [{ id: 'token', credentialFieldKeys: { token: 'token' }, directExport: expect.any(Object) }] } }],
       },
     });
   });

@@ -857,7 +857,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         await screen.unmount();
     });
 
-    it.each(['queued native attempt', 'Account-direct save'] as const)('submits manual Saved Secret references through the real Action and %s', async path => {
+    it.each(['queued native attempt', 'Account-direct save', 'a key its service cannot link'] as const)('submits manual Saved Secret references through the real Action and %s', async path => {
         const { SavedSecretCatalogEntryV1Schema } = await import('@happier-dev/protocol/account/settings/savedSecretCatalogV1');
         const { refreshSavedSecretCatalog } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
         const ref = formatSharedSavedSecretRefV1('manual-key');
@@ -894,6 +894,9 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 capabilities: { connectedServices: { credentialDelete: { revisionGuard: true }, qualifiedAccounts: { protocolVersion: 4 } } } });
             primeServerFeaturesSnapshot({ serverId: account.home.id, snapshot: { status: 'ready', features } });
         } else {
+            if (path === 'queued native attempt') installDescription({ ...described, descriptor: { ...described.descriptor, authentication: {
+                defaultModeId: 'manual', modes: [{ ...authentication.modes[0], credentialFieldKeys: { token: 'token' } }],
+            } } });
             handleAuthentication = command => command.operation === 'submitManual'
                 ? { status: 'connected', attemptId: 'attempt-1', account: { service, accountId: 'saved-secret-account' } }
                 : { status: 'awaitingManual', attemptId: 'attempt-1' };
@@ -905,10 +908,15 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 panel={{ intent: { kind: 'add' }, modeId: 'manual', onConnected, onCancel,
                     onMachineRequirementChange: machineDemand }} />
         </InjectedAuthProvider></ModalProvider>);
-        if (path === 'queued native attempt') {
+        if (path !== 'Account-direct save') {
             await vi.waitFor(() => expect(machineDemand.mock.lastCall?.[0]).toBe(true));
         }
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token')).not.toBeNull());
+        if (path === 'a key its service cannot link') {
+            // The sign-in would be refused, so the form only takes a new key.
+            expect(screen.findHostByTestId('connected-account-manual:mode:saved')).toBeNull();
+            return;
+        }
         await screen.pressByTestIdAsync('connected-account-manual:mode:saved');
         await vi.waitFor(() => expect(screen.findAllByTestId('connected-account-manual:token:choose')
             .find(node => typeof node.props.accessibilityLabel === 'string')?.props.disabled, screen.getTextContent()).toBe(false));

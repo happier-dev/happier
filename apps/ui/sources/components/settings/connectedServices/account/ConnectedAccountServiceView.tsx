@@ -124,7 +124,7 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
 import { resolveConnectedServiceRegistryEntryDisplayName } from '../model/resolveConnectedServiceDisplayName';
 import { ConnectedServiceMark } from '../ConnectedServiceMark';
 import { getConnectedAccountAuthentication, type ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
-import { isAccountDirectConnectedAccountModeV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { isAccountDirectConnectedAccountModeV1, listConnectedAccountSecretCredentialKeysV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { resolveAccountDirectSaveTarget } from './accountDirectSaveTarget';
 import { randomUUID } from '@/platform/randomUUID';
 import { rankConnectedAccountSetupModes, resolveConnectedAccountSetupMode } from '../setup/rankConnectedAccountSetupModes';
@@ -1900,7 +1900,9 @@ const ConnectedAccountServiceController = React.memo(
                     localize={localizeServiceText}
                     fields={activeMode.fields}
                     initialDraft={submittedManualDraftRef.current ?? undefined}
-                    accountLifetime={(!accountDirectMode || panelIntent?.kind === 'add') && 'scope' in accountLifetime ? accountLifetime : undefined}
+                    // Without it the form takes a new key only: a sign-in accepts a saved key just for the fields its service links.
+                    accountLifetime={(!accountDirectMode || panelIntent?.kind === 'add') && 'scope' in accountLifetime
+                        && listConnectedAccountSecretCredentialKeysV1(activeMode).size > 0 ? accountLifetime : undefined}
                     configuration={combinesManualConfiguration && activeMode.configuration
                         && (!attempt || configuration || combinedDraftSubmitted) ? {
                             fields: activeMode.configuration.fields,

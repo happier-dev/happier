@@ -33,6 +33,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
           setup: { url: OPENROUTER_PROVIDER_CONTRIBUTION.credential.keyUrl, checklist: ['Create an inference API key in OpenRouter.'] },
           fields: [{ id: 'token', title: 'API key', secret: true, schema: { type: 'string', minLength: 1 } }],
+          credentialFieldKeys: { token: 'token' },
         }] },
       },
       runtime: connectedApiKey.runtime,
