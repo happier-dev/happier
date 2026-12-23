@@ -8,7 +8,8 @@ import { useReviewCreationAudience, type ReviewStartProjectSubject } from '@/com
 import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { ContextualStartComposerBody, useContextualStartComposer, useContextualStartParticipantSourceFromDiscovery, type ContextualStartSource } from '@/components/sessions/authoring/ContextualStartComposer';
 import { useExecutableParticipantDiscovery, type ExecutableParticipantDiscovery } from '@/components/discussions/useExecutableParticipantSections';
-import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import type { AuthoredAgentParticipantSelectionV1, ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import { sameParticipantStartAs, useParticipantStartAsSources, type ParticipantStartAsSources } from '@/components/sessions/authoring/useParticipantStartAs';
 import { ReviewChangeTypeSchema, reviewReviewerIdForSelectionV1, type ReviewChangeType } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ReviewEngineInventory } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ScmComparisonSourceSchema } from '@happier-dev/protocol/scm/comparison';
@@ -28,7 +29,8 @@ import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLau
 import { type readReviewLauncherCostConsents, readReviewLauncherReviewers, readReviewLauncherSteps, readReviewInventoryItemForReviewer, updateReviewLauncherStepInput, selectReviewLauncherEngines } from './reviewLauncherSelection';
 import { presentReviewLauncherReviewer, readReviewLauncherReviewerReason, type ReviewLauncherInheritedModel } from './reviewLauncherReviewerPresentation';
 
-const ADMISSIBLE = { who: ['newAgent', 'engine', 'session', 'bot', 'person'], machine: 'fixed', folder: 'fixed' } as const;
+const ADMISSIBLE = { who: ['role', 'preset', 'newAgent', 'engine', 'session', 'bot', 'person'], machine: 'fixed', folder: 'fixed' } as const;
+const AUTHORED_REVIEWERS = ['role', 'preset'] as const;
 
 type Props = Readonly<{
     input: Record<string, unknown>;
@@ -91,6 +93,21 @@ function readReviewBaseCommit(input: Record<string, unknown>): string | null {
 }
 
 type ParticipantDiscoverySnapshot = Readonly<{ owner: ServerAccountScopeLifetime; value: ExecutableParticipantDiscovery }>;
+type Placement = AuthoredAgentParticipantSelectionV1['placement'];
+type ChoiceDiscoverySnapshot = Readonly<{ owner: ServerAccountScopeLifetime; machineId: string; sources: ParticipantStartAsSources }>;
+
+function ReviewStartAsDiscovery(props: Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    machineId: string;
+    onChange: (snapshot: ChoiceDiscoverySnapshot) => void;
+}>) {
+    const { lifetime, machineId, onChange } = props;
+    const sources = useParticipantStartAsSources(lifetime, machineId);
+    React.useLayoutEffect(() => {
+        onChange({ owner: readServerAccountScopeOwnerLifetime(lifetime), machineId, sources });
+    }, [lifetime, machineId, onChange, sources]);
+    return null;
+}
 
 /** Only this leaf subscribes to the Home corpus; publishing it leaves the authored steps mounted. */
 const ReviewParticipantDiscovery = React.memo(function ReviewParticipantDiscovery(props: Readonly<{
@@ -119,10 +136,19 @@ export function ReviewStartBody(props: Props) {
     const update = React.useCallback((next: typeof steps) => onChange(previous => ({ ...previous, steps: next, reviewers: next[0]?.reviewers ?? [] })), [onChange]);
     const [whoDemanded, setWhoDemanded] = React.useState(true);
     const [participantSnapshot, setParticipantSnapshot] = React.useState<ParticipantDiscoverySnapshot | null>(null);
+    const [choiceSnapshot, setChoiceSnapshot] = React.useState<ChoiceDiscoverySnapshot | null>(null);
     const accountLifetime = props.source.where?.accountLifetime;
     // A new Review previews the Team audience its Project gets; a further round keeps the Review's admitted audience.
     const whereTarget = props.source.where?.target;
-    const whereMachineId = whereTarget && isWorkflowProjectTarget(whereTarget) ? whereTarget.machineId : null;
+    const project = whereTarget && isWorkflowProjectTarget(whereTarget) ? whereTarget : null;
+    const whereMachineId = project?.machineId ?? null;
+    const directory = project?.directory;
+    const home = accountLifetime?.scope.serverId;
+    const placement = React.useMemo<Placement | null>(() => home && whereMachineId && directory
+        ? { executionTarget: { serverId: home, machineId: whereMachineId }, directory: { kind: 'path', path: directory } }
+        : null, [home, whereMachineId, directory]);
+    const choices = choiceSnapshot && choiceSnapshot.machineId === whereMachineId && accountLifetime
+        && choiceSnapshot.owner === readServerAccountScopeOwnerLifetime(accountLifetime) ? choiceSnapshot.sources : null;
     const audience = useReviewCreationAudience({ scope: accountLifetime?.scope ?? null,
         subject: props.consumerSessionId ? { kind: 'session', session: props.session ?? null }
             : whereTarget && isWorkflowProjectTarget(whereTarget) && whereTarget.directory
@@ -141,11 +167,15 @@ export function ReviewStartBody(props: Props) {
     [sharedInput, onChange, props.source, props.choices, props.inheritedModel, props.disabled, props.details, props.whoAccessory,
         props.consumerSessionId, props.stepControls, props.transcriptAvailable, props.walkthrough]);
     const renderWho = React.useCallback<ReviewStartStepsProps['renderWho']>((stepIndex, step) => <StepWho {...whoProps}
-        stepIndex={stepIndex} step={step} participantDiscovery={participantDiscovery} />, [whoProps, participantDiscovery]);
+        stepIndex={stepIndex} step={step} participantDiscovery={participantDiscovery} placement={placement}
+        startAsChoices={choices} />, [whoProps, participantDiscovery, placement, choices]);
     const labelsByReviewer = React.useMemo(() => new Map(selections.map((reviewer, index) => [reviewer, labels[index]])), [selections, labels]);
     const presentReviewer = React.useCallback<ReviewStartStepsProps['presentReviewer']>(reviewer => {
         const choice = reviewer.kind === 'engine' ? props.choices.find(choice => (choice.reviewEngineId ?? choice.backendId) === reviewer.engineId) : null;
-        return { name: choice?.title ?? labelsByReviewer.get(reviewer) ?? (reviewer.kind === 'engine' ? reviewer.engineId : t('session.collaboration.discussion.controls.whoFilterPeople')),
+        const savedRole = reviewer.kind === 'agent' && reviewer.choice.kind === 'role' ? reviewer.choice.roleId : null;
+        const savedName = reviewer.kind === 'agent' && reviewer.choice.kind === 'preset' ? reviewer.choice.presetName
+            : savedRole && choices?.roles.status === 'ready' ? choices.roles.rows.find(row => row.id === savedRole)?.title ?? savedRole : savedRole;
+        return { name: choice?.title ?? savedName ?? labelsByReviewer.get(reviewer) ?? (reviewer.kind === 'engine' ? reviewer.engineId : t('session.collaboration.discussion.controls.whoFilterPeople')),
             mark: choice ? <SessionAgentCatalogIdentityIcon agentId={choice.agentId} machineId={whereMachineId}
                 serverId={accountLifetime?.scope.serverId ?? null} size={ICON_SIZE.sm} />
                 : <ReviewerKindMark reviewer={reviewer} candidates={participantDiscovery?.candidates.candidates}
@@ -154,7 +184,7 @@ export function ReviewStartBody(props: Props) {
                 ? readReviewInventoryItemForReviewer(props.inventory, reviewer, choice?.reviewInventoryItem)?.capabilities.sessionTranscript === true
                 : reviewer.kind !== 'person',
             warning: choice && reviewer.kind === 'engine' ? readReviewLauncherReviewerReason(reviewer, choice, props.inheritedModel) : undefined };
-    }, [props.choices, props.inventory, props.inheritedModel, labelsByReviewer, participantDiscovery, accountLifetime, whereMachineId]);
+    }, [props.choices, props.inventory, props.inheritedModel, labelsByReviewer, participantDiscovery, accountLifetime, whereMachineId, choices]);
     const costs: ReviewStartOptionsProps['costs'] = (props.costConsents ?? [])
         .map(({ stepIndex, reviewerIndex, choice, consent, accepted }) => ({ id: `${stepIndex}:${reviewerIndex}`, engine: choice.title,
             title: consent.title, description: consent.description, accepted,
@@ -176,6 +206,8 @@ export function ReviewStartBody(props: Props) {
     return <View>
         {accountLifetime ? <ReviewParticipantDiscovery accountLifetime={accountLifetime}
             enabled={props.source.enabled && whoDemanded} onChange={setParticipantSnapshot} /> : null}
+        {accountLifetime && placement && props.source.enabled && whoDemanded ? <ReviewStartAsDiscovery lifetime={accountLifetime}
+            machineId={placement.executionTarget.machineId} onChange={setChoiceSnapshot} /> : null}
         {props.subject && (captured || props.subject.options.length > 0) && subjectValue ? <ReviewStartSubject
             options={captured ? [] : props.subject.options} captured={captured}
             branch={!captured && branch ? { head: branch.head } : null} commit={!captured && commit !== null}
@@ -211,7 +243,8 @@ export function ReviewStartBody(props: Props) {
 }
 
 function StepWho(props: Props & Readonly<{ stepIndex: number; step: ReturnType<typeof readReviewLauncherSteps>[number];
-    participantDiscovery: ExecutableParticipantDiscovery | null }>) {
+    participantDiscovery: ExecutableParticipantDiscovery | null; placement: Placement | null;
+    startAsChoices: ParticipantStartAsSources | null }>) {
     const step = props.step;
     const enginePositions = new Map<string, number[]>();
     for (const [index, reviewer] of step.reviewers.entries()) {
@@ -282,6 +315,8 @@ const NO_PROJECT_CHANGE = () => undefined;
 function ParticipantStepWho(props: Props & Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     participantDiscovery: ExecutableParticipantDiscovery;
+    placement: Placement | null;
+    startAsChoices: ParticipantStartAsSources | null;
     stepIndex: number;
     controls: Pick<React.ComponentProps<typeof ContextualStartComposerBody>, 'details' | 'whoAccessory'>;
 }>) {
@@ -295,6 +330,14 @@ function ParticipantStepWho(props: Props & Readonly<{
             && reviewer.session.sessionId === selection.session.sessionId);
         replace(reviewers.some(has) ? reviewers.filter(reviewer => !has(reviewer)) : [...reviewers, selection]);
     };
+    const { onChange } = props;
+    const toggleAuthored = React.useCallback((selection: AuthoredAgentParticipantSelectionV1) => onChange(previous => {
+        const current = readReviewLauncherReviewers(previous);
+        const matches = (reviewer: ReviewReviewerSelectionV1) => reviewer.kind === 'agent' && sameParticipantStartAs(reviewer, selection);
+        return { ...previous, reviewers: current.some(matches) ? current.filter(reviewer => !matches(reviewer)) : [...current, selection] };
+    }), [onChange]);
+    const startAs = { sources: props.startAsChoices, placement: props.placement, admissible: AUTHORED_REVIEWERS, onToggle: toggleAuthored,
+        selected: reviewers.flatMap(reviewer => reviewer.kind === 'agent' ? [reviewer] : []) };
     const people = {
         includeModels: true,
         title: t('session.collaboration.discussion.participants.peopleGroup'),
@@ -317,7 +360,7 @@ function ParticipantStepWho(props: Props & Readonly<{
         },
     };
     const participantSource = useContextualStartParticipantSourceFromDiscovery({ accountLifetime: props.accountLifetime,
-        enabled: props.source.enabled, busy: props.disabled, selected, onChoose, people,
+        enabled: props.source.enabled, busy: props.disabled, selected, onChoose, people, startAs,
         requireWorkspaceWriteDenial: true,
         onReplace: (previous, next) => replace(reviewers.map(reviewer => reviewer === previous ? next : reviewer)),
         consumerSessionId: props.consumerSessionId,
@@ -355,6 +398,7 @@ function ReviewerKindMark(props: Readonly<{ reviewer: ReviewReviewerSelectionV1;
             machineId={candidate?.kind === 'session' ? candidate.machineId ?? null : null} serverId={reviewer.session.serverId}
             size={ICON_SIZE.sm} />;
     }
-    if (reviewer.kind === 'model') return <Icon name="sparkle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
+    if (reviewer.kind === 'agent' || reviewer.kind === 'model')
+        return <Icon name="sparkle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
     return null;
 }

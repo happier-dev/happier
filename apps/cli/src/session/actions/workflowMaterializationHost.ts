@@ -258,7 +258,13 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
         readLaunchProfile: (profileId) => params.serverHttpBaseUrl
           ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => readLaunchProfile(profileId)) : readLaunchProfile(profileId),
       })(target);
-      return { ...materialization, agentStartPolicySnapshot: projectWorkflowMaterializationLaunchFacts(current.settings) };
+      return { ...materialization, effects: { ...materialization.effects,
+        readDefaultSessionAgentTarget: async () => {
+          const { readDefaultSessionAgentTarget } = await import('@/session/creation/resolveSessionCreationAgentTarget');
+          await assertCurrent(target.signal);
+          return readDefaultSessionAgentTarget();
+        },
+      }, agentStartPolicySnapshot: projectWorkflowMaterializationLaunchFacts(current.settings) };
     };
     const { runWithServerHttpBaseUrl } = await import("@/api/client/serverHttpBaseUrl");
     return await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, resolve) : resolve());

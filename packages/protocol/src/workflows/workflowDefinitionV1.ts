@@ -51,7 +51,7 @@ import { ARTIFACT_EXCERPT_MAX_CHARS_V1 } from '../artifacts/artifactExcerptV1.js
 import { ArtifactSavedByV1Schema } from '../artifacts/artifactBinaryV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { ActionSessionAddressV1Schema } from '../actions/sessionTargetV1.js';
-import { ExecutableParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
+import { AuthoredExecutableParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
 import { SessionInitialTriggerV1Schema } from './triggers/workflowTriggerActionsV1.js';
 import { SessionSpawnNewSelectionV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { ActionRequestAttributionV1Schema, ActionRequestRequesterV1Schema } from '../actions/actionRequestAttributionV1.js';
@@ -229,7 +229,7 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
   participantBindings: z.optional(z.strictObject({
     reference: WorkflowParticipantBindingV1Schema,
     selections: z.array(z.strictObject({
-      value: ExecutableParticipantSelectionV1Schema,
+      value: AuthoredExecutableParticipantSelectionV1Schema,
       participant: WorkflowAcceptedParticipantV1Schema,
       selection: WorkflowStepExecutionSelectionSchema,
       executionTarget: WorkflowRunExecutionTargetV1Schema,

@@ -20,6 +20,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 import { StartAsDetailsBody } from './StartAsDetails';
+import { useStartAsRowOption } from './useStartAsRowOption';
 import {
   startAsChoiceKey,
   type StartAsChoice,
@@ -119,29 +120,10 @@ export function StartAsPicker(props: StartAsPickerProps) {
     [recentRows],
   );
 
+  const presentOption = useStartAsRowOption();
   const toOption = React.useCallback(
     (row: StartAsRow): SelectionListOption => ({
-      id: startAsChoiceKey(row),
-      testID: `start-as-row:${startAsChoiceKey(row)}`,
-      label: row.title,
-      subtitle: row.unavailable ? row.unavailable.reason : row.summary,
-      ...(row.unavailable
-        ? {
-            subtitleLeading: (
-              <Icon
-                name="warning-circle"
-                size={ICON_SIZE.xs}
-                color={theme.colors.state.attention.foreground}
-              />
-            ),
-          }
-        : {}),
-      ...(row.tag
-        ? { titleAccessory: <Text style={styles.tag}>{row.tag}</Text> }
-        : {}),
-      icon: row.mark,
-      disabled: row.unavailable !== undefined,
-      ...(row.searchText ? { searchText: row.searchText } : {}),
+      ...presentOption(row),
       detailContent: () => <StartAsPaneDetails row={row} />,
       ...(sheet
         ? {
@@ -172,7 +154,7 @@ export function StartAsPicker(props: StartAsPickerProps) {
       sheet,
       styles,
       theme.colors.text.secondary,
-      theme.colors.state.attention.foreground,
+      presentOption,
     ],
   );
 
@@ -402,10 +384,6 @@ const NOOP_PUSH_STACK = Object.freeze({
 });
 
 const stylesheet = StyleSheet.create((theme) => ({
-  tag: {
-    ...Typography.variant('meta'),
-    color: theme.colors.text.tertiary,
-  },
   infoButton: {
     padding: theme.space.s6,
     alignItems: 'center',

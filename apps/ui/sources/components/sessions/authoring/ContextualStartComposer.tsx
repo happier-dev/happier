@@ -19,6 +19,7 @@ import { AgentInputContentPopover } from '@/components/sessions/agentInput/compo
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { ContextualStartLabel } from './ContextualStartLabel';
+import { participantStartAsKey, useParticipantStartAsSections, type ParticipantStartAsInput } from './useParticipantStartAs';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useMachineListForServer } from '@/sync/domains/state/storage';
@@ -40,6 +41,8 @@ export type ContextualStartComposerInput = WhoInput & Readonly<{
     onQueryChange?: (query: string) => void;
     excludeSessionId?: string;
     selected: readonly ExecutableParticipantSelectionV1[];
+    /** Saved Roles and Presets, offered as their own kinds. */
+    startAs?: ParticipantStartAsInput;
     onReplace: (previous: ExecutableParticipantSelectionV1, next: ExecutableParticipantSelectionV1) => void;
     question: string;
     onQuestionChange: (question: string) => void;
@@ -66,7 +69,8 @@ export function useContextualStartParticipantSourceFromDiscovery(input: Contextu
     React.useEffect(() => {
         if (input.enabled && input.showWhere) onProject(where.project);
     }, [input.enabled, input.showWhere, onProject, where.project]);
-    const sections = React.useMemo(() => [...(who.peopleSection ? [who.peopleSection] : []), ...[...who.sections]
+    const startAsSections = useParticipantStartAsSections(input.startAs, input.query ?? query);
+    const sections = React.useMemo(() => [...startAsSections, ...[...(who.peopleSection ? [who.peopleSection] : []), ...[...who.sections]
             .sort((a, b) => Number(a.id !== 'agents-models') - Number(b.id !== 'agents-models')).map(section => ({ ...section,
             // Each kind is its own section under its heading (`ContextualStartComposerBody`); a Bot's pill goes.
             options: section.options.filter(option => option.id !== `session:${input.excludeSessionId}`).map(option => ({
@@ -75,15 +79,16 @@ export function useContextualStartParticipantSourceFromDiscovery(input: Contextu
             })),
         }))].map(section => ({ category: section.id === 'people' ? 'person' as const
             : section.id === 'agents-models' ? 'newAgent' as const
-                : section.id === 'agents-bots' ? 'bot' as const : 'session' as const, section })),
-    [input.excludeSessionId, who.peopleSection, who.sections]);
+                : section.id === 'agents-bots' ? 'bot' as const : 'session' as const, section }))],
+    [input.excludeSessionId, startAsSections, who.peopleSection, who.sections]);
     const selectedIds = React.useMemo(() => new Set([
         ...input.selected.flatMap(selection => {
             const id = executableParticipantOptionId(selection);
             return id ? [id] : [];
         }),
         ...(input.people?.chosen.map(principal => principal.key) ?? []),
-    ]), [input.people?.chosen, input.selected]);
+        ...(input.startAs?.selected.map(selection => participantStartAsKey(selection.choice)) ?? []),
+    ]), [input.people?.chosen, input.selected, input.startAs?.selected]);
     return {
         enabled: input.enabled, busy: input.busy,
         sections,
@@ -97,7 +102,7 @@ export function useContextualStartParticipantSourceFromDiscovery(input: Contextu
 
 export type ContextualStartAdmissibleSet = Readonly<{
     /** `engine`: review engines a Reviews start offers beside agents (Reviews lab start-who). */
-    who: readonly ('newAgent' | 'session' | 'bot' | 'person' | 'engine')[];
+    who: readonly ('role' | 'preset' | 'newAgent' | 'session' | 'bot' | 'person' | 'engine')[];
     machine: 'select' | 'fixed';
     folder: 'select' | 'fixed';
 }>;
@@ -175,13 +180,13 @@ export function ContextualStartWhere({ model, presentation = 'inline', part }: R
  * The folded Who list (lab flows `ask`): about four mixed top picks, so the question and what they can
  * read stay in reach without scrolling. Presentation only; the owner's ranking decides which ones.
  */
-const WHO_PREVIEW = { total: 6, newAgent: 2, session: 1, bot: 1, engine: 1 } as const;
+const WHO_PREVIEW = { total: 6, role: 1, preset: 1, newAgent: 2, session: 1, bot: 1, engine: 1 } as const;
 
 /**
  * Under All the list is sectioned by kind, each under its owner's heading, in this order and only when it has choices
  * (owner ruling F17 2026-12-20: Roles, Presets, Sessions, Bots, People, Engines). A kind's chip shows it without one.
  */
-const WHO_SECTION_ORDER = ['newAgent', 'session', 'bot', 'person', 'engine'] as const;
+const WHO_SECTION_ORDER = ['role', 'preset', 'newAgent', 'session', 'bot', 'person', 'engine'] as const;
 
 /**
  * The list's own rows: Show all, Add an agent, and a Session list's state line ("Loading sessions…", More). They stay
@@ -217,13 +222,15 @@ export function presentWhoSectionsAsTiles(sections: readonly SelectionListSectio
 }
 
 /**
- * The Who list's filter chips (lab dpRev: All · Sessions · Bots · People, plus Engines where a Reviews start
- * offers them). New agents have no chip of their own: they are made with Add an agent, not found.
+ * The Who list's filter chips (lab presets-crews-final pcWho: All · Roles · Presets · Sessions · Bots · People ·
+ * Engines, each only where the host offers it). A one-off agent has no chip: it is made with Add an agent, not found.
  */
-type WhoFilter = 'all' | 'session' | 'bot' | 'person' | 'engine';
-const WHO_FILTER_KINDS = ['session', 'bot', 'person', 'engine'] as const;
+type WhoFilter = 'all' | 'role' | 'preset' | 'session' | 'bot' | 'person' | 'engine';
+const WHO_FILTER_KINDS = ['role', 'preset', 'session', 'bot', 'person', 'engine'] as const;
 const WHO_FILTER_LABEL_KEYS = {
     all: 'session.collaboration.discussion.controls.whoFilterAll',
+    role: 'newSession.startAs.rolesTitle',
+    preset: 'newSession.startAs.presetsTitle',
     session: 'session.collaboration.discussion.controls.whoFilterSessions',
     bot: 'session.collaboration.discussion.controls.whoFilterBots',
     person: 'session.collaboration.discussion.controls.whoFilterPeople',
@@ -424,6 +431,8 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                 shown.add(option.id); top.push({ option, sectionId }); count -= 1;
             }
         };
+        take('role', WHO_PREVIEW.role);
+        take('preset', WHO_PREVIEW.preset);
         take('newAgent', WHO_PREVIEW.newAgent);
         take('session', WHO_PREVIEW.session);
         take('bot', WHO_PREVIEW.bot);
@@ -444,7 +453,9 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         // The picks keep their kinds' sections and headings, in the owner's order within each.
         const topSections = withAdded(byKind(agentSections).flatMap((section): SelectionListSectionDescriptor[] => {
             const picks = top.filter(entry => entry.sectionId === section.id).map(entry => entry.option);
-            return picks.length > 0 ? [decorateSection({ kind: 'static', id: section.id, title: section.title, options: picks }, true)] : [];
+            if (picks.length > 0) return [decorateSection({ kind: 'static', id: section.id, title: section.title, options: picks }, true)];
+            // A kind that failed to load says so with its Retry, folded or not.
+            return section.kind === 'static' && section.status?.kind === 'failed' ? [decorateSection(section, true)] : [];
         }), addedOptions);
         const commandSection: SelectionListSectionDescriptor = { kind: 'static', id: 'who:commands',
             options: [...stateRows, showAll, ...(addRow ? [addRow] : [])] };

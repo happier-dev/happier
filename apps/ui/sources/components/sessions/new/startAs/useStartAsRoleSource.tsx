@@ -3,6 +3,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { useRoleRailCatalog } from '@/components/roles/rail/useRoleRailItems';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
 import { StartAsFacts } from './StartAsDetails';
@@ -12,9 +13,13 @@ import type { StartAsRow, StartAsSource } from './startAsPickerTypes';
  * Roles as Start as rows, from the one role catalog owner (`useRoleRailCatalog`): the same roles, names, engines
  * and unavailable causes the Roles rail shows. Mounted only while the picker is open.
  */
-export function useStartAsRoleSource(serverId?: string | null): StartAsSource {
+export function useStartAsRoleSource(serverId?: string | null, options?: Readonly<{
+  runsAs: 'session' | 'background_run';
+  accountLifetime: ServerAccountScopeLifetime;
+}>): StartAsSource {
   const { theme } = useUnistyles();
-  const catalog = useRoleRailCatalog(undefined, serverId);
+  const catalog = useRoleRailCatalog(undefined, serverId, undefined, false, options?.accountLifetime);
+  const runsAs = options?.runsAs;
   return React.useMemo((): StartAsSource => {
     if (catalog.items.length === 0 && catalog.status === 'loading')
       return { status: 'loading' };
@@ -25,7 +30,7 @@ export function useStartAsRoleSource(serverId?: string | null): StartAsSource {
         retry: catalog.refresh,
       };
     }
-    const rows = catalog.items.map((item): StartAsRow => {
+    const rows = catalog.items.filter(item => !runsAs || item.runsAs === runsAs).map((item): StartAsRow => {
       const mark = item.engineIcon ?? (
         <Icon
           name="user-circle"
@@ -75,5 +80,5 @@ export function useStartAsRoleSource(serverId?: string | null): StartAsSource {
       };
     });
     return { status: 'ready', rows };
-  }, [catalog.items, catalog.status, catalog.refresh, theme.colors.text.secondary]);
+  }, [catalog.items, catalog.status, catalog.refresh, runsAs, theme.colors.text.secondary]);
 }

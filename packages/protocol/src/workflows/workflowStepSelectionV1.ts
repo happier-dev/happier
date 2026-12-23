@@ -11,7 +11,7 @@ import { WorkflowLiteralEngineSelectionV1Schema, type WorkflowLiteralEngineSelec
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
-import { normalizeExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
+import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import type { WorkflowStepExecutionSelection, WorkflowStepSelectionV1, WorkflowLeafExecutionTargetV1 } from './workflowV1.js';
 import type { ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
 import { readAuthoredSessionModelSelection, replaceProviderModelCredentialBinding } from '../teams/credentials/sessionBindingIntentV1.js';
@@ -175,7 +175,7 @@ export function resolveWorkflowAcceptedStepSelectionV1(leaf: WorkflowMaterialize
     const reference = leaf.participantBindings.reference;
     const raw = reference.kind === 'item' ? itemValue : inputs?.[reference.name];
     const selectedValue = raw === undefined ? undefined : readWorkflowValuePathV1(raw, reference.path ?? []);
-    const participant = normalizeExecutableParticipantSelectionV1(selectedValue);
+    const participant = normalizeAuthoredExecutableParticipantSelectionV1(selectedValue);
     const selected = participant
       ? getOrBuildBindingLookupIndex(leaf.participantBindings.selections, candidate => candidate.value)
         .get(createCanonicalJsonSigningInput(participant))
@@ -268,7 +268,7 @@ export function resolveWorkflowStepSelectionV1(input: ResolveWorkflowStepSelecti
     if (input.purpose !== 'authoring') {
       const raw = participant.kind === 'input' ? input.inputs?.[participant.name] : input.itemValue;
       const selected = raw === undefined ? undefined : readWorkflowValuePathV1(raw, participant.path ?? []);
-      if (!normalizeExecutableParticipantSelectionV1(selected)) throw new WorkflowStepSelectionErrorV1({ code: 'invalid_input' });
+      if (!normalizeAuthoredExecutableParticipantSelectionV1(selected)) throw new WorkflowStepSelectionErrorV1({ code: 'invalid_input' });
     }
     selection = { ...withoutWorkflowModelBinding(selection) };
     delete selection.agentTarget;

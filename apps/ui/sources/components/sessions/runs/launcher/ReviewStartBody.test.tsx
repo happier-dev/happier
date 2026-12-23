@@ -13,12 +13,71 @@ import { getDefaultDynamicSectionCache } from '@/components/ui/selectionList/sel
 import { t } from '@/text';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { resolveExecutionRunLauncherBackendChoices } from './resolveExecutionRunLauncherBackendChoices';
+import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
+import { applyProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } from '@/sync/store/settings/profileCatalogSnapshot';
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness'))
     .createSocketIoClientBoundary(importOriginal));
 
 // The singleton seeds options (including control callbacks) across mounts; each test owns a fresh picker.
 beforeEach(() => { getDefaultDynamicSectionCache().clear(); });
+
+it('authors the selected Preset with the Review project placement', async () => {
+    const boundary = await createSessionListQuerySourceHarness();
+    try {
+        const home = boundary.serverIds[1]!;
+        const scope = await renderHook(() => useServerCredentialAccountScopeBindings([home]));
+        await vi.waitFor(() => expect(scope.getCurrent().get(home)?.isCurrent()).toBe(true));
+        const accountLifetime = scope.getCurrent().get(home)!;
+        boundary.setRows(home, []);
+        boundary.http.answer(home, '/v1/user/profiles', { body: { users: [] } });
+        const profile = AIBackendProfileSchema.parse({ id: 'release-review', name: 'Release reviewer' });
+        const crewStarter = AIBackendProfileSchema.parse({ id: 'release-crew', name: 'Release crew' });
+        const publish = (saved: readonly (typeof profile)[], revision: number) => act(async () => applyProfileCatalogSnapshot(accountLifetime.scope, {
+            status: 'ready', authority: 'active', source: 'destination', diagnostics: [], referenceGuardRevision: revision,
+            records: saved.map(entry => ({ record: { v: 1 as const, id: entry.id, definition: { kind: 'legacy' as const, profile: entry },
+                ...(entry === crewStarter ? { convertedSetup: { startsAs: { kind: 'crew' as const, crewId: 'release' } } } : {}),
+                enabled: true, secretBindings: {}, promptStack: [], skillSeeds: [] }, revision })),
+            controlRevision: revision, control: { revision, record: { v: 1, phase: 'active', sourceSettingsVersion: 0,
+                migratedLogicalRevision: 1, inventory: saved.map(entry => ({ kind: 'account_row' as const, id: entry.id, revision })) } },
+        }, true));
+        await publish([profile, crewStarter], 1);
+        const target = { machineId: 'review-machine', directory: '/projects/release' };
+        let current: Record<string, unknown> = {};
+        function Draft({ initial }: Readonly<{ initial: Record<string, unknown> }>) {
+            const [input, onChange] = React.useState(initial);
+            current = input;
+            return <ReviewStartBody input={input} onChange={onChange}
+                source={{ enabled: true, sections: [], selectedIds: new Set(),
+                    where: { accountLifetime, target, machineName: 'Review Machine', testIDPrefix: 'review-start' } }}
+                choices={[]} transcriptAvailable={false} walkthrough={false} disabled={false} />;
+        }
+        const presetRow = 'start-as-row:preset:release-review';
+        const showAll = 'second-opinion.reviewers-more';
+        const screen = await renderScreen(<Draft initial={{ instructions: 'Inspect the release.', reviewers: [],
+            steps: [{ kind: 'review', instructions: 'Inspect the release.', reviewers: [] }] }} />);
+        await vi.waitFor(() => expect(screen.findByTestId(presetRow) ?? screen.findByTestId(showAll)).not.toBeNull());
+        // Presets are their own kind in Who; one that starts a Crew cannot fill a single reviewer.
+        await screen.pressByTestIdAsync('contextual-start-who-filter:preset');
+        expect(screen.findByTestId('start-as-row:preset:release-crew')).toBeNull();
+        await screen.pressByTestIdAsync(presetRow);
+        expect(ReviewStartInputSchema.parse(current).reviewers).toEqual([{
+            kind: 'agent', choice: { kind: 'preset', presetId: 'release-review', presetName: 'Release reviewer' },
+            placement: { executionTarget: { serverId: accountLifetime.scope.serverId, machineId: target.machineId },
+                directory: { kind: 'path', path: target.directory } },
+        }]);
+        const saved = ReviewStartInputSchema.parse(current);
+        await screen.unmount();
+        // The Preset is deleted before the draft reopens: the choice stays in sight and can be taken back.
+        await publish([], 2);
+        const reopened = await renderScreen(<Draft initial={saved} />);
+        await vi.waitFor(() => expect(reopened.findByTestId(presetRow)).not.toBeNull());
+        await reopened.pressByTestIdAsync(presetRow);
+        expect(current.reviewers).toEqual([]);
+        await reopened.unmount();
+        await scope.unmount();
+    } finally { resetProfileCatalogSnapshotsForTests(); await standardCleanup(); await boundary.dispose(); }
+});
 
 it('shares participant discovery when another step opens while retaining that step selections', async () => {
     const boundary = await createSessionListQuerySourceHarness();

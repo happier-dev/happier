@@ -9,7 +9,8 @@ import { getPromptLibraryCatalogValue, subscribePromptLibraryCatalogRow } from '
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
 import { observePromptLibraryCatalog } from '@/sync/engine/settings/promptLibraryCatalogEngine';
-import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix,
+    type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -24,7 +25,7 @@ export type RoleCatalogState = Readonly<{
 }>;
 
 type ScopeSnapshot = Readonly<{ items: ReadonlyArray<RolesListItem> | null; failed: boolean }>;
-type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope }>;
+type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope; lifetime?: ServerAccountScopeLifetime }>;
 
 const EMPTY_ENTRIES: ReadonlyArray<RoleCatalogEntry> = Object.freeze([]);
 const roleArtifactKinds = [roleArtifactSharingAdapterV1.kind];
@@ -39,8 +40,8 @@ function publish(cell: ScopeCell, snapshot: ScopeSnapshot): void {
     for (const listener of listeners) listener();
 }
 
-function targetFor(scope: ServerAccountScope): Target {
-    return { key: serverAccountScopeKeySuffix(scope), serverId: scope.serverId, scope };
+function targetFor(scope: ServerAccountScope, lifetime?: ServerAccountScopeLifetime): Target {
+    return { key: serverAccountScopeKeySuffix(scope), serverId: scope.serverId, scope, lifetime };
 }
 
 const loader = createScopedSnapshotLoader<Target>({
@@ -56,14 +57,14 @@ const loader = createScopedSnapshotLoader<Target>({
             if (areServerProfileIdentifiersEquivalent(cell.scope.serverId, serverId)) cell.stale = true;
         }
     },
-    async load({ key, scope }, { signal, isCurrent }) {
-        const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, scope)) return;
+    async load({ key, scope, lifetime: addressed }, { signal, isCurrent }) {
+        const lifetime = addressed ?? captureActiveServerAccountScopeLifetime();
+        if (!lifetime?.isCurrent() || !areServerAccountScopesEqual(lifetime.scope, scope)) return;
         let cell = lastKnownByScope.get(key);
         if (!cell) {
             cell = { scope, snapshot: { items: null, failed: false }, project: createRoleCatalogProjection(), stale: true };
             lastKnownByScope.set(key, cell);
-            lifetime.onRetire(() => {
+            readServerAccountScopeOwnerLifetime(lifetime).onRetire(() => {
                 if (lastKnownByScope.get(key) !== cell) return;
                 lastKnownByScope.delete(key);
                 for (const listener of listeners) listener();
@@ -104,9 +105,12 @@ function useRoleCatalogSubscription(scope: ServerAccountScope | null, active: bo
 }
 const selectEntries = (entries: ReadonlyArray<RoleCatalogEntry>) => entries;
 
-function useRoleCatalogSelectionValue<T>(select: (entries: ReadonlyArray<RoleCatalogEntry>) => T, refreshOnMount = true, serverId?: string | null, active = true) {
-    const profileScope = useActiveServerAccountScope();
-    const scope = useActiveServerAccountScope(serverId === undefined ? profileScope?.serverId ?? null : serverId);
+function useRoleCatalogSelectionValue<T>(select: (entries: ReadonlyArray<RoleCatalogEntry>) => T, refreshOnMount = true,
+    serverId?: string | null, active = true, addressed?: ServerAccountScopeLifetime) {
+    const profileScope = useActiveServerAccountScope(undefined, active && !addressed);
+    const activeScope = useActiveServerAccountScope(serverId === undefined ? profileScope?.serverId ?? null : serverId, active && !addressed);
+    const scope = addressed?.scope ?? activeScope;
+    const lifetime = addressed && readServerAccountScopeOwnerLifetime(addressed);
     const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : 'local';
     const read = React.useCallback(() => {
         if (!active) return select(EMPTY_ENTRIES);
@@ -117,14 +121,15 @@ function useRoleCatalogSelectionValue<T>(select: (entries: ReadonlyArray<RoleCat
     const subscribeCatalog = useRoleCatalogSubscription(scope, active);
     const selection = React.useSyncExternalStore(subscribeCatalog, read, read);
     React.useEffect(() => active && scope ? observePromptLibraryCatalog(scope, 'role-overrides') : undefined, [active, scopeKey]);
-    React.useEffect(() => active && scope && refreshOnMount ? loader.observe(targetFor(scope)) : undefined,
-        [active, scopeKey, refreshOnMount]);
-    const refresh = React.useCallback(() => { if (scope) void loader.refresh(targetFor(scope)); }, [scopeKey]);
+    React.useEffect(() => active && scope && refreshOnMount ? loader.observe(targetFor(scope, lifetime)) : undefined,
+        [active, scopeKey, refreshOnMount, lifetime]);
+    const refresh = React.useCallback(() => { if (scope) void loader.refresh(targetFor(scope, lifetime)); }, [scopeKey, lifetime]);
     return { selection, refresh, scopeKey, scope, subscribeCatalog };
 }
 
-function useRoleCatalogSelection<T>(select: (entries: ReadonlyArray<RoleCatalogEntry>) => T, refreshOnMount = true, serverId?: string | null, active = true) {
-    const { selection, refresh, scopeKey, scope, subscribeCatalog } = useRoleCatalogSelectionValue(select, refreshOnMount, serverId, active);
+function useRoleCatalogSelection<T>(select: (entries: ReadonlyArray<RoleCatalogEntry>) => T, refreshOnMount = true,
+    serverId?: string | null, active = true, addressed?: ServerAccountScopeLifetime) {
+    const { selection, refresh, scopeKey, scope, subscribeCatalog } = useRoleCatalogSelectionValue(select, refreshOnMount, serverId, active, addressed);
     const readStatus = React.useCallback((): RoleCatalogState['status'] => {
         if (!scope) return 'failed';
         const overrideCatalog = getPromptLibraryCatalogValue(scope, 'role-overrides');
@@ -141,8 +146,8 @@ function useRoleCatalogSelection<T>(select: (entries: ReadonlyArray<RoleCatalogE
     }), [selection, refresh, status]);
 }
 
-export function useRoleCatalog(serverId?: string | null): RoleCatalogState {
-    const { selection: entries, status, refresh } = useRoleCatalogSelection(selectEntries, true, serverId);
+export function useRoleCatalog(serverId?: string | null, addressed?: ServerAccountScopeLifetime): RoleCatalogState {
+    const { selection: entries, status, refresh } = useRoleCatalogSelection(selectEntries, true, serverId, true, addressed);
     return React.useMemo(() => ({ entries, status, refresh }), [entries, status, refresh]);
 }
 

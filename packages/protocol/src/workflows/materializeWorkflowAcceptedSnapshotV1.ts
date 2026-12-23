@@ -3,6 +3,7 @@ import { resolveWorkflowApprovalProfileSelectionV1, workflowApprovalProfileReach
   workflowStepWritesIntoExistingSessionV1 } from '../actions/approvalProfiles.js';
 import { sealWorkflowTriggerEventValuesV1, type WorkflowTriggerEventOccurrenceV1 } from './workflowTriggerEventReferenceV1.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
+import type { AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { capturePresetSecretBindingsV1, type AdmittedPresetSecretBindingsV1, type SecretReferenceOverlayV1 } from '../profiles/secretReferenceOverlayV1.js';
 import type { AgentStartAdmissionV1, AgentStartRefusalV1, AgentStartRequestV1, MaterializedWorkflowLeafV1, Unresolved } from '../account/settings/admitAgentStartV1.js';
 import { isAgentStartActionV1, projectActionWorkflowSelectionInputV1, projectAgentStartSelectionV1, resolveActionAgentStartRequestsV1 } from '../actions/executor/agentStartAdmission.js';
@@ -41,9 +42,9 @@ import { listWorkflowActionFieldReferencesV1, listWorkflowActionTextInputIndexes
   renderWorkflowActionTextV1, type WorkflowActionTextEncodingV1 } from './workflowActionTextV1.js';
 import { collectWorkflowLeavesV1 as leavesOf, deriveWorkflowDestinationsV1, readWorkflowLeafTargetSessionIdsV1 } from './workflowDestinationsV1.js';
 import type { WorkflowSessionContentPlacementRefusalV1, WorkflowTargetUnavailableDetailsV1 } from './workflowProgressV1.js';
-import { normalizeExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
+import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { mergeSessionStartAutomationsV1, prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRoutingV1 } from '../sessions/creation/resolveSessionStartV1.js';
-import { SessionSpawnNewSelectionV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
+import { SessionSpawnNewSelectionV2Schema, type SessionSpawnNewSelectionV2 } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { resolveWorkflowContextInputsV1, workflowInputErrorV1, WorkflowInputErrorV1, type ResolveWorkflowSessionTargetV1, type WorkflowResolvedSessionTargetV1 } from './workflowStartPreparationV1.js';
 import { requiresReviewWorkflowCompositionV1, readReviewSessionScopeAddressesV1 } from '../reviews/reviewStart.js';
 import { ReviewSessionInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
@@ -83,6 +84,7 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
   admitSessionAuthority?: (target: WorkflowResolvedSessionTargetV1) => Promise<boolean>;
   readWorkflowDefinition?: (ref: WorkflowDefinitionRefV1) => Promise<Readonly<{ definition: unknown; sourceKey: string; version?: number | string }> | null>;
   readLaunchProfile?: (profileId: string) => Promise<AiLaunchProfile | null>;
+  readDefaultSessionAgentTarget?: () => Promise<AgentExecutionTargetV1 | undefined>;
   readSetupConnectedServiceFacts?: (choices: import('../sessions/creation/sessionStartConnectedServicesV1.js').SessionSetupConnectedAccountsV1,
     agentTarget: import('../agents/executionTargetV1.js').AgentExecutionTargetV1,
     overrides: import('../sessions/creation/sessionStartConnectedServicesV1.js').SessionStartConnectedServiceOverridesV1)
@@ -760,24 +762,30 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     ? new Map<string, WorkflowMaterializedLeafV1>(replay.snapshot.materializedLeaves.map((entry) => [`${entry.sourceKey}\u0000${entry.blockId}`, entry]))
     : undefined;
   const profiles = new Map<string, AiLaunchProfile | null>();
-  const resolveProfileSelection = async (profileId: string, selection: WorkflowResolvedStepSelectionV1,
+  let defaultSessionAgent: Promise<SessionStartRoutingV1 | undefined> | undefined;
+  const readDefaultSessionAgent = () => defaultSessionAgent ??=
+    Promise.resolve(input.effects.readDefaultSessionAgentTarget?.()).then(target =>
+      target && { target, key: buildBackendTargetKeyV2(target) });
+  const resolveProfileSelection = async (profileId: string | undefined, selection: WorkflowResolvedStepSelectionV1,
     target: WorkflowRunExecutionTargetV1, blockId: string, workflowRoles: WorkflowDefinitionV1['roles'],
-    existingRole?: ResolvedRoleV1, options?: { roleSuppliedEngine?: boolean; completeParticipant?: boolean; secretReferenceOverlay?: SecretReferenceOverlayV1 },
+    existingRole?: ResolvedRoleV1, options?: { roleSuppliedEngine?: boolean; completeParticipant?: boolean; suppressInheritedAutomations?: boolean; secretReferenceOverlay?: SecretReferenceOverlayV1 },
   ): Promise<WorkflowMaterializationFailure | { ok: true; selection: WorkflowResolvedStepSelectionV1; role?: ResolvedRoleV1;
+    configuration?: SessionSpawnNewSelectionV2['configuration'];
     admittedPresetSecretBindingsV1?: AdmittedPresetSecretBindingsV1; initialTriggers?: WorkflowMaterializedLeafV1['initialTriggers'] }> => {
-    if (!profiles.has(profileId)) profiles.set(profileId, await input.effects.readLaunchProfile?.(profileId) ?? null);
-    const profile = profiles.get(profileId);
-    if (!profile || !profileAllowsWorkflowExecutionTarget(profile, target)) return unavailable(blockId);
-    const preset = projectSessionStartPresetV1(profile);
-    const captured = target.kind === 'session' ? capturePresetSecretBindingsV1({
+    if (profileId !== undefined && !profiles.has(profileId)) profiles.set(profileId, await input.effects.readLaunchProfile?.(profileId) ?? null);
+    const profile = profileId === undefined ? undefined : profiles.get(profileId);
+    if (profileId !== undefined && !profile) return unavailable(blockId, { code: 'target_unavailable', reason: 'profile_unavailable' });
+    if (profile && !profileAllowsWorkflowExecutionTarget(profile, target)) return unavailable(blockId);
+    const preset = profile ? projectSessionStartPresetV1(profile) : undefined;
+    const captured = profile && target.kind === 'session' ? capturePresetSecretBindingsV1({
       requirements: profile.envVarRequirements, bindings: profile.secretBindings, overlay: options?.secretReferenceOverlay,
     }) : undefined;
     if (captured?.ok === false) return invalidInput(blockId);
     const admittedPresetSecretBindingsV1 = captured?.admitted;
     let role = existingRole;
-    const startsAs = preset.startsAs;
+    const startsAs = preset?.startsAs;
     // A fixed Workflow leaf can select one agent. An explicit Role pin still wins.
-    if (!role && startsAs?.kind === 'crew') return unavailable(blockId);
+    if (!role && startsAs?.kind === 'crew') return unavailable(blockId, { code: 'target_unavailable', reason: 'profile_unavailable' });
     if (!role && startsAs?.kind === 'role') {
       const roleId = startsAs.roleId;
       const result = resolveRoleSelectionV1({
@@ -789,11 +797,16 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     const kindRefusal = role && readRoleStartKindRefusalV1(role, target.kind === 'session' ? 'session' : 'background_run');
     if (kindRefusal) return { ok: false, error: { ...kindRefusal, blockId } };
     const routing = selection.agentTarget ? readWorkflowStartRouting(buildBackendTargetKeyV2(selection.agentTarget)) : undefined;
-    if (!preset.retainedAttachmentsPending && !routing && !getProfileDefaultBackendTarget(preset) && !role?.engine) {
+    if (preset && !options?.completeParticipant && !preset.retainedAttachmentsPending && !routing && !getProfileDefaultBackendTarget(preset) && !role?.engine) {
       return { ok: true, selection, role, admittedPresetSecretBindingsV1,
         initialTriggers: mergeSessionStartAutomationsV1(undefined, preset.automations, role?.automations) };
     }
     const authoredModel = options?.roleSuppliedEngine ? undefined : readAuthoredSessionModelSelection(selection);
+    const needsSessionDefault = options?.completeParticipant && !routing
+      && !(preset && getProfileDefaultBackendTarget(preset)) && !role?.engine;
+    const fallbackEngine = needsSessionDefault
+      ? (await readRoleSelection()).defaultEngine : undefined;
+    const parent = fallbackEngine ? { target: readWorkflowStartRouting(fallbackEngine.agentTargetKey) } : undefined;
     const start = prepareSessionStartV1({
       composer: {
         target: options?.roleSuppliedEngine ? undefined : routing,
@@ -806,14 +819,16 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       preset,
       role: role && { ok: true, selection: role },
       managed: {},
-      account: {},
+      account: needsSessionDefault && !parent?.target ? { target: await readDefaultSessionAgent() } : {},
+      parent,
       routingFor: readWorkflowStartRouting,
       connectedServiceOverrides: selection,
-      useSetupConnectedServices: selection.connectedServices !== null && preset.connectedAccounts !== undefined,
+      useSetupConnectedServices: selection.connectedServices !== null && preset?.connectedAccounts !== undefined,
+      suppressInheritedAutomations: options?.suppressInheritedAutomations,
       requireExactParticipantCompatibility: options?.completeParticipant,
     });
     if (!start.ok) return { ok: false, error: { ...start.refusal, blockId } };
-    const choices = selection.connectedServices === null ? undefined : preset.connectedAccounts;
+    const choices = selection.connectedServices === null ? undefined : preset?.connectedAccounts;
     if (choices !== undefined && (!start.agentTarget || !input.effects.readSetupConnectedServiceFacts)) return unavailable(blockId);
     const facts = choices === undefined || !start.agentTarget ? undefined
       : await input.effects.readSetupConnectedServiceFacts!(choices, start.agentTarget, selection);
@@ -829,7 +844,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     const selectedConfig = options?.roleSuppliedEngine && !roleEffort && config
       ? { ...config, overrides: (({ [PROVIDER_REASONING_EFFORT_OPTION_ID]: _roleEffort, ...other }) => other)(config.overrides) }
       : config;
-    return { ok: true, role, admittedPresetSecretBindingsV1, initialTriggers: fields.initialTriggers, selection: {
+    return { ok: true, role, admittedPresetSecretBindingsV1, initialTriggers: fields.initialTriggers,
+      configuration: fields.configuration ?? undefined, selection: {
       ...remaining,
       ...(decision.connected.bindings ? { connectedServices: decision.connected.bindings } : {}),
       ...(decision.connected.intents.length ? { teamCredentialBindings: mergeSessionTeamCredentialBindingIntents({
@@ -970,7 +986,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
               if (raw === undefined && participantBinding.kind === 'input'
                 && authored.inputs.some(field => field.name === participantBinding.name && !field.required)) continue;
               const selectedValue = raw === undefined ? undefined : readWorkflowValuePathV1(raw, participantBinding.path ?? []);
-              const value = normalizeExecutableParticipantSelectionV1(selectedValue);
+              const value = normalizeAuthoredExecutableParticipantSelectionV1(selectedValue);
               if (!value) return invalidInput(leaf.id);
               const accepted = frozen?.participantBindings?.selections.find(choice => sameStrictJsonValue(choice.value, value));
               if (frozen && !accepted) return invalidInput(leaf.id);
@@ -992,15 +1008,16 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                   selection: { conversation: { kind: 'existing_session', sessionId: target.address.sessionId, machineId: target.machineId } },
                   executionTarget: { kind: 'session' } });
               } else {
-                const chosenLaunch = value.launch;
-                if (chosenLaunch.executionTarget.machineId !== input.context.machineId || chosenLaunch.directory.kind !== 'path'
-                  || chosenLaunch.checkoutCreationDraft != null) return unavailable(leaf.id);
-                const authoredModel = readAuthoredSessionModelSelection(chosenLaunch);
+                const placement = value.kind === 'agent' ? value.placement : value.launch;
+                if (placement.executionTarget.machineId !== input.context.machineId || placement.directory.kind !== 'path'
+                  || value.kind === 'model' && value.launch.checkoutCreationDraft != null) return unavailable(leaf.id);
+                const chosenLaunch = value.kind === 'model' ? value.launch : undefined;
+                const authoredModel = chosenLaunch ? readAuthoredSessionModelSelection(chosenLaunch) : undefined;
                 let role = accepted?.role;
                 let admittedPresetSecretBindingsV1 = accepted?.admittedPresetSecretBindingsV1;
                 let initialTriggers = accepted?.initialTriggers;
-                if (accepted && chosenLaunch.roleId && role?.roleId !== chosenLaunch.roleId) return invalidInput(leaf.id);
-                if (!accepted && chosenLaunch.roleId) {
+                if (accepted && chosenLaunch?.roleId && role?.roleId !== chosenLaunch.roleId) return invalidInput(leaf.id);
+                if (!accepted && chosenLaunch?.roleId) {
                   const roleResult = resolveRoleSelectionV1({ ...await readRoleSelection(chosenLaunch.roleId), workflowRoles: definition.roles,
                     runOverrides: overrides.data, roleId: chosenLaunch.roleId,
                     defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(chosenLaunch.agentTarget),
@@ -1018,7 +1035,38 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                   if (accepted.participant.kind !== 'model') return invalidInput(leaf.id);
                   // A replay selects the host-opened effective launch, never a changed Profile catalog.
                   projected = accepted.participant.launch;
+                } else if (value.kind === 'agent') {
+                  const { choice } = value;
+                  const profileId = choice.kind === 'preset' ? choice.presetId : undefined;
+                  if (choice.kind === 'role') {
+                    const roleResult = resolveRoleSelectionV1({ ...await readRoleSelection(choice.roleId), workflowRoles: definition.roles,
+                      runOverrides: overrides.data, roleId: choice.roleId });
+                    if (!roleResult.ok) return { ok: false, error: { ...roleResult.refusal, blockId: leaf.id } };
+                    role = roleResult.selection;
+                  }
+                  const admitted = await resolveProfileSelection(profileId, {
+                    ...(reviewSession ? { permissionMode: 'read-only' as const } : {}),
+                  }, { kind: 'session' }, leaf.id, definition.roles, role, {
+                    completeParticipant: true, suppressInheritedAutomations: reviewSession,
+                  });
+                  if (!admitted.ok) return admitted;
+                  role = admitted.role;
+                  initialTriggers = admitted.initialTriggers;
+                  admittedPresetSecretBindingsV1 = admitted.admittedPresetSecretBindingsV1;
+                  const { agentTarget, modelSelection, teamCredentialBindings, connectedServices, approvalProfileId, permissionMode,
+                    transcriptStorage, capabilitySelection, initialToolCalls, codingPromptBehaviorOverrides } = admitted.selection;
+                  const effective = { ...placement, agentTarget, teamCredentialBindings, connectedServices, approvalProfileId,
+                    permissionMode, transcriptStorage, capabilitySelection, initialToolCalls, codingPromptBehaviorOverrides,
+                    configuration: admitted.configuration,
+                    ...(modelSelection ? { modelSelection } : {}),
+                    ...(profileId ? { profileId } : {}), ...(role ? { roleId: role.roleId } : {}) };
+                  const effort = readProviderReasoningEffortSelection(admitted.selection.sessionConfigOptionOverrides?.overrides);
+                  projected = effort && agentTarget ? projectAgentStartSelectionV1(effective, {
+                    engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget), ...roleEngineModelFieldsV1(modelSelection?.ref), effort },
+                  }, 'spawn_new', { machineId: placement.executionTarget.machineId, directory: placement.directory.path }, modelSelection)
+                    : effective;
                 } else {
+                  const chosenLaunch = value.launch;
                   projected = role ? projectAgentStartSelectionV1(chosenLaunch, { engine: role.engine! }, 'spawn_new',
                     { machineId: input.context.machineId, directory: input.context.workspaceTarget.project.directory },
                     authoredModel ?? undefined) : chosenLaunch;
@@ -1068,6 +1116,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                     permissionIntent: { value: 'read-only', updatedAtMs: 0 },
                     options: {},
                     ...configuration,
+                    ...(value.kind === 'agent' ? { permissionIntent: { value: 'read-only', updatedAtMs: 0 } } : {}),
                     workspaceWrites: 'deny',
                   } };
                 }

@@ -52,7 +52,7 @@ export default {
         shot: { lab: 'reviews/session-finished', size: [2880, 1880], crop: '1060,110,1200,660', alt: 'The session Fix settings modal remount: edited 9 files, 48 tests passed, and a line saying 9 changed files have not been reviewed, with Review them and Review after each turn.' },
         cap: 'The session says what has not been reviewed yet.' },
       { id: 'read', label: 'Reviewers', icon: 'subagents', title: 'Reviewers read it side by side',
-        say: 'Claude and Codex review the same changes at once, each in a session of its own, and CodeRabbit adds its own pass. Reviewers read the code; they never edit it.',
+        say: 'Claude and Codex review the same changes at once, each in a session of its own, and CodeRabbit adds its own pass. A reviewer can also start from a saved Preset or Role. Reviewers read the code; they never edit it.',
         focus: ['review', 'claude', 'codex', 'rabbit'],
         flows: [
           { link: 'lc', dir: 1, kind: 'job', at: 0.2 }, { link: 'lx', dir: 1, kind: 'job', at: 0.4 }, { link: 'lr', dir: 1, kind: 'job', at: 0.6 },

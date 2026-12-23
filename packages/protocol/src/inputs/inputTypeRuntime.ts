@@ -16,7 +16,7 @@ import { inputTypeOptionsSourceId } from './inputTypes.js';
 import { VoiceTrackedSessionAddressV1Schema } from '../sessions/follow/voiceTrackedSessionAddressV1.js';
 import { WorkspaceRefV1Schema } from '../workspaces/workspaceRefV1.js';
 import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
-import { normalizeExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
+import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '../account/settings/savedSecretReferenceV1.js';
 import { HostedWorkerSecretPinV1Schema } from '../account/settings/savedSecretResourceContentSchemaV1.js';
 
@@ -86,7 +86,7 @@ export function validateHostInputTypeValue(reference: HostInputTypeReferenceV1, 
       : { status: 'invalid', reasonCode: 'input_type_value_invalid' };
   }
   if (reference.hostType === 'agentParticipant') {
-    const participant = normalizeExecutableParticipantSelectionV1(value);
+    const participant = normalizeAuthoredExecutableParticipantSelectionV1(value);
     return participant ? { status: 'valid', value: projectNativeJsonValueForTransport(participant) }
       : { status: 'invalid', reasonCode: 'input_type_value_invalid' };
   }

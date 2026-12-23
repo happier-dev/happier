@@ -5,6 +5,7 @@ import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
+import type { ProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
 import { t } from '@/text';
 
@@ -18,6 +19,7 @@ import type {
 export type StartAsPresetSourceParams = Readonly<{
   profiles: AIBackendProfile[];
   favoriteProfileIds: string[];
+  profileEnabledById?: ProfileEnabledById;
   machineId: string | null;
   serverId?: string | null;
   /** The Preset a new Session starts as when nothing is chosen ("Code"): it carries the "Default" tag. */
@@ -44,6 +46,7 @@ export function useStartAsPresetSource(
   const model = useProfilesListModel({
     customProfiles: params.profiles,
     favoriteProfileIds: params.favoriteProfileIds,
+    profileEnabledById: params.profileEnabledById,
     machineId: params.machineId,
     serverId: params.serverId,
   });

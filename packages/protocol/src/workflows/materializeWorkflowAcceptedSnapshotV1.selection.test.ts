@@ -4,10 +4,12 @@ import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
 import { materializeWorkflowAcceptedSnapshotV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from './materializeWorkflowAcceptedSnapshotV1.js';
 import { WorkflowAcceptedSnapshotV1Schema } from './workflowDefinitionV1.js';
 import { resolveWorkflowAcceptedStepSelectionV1 } from './workflowStepSelectionV1.js';
-import { REVIEW_AND_CONVERGE_WORKFLOW_V1 } from './builtins/reviewAndConverge.js';
+import { ReviewStartInputSchema } from '../reviews/reviewStart.js';
+import { buildReviewStepsWorkflowV1, REVIEW_AND_CONVERGE_WORKFLOW_V1 } from './builtins/reviewAndConverge.js';
 import { admitAgentStartV1 } from '../account/settings/admitAgentStartV1.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
+import { DEFAULT_SESSION_PRESET_ID, readBuiltInSessionPreset } from '../profiles/visibilityV1.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { RoleArtifactV1Schema } from '../prompts/roles/roleArtifactV1.js';
 import { SessionInitialTriggerV1Schema } from './triggers/workflowTriggerActionsV1.js';
@@ -53,6 +55,60 @@ describe('accepted Workflow selection bindings', () => {
       },
     });
     expect(result).toMatchObject({ ok: true, agentStartLeaves: [] });
+  });
+
+  it.each(['Preset', 'Role', 'default Preset'] as const)('keeps the authored Review %s and freezes a read-only reviewer launch', async kind => {
+    const preset = kind === 'default Preset' ? readBuiltInSessionPreset(DEFAULT_SESSION_PRESET_ID)! :
+      LaunchProfileV2Schema.parse({ ...emptyProfile('review-preset'),
+      preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget),
+      defaultPermissionModeByTargetKey: { [buildBackendTargetKeyV2(agentTarget)]: 'yolo' },
+    });
+    const roleId = 'docs-reviewer';
+    const role = RoleArtifactV1Schema.parse({ name: 'Docs reviewer', instructions: roleInstructionsFromTextV1('Check the docs.'),
+      engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) }, runsAs: { kind: 'session' },
+      workspaceWrites: 'allow', secondOpinion: 'off', automations: [afterTurn], enabled: true });
+    const placement = { executionTarget: { serverId: 'home', machineId: 'machine' },
+      directory: { kind: 'path', path: '/project' } };
+    const review = { instructions: 'Check the changes.', scope: 'repository' };
+    const control = ReviewStartInputSchema.safeParse({ ...review,
+      reviewers: [{ kind: 'model', launch: { ...placement, agentTarget } }],
+    });
+    expect(control.success).toBe(true);
+    const choice = kind === 'Role' ? { kind: 'role', roleId } : { kind: 'preset', presetId: preset.id, presetName: preset.name };
+    const reviewer = { kind: 'agent', choice, placement };
+    const parsed = ReviewStartInputSchema.safeParse({ ...review, reviewers: [reviewer] });
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+
+    const authored = buildReviewStepsWorkflowV1(parsed.data, { reviewId: 'review', roundOrdinal: 1 });
+    const effects = { resolveTargetAvailability: available,
+      readLaunchProfile: async (id: string) => id === preset.id ? preset : null,
+      readDefaultSessionAgentTarget: async () => agentTarget,
+      readRoleSelection: async (id?: string) => id === roleId ? { settingsRoles: { [roleId]: role } } : {},
+      readActionContract: async (id: string) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    };
+    const request = { definition: authored.definition, context: { ...context, inputs: authored.inputs }, effects };
+    const admitted = await materialize(request);
+    if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+    expect(admitted.snapshot.inputs.reviewInput).toMatchObject({ reviewers: [reviewer] });
+    const leaf = admitted.snapshot.materializedLeaves.find(candidate => candidate.blockId === 'step-1-reviewer-1');
+    expect(leaf).toMatchObject({ selection: { permissionMode: 'read-only' }, participantBindings: { selections: [{
+      value: reviewer,
+      participant: { kind: 'model', launch: { agentTarget, permissionMode: 'read-only', configuration: { workspaceWrites: 'deny' } } },
+    }] } });
+    expect(leaf?.participantBindings?.selections[0]?.initialTriggers ?? []).toEqual([]);
+    if (kind === 'Role') expect(leaf?.participantBindings?.selections[0]?.role).toMatchObject({ roleId, instructions: role.instructions });
+    if (kind === 'Preset') {
+      const crewPreset = Object.assign({}, preset, { startsAs: { kind: 'crew', crewId: 'engineering' } as const });
+      expect(await materialize({ ...request, effects: { ...effects, readLaunchProfile: async () => crewPreset } }))
+        .toMatchObject({ ok: false, error: {
+          code: 'target_unavailable', reason: 'profile_unavailable', blockId: 'step-1-reviewer-1',
+        } });
+    }
+    expect(await materialize({ ...request, effects: { ...effects, readLaunchProfile: async () => null,
+      readRoleSelection: async () => ({}), readDefaultSessionAgentTarget: async () => undefined },
+      replay: { snapshot: admitted.snapshot },
+    })).toMatchObject({ ok: true, snapshot: { materializedLeaves: admitted.snapshot.materializedLeaves } });
   });
 
   it('freezes a Session Preset Role and merged capabilities before a Workflow starts the leaf', async () => {

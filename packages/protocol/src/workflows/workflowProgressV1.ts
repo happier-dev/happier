@@ -31,7 +31,7 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { AutomationEventSourceDisplayLabelV1Schema, MAX_AUTOMATION_SOURCE_DISPLAY_LABEL_CODE_POINTS } from '../automations/automationEventJsonBoundsV1.js';
 import { ExecutionRunResumeHandleProviderSessionV1Schema } from '../execution/runs/startRequest.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
-import { normalizeExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
+import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import {
   WorkflowArtifactRevisionV1Schema,
   WorkflowDefinitionIdV1Schema,
@@ -506,9 +506,11 @@ export function projectWorkflowLoopItemDisplayLabelV1(value: unknown): string | 
   const fields = value as Record<string, unknown>;
   // Participant identity is not a name. The Run reader resolves Sessions through
   // its Home-qualified title owner; a model may already carry an authored title.
-  const participant = fields.kind === 'session' || fields.kind === 'bot' || fields.kind === 'model'
-    ? normalizeExecutableParticipantSelectionV1(value) : null;
-  if (participant !== null) return participant.kind === 'model' ? scalar(participant.launch.title) : undefined;
+  const participant = fields.kind === 'session' || fields.kind === 'bot' || fields.kind === 'model' || fields.kind === 'agent'
+    ? normalizeAuthoredExecutableParticipantSelectionV1(value) : null;
+  if (participant?.kind === 'model') return scalar(participant.launch.title);
+  if (participant?.kind === 'agent') return participant.choice.kind === 'preset' ? scalar(participant.choice.presetName) : undefined;
+  if (participant !== null) return undefined;
   for (const key of ['title', 'displayName', 'name']) {
     const label = Object.prototype.hasOwnProperty.call(fields, key) ? scalar(fields[key]) : undefined;
     if (label !== undefined) return label;

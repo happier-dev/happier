@@ -5,7 +5,7 @@ import { resolveWorkflowAcceptedStepSelectionV1 } from '../../workflows/workflow
 import { sameStrictJsonValue, StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
-import { normalizeExecutableParticipantSelectionV1, type ExecutableParticipantSelectionV1 } from '../../discussions/executableParticipants.js';
+import { normalizeAuthoredExecutableParticipantSelectionV1, type AuthoredExecutableParticipantSelectionV1 } from '../../discussions/executableParticipants.js';
 import type { DiscussionOpenedMessageV1 } from '../../discussions/actions.js';
 import { readWorkflowDiscussionContextV1 } from '../../workflows/workflowDiscussionContextV1.js';
 import type { WorkflowBlock } from '../../workflows/workflowV1.js';
@@ -68,9 +68,9 @@ export async function executeWorkflowDiscussionRoundProjectV1(input: unknown, co
     const raw = request.rosterInput ? binding.structure.inputs[request.rosterInput] : undefined;
     if (!declaration?.multiple || !declaration.inputType || !('hostType' in declaration.inputType)
       || declaration.inputType.hostType !== 'agentParticipant' || !Array.isArray(raw)) return unavailable();
-    const roster: ExecutableParticipantSelectionV1[] = [];
+    const roster: AuthoredExecutableParticipantSelectionV1[] = [];
     for (const value of raw) {
-      const participant = normalizeExecutableParticipantSelectionV1(value);
+      const participant = normalizeAuthoredExecutableParticipantSelectionV1(value);
       if (!participant) return unavailable();
       roster.push(participant);
     }

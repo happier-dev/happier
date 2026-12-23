@@ -6,7 +6,7 @@ import { StrictJsonValueSchema, projectNativeJsonValueForTransport, type JsonVal
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1, type WorkflowBlock, type WorkflowInputDefinition, type WorkflowStep } from './workflowV1.js';
 import type { WorkflowValueReference } from './workflowReferenceV1.js';
 import { WorkflowDefinitionCaptureProvenanceV1Schema } from './workflowDefinitionV1.js';
-import { ExecutableParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
+import { AuthoredExecutableParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
 import { readDiscussionAttachmentPayloadsV1 } from '../discussions/content.js';
 
 /** Closed, read-only capture operands. Source text is always read under the caller's authority. */
@@ -20,7 +20,7 @@ export const WorkflowDefinitionCaptureRequestV1Schema = lazyZodSchema(() => z.st
     dependsOnMessageIds: z.optional(z.array(DiscussionMessageIdSchema)),
     instruction: z.optional(z.string().check(z.minLength(1))),
     perRun: z.optional(z.boolean()),
-    participant: z.optional(ExecutableParticipantSelectionV1Schema),
+    participant: z.optional(AuthoredExecutableParticipantSelectionV1Schema),
   })).check(z.refine(choices => new Set(choices.map(choice => choice.messageId)).size === choices.length))),
 }));
 export type WorkflowDefinitionCaptureRequestV1 = z.infer<typeof WorkflowDefinitionCaptureRequestV1Schema>;
@@ -31,7 +31,7 @@ const CaptureStepSchema = lazyZodSchema(() => z.strictObject({
   dependsOnMessageIds: z.array(DiscussionMessageIdSchema),
   inputName: z.optional(z.string()), instruction: z.optional(z.string()),
   perRun: z.boolean(), participantInputName: z.optional(z.string()),
-  participant: z.optional(ExecutableParticipantSelectionV1Schema),
+  participant: z.optional(AuthoredExecutableParticipantSelectionV1Schema),
 }));
 export const WorkflowDefinitionCaptureResultV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.enum(['ready', 'needs_review']), name: z.string(),

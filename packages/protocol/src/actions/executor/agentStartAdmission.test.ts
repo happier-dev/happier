@@ -682,6 +682,19 @@ describe('canonical Action agent-start adapter', () => {
     });
   });
 
+  it('passes saved Review choices to Workflow admission before requesting a concrete Agent start', () => {
+    const placement = { executionTarget: { serverId: 'server', machineId: 'run-machine' },
+      directory: { kind: 'path', path: '/repo' } };
+    const reviewers = [
+      { kind: 'agent', choice: { kind: 'preset', presetId: 'review-preset', presetName: 'Review' }, placement },
+      { kind: 'agent', choice: { kind: 'role', roleId: 'docs-reviewer' }, placement },
+    ];
+    const result = resolveActionAgentStartRequestsV1({ actionId: 'review.start',
+      input: { instructions: 'Review the changes', reviewers }, context: {},
+      baseline: { machineId: 'run-machine', directory: '/repo' } });
+    expect(result).toMatchObject({ ok: true, requests: [], effectiveInput: { reviewers } });
+  });
+
   it('admits known spawn policy facts while its nonauthority initial input remains dynamic', () => {
     const result = resolveActionAgentStartRequestsV1({ actionId: 'session.spawn_new', input: {
       executionTarget: { serverId: 'server', machineId: 'run-machine' }, directory: { kind: 'path', path: '/repo' },

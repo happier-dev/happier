@@ -16,7 +16,7 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { defineProtocolJsonValue } from '../plugins/actions/protocolComposableSchema.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
-import { ExecutableSessionParticipantSelectionV1Schema, ExecutableModelParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
+import { AuthoredAgentParticipantSelectionV1Schema, ExecutableSessionParticipantSelectionV1Schema, ExecutableModelParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
 import { ReviewRequestedReviewerInputV1Schema } from './reviewHumanV1.js';
 import { ReviewRoundBindingV1Schema } from './reviewRoundBindingV1.js';
 import { ReviewFindingSeveritySchema } from './reviewFindingClassification.js';
@@ -96,6 +96,7 @@ export const ReviewReviewerSelectionV1Schema = lazyZodSchema(() => asProtocolZod
   ReviewEngineReviewerSelectionV1Schema,
   z.extend(ExecutableSessionParticipantSelectionV1Schema, { includeSessionTranscript: z.optional(z.boolean()) }),
   z.extend(ExecutableModelParticipantSelectionV1Schema, { includeSessionTranscript: z.optional(z.boolean()) }),
+  z.extend(AuthoredAgentParticipantSelectionV1Schema, { includeSessionTranscript: z.optional(z.boolean()) }),
   z.strictObject({ kind: z.literal('person'), ...ReviewRequestedReviewerInputV1Schema.shape }),
 ]))));
 export type ReviewReviewerSelectionV1 = z.infer<typeof ReviewReviewerSelectionV1Schema>;
@@ -161,6 +162,7 @@ export function reviewReviewerIdentitiesForStartV1(input: Pick<ReviewStartInput,
     const name = reviewer.kind === 'engine' ? readEngineLabel?.(reviewer, id)
       : reviewer.kind === 'model' ? readModelLabel?.(reviewer)
       : reviewer.kind === 'session' ? sessionIdentity?.displayName
+      : reviewer.choice.kind === 'preset' ? reviewer.choice.presetName
       : undefined;
     if (name) reviewerDisplayNames[id] = name;
     if (agentId) reviewerAgentIds[id] = agentId;

@@ -747,7 +747,8 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             const parsedReviewer = ReviewReviewerSelectionV1Schema.safeParse(value);
             if (!parsedReviewer.success) return { ok: false, errorCode: 'invalid_parameters' };
             const reviewer = parsedReviewer.data;
-            if (reviewer.kind === 'person') {
+            if (reviewer.kind === 'person' || reviewer.kind === 'agent') {
+                // A saved choice resolves when the composed Review admits its Session leaf.
                 reviewers.push(reviewer);
                 continue;
             }
