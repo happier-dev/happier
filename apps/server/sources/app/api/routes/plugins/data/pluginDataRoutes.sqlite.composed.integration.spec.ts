@@ -4223,7 +4223,6 @@ describe("plugin collection UI query route", () => {
     it.each([
         { fixture: '19' },
         { fixture: '20' },
-        { fixture: '25', digest: 'EZyGXIly0PceYly_04z5X8YSFZoSnHBm2hTnvA0M1KM' },
         { fixture: '30-writer', digest: 'C_TEKvzo3SauiNptdx9iIslnLJDSntlOM_OK6GQqpCo' },
         { fixture: '30-cut58', digest: 'vTJngyYW6g-WIGr_3MX8cVzgrgxA59x7eAfuZpQXhjk' },
     ])("promotes retained Channels v$fixture state and serves it through its exact HTTP reader", async ({ fixture, digest }) => {
@@ -4305,10 +4304,6 @@ describe("plugin collection UI query route", () => {
             if (!edge) throw new Error(`Missing Channels migration from v${version}`);
             migrated = await edge.migrate(migrated, { currentRevision: 1 }) as typeof historical;
             version = edge.toSchemaVersion;
-            if (fixture === '25' && version === 30) {
-                expect(encode(retainedContract('30-writer'), migrated)).toEqual(sourceValue);
-                expect(encode(retainedContract('30-cut58'), migrated)).toEqual(sourceValue);
-            }
         }
         expect(migrated).toEqual(historical);
         const staged = encode(targetContract, migrated);

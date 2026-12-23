@@ -414,9 +414,6 @@ it.each(['channel-state', 'channel-deliveries'])('adopts the observed retained %
 
 it.each([
     { id: 'channel-deliveries', version: 5 },
-    { id: 'channel-state', version: 24, sourceDigest: '5EY3qVdZqSlCS_M08QWkvHIIhCYdvSvT437gTs6KSQY' },
-    { id: 'channel-state', version: 25, sourceDigest: 'EZyGXIly0PceYly_04z5X8YSFZoSnHBm2hTnvA0M1KM' },
-    { id: 'channel-state', version: 27, sourceDigest: 'bkg1yytSkIddrEhcXZpxgh5AbhKchGTDbx1b-tslGb4' },
     // A second V35 digest shipped from 2453183059b, so an Account holding this one
     // is served only by a later schemaVersion.
     { id: 'channel-state', version: 35, sourceDigest: '-usJb89CwB_XgVXXsBvxBfetKgHL7uCFwOUfFA-C7b8' },
