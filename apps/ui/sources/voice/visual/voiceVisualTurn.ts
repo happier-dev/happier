@@ -29,11 +29,16 @@ export function finishVoiceVisualTurn(ledger: VoiceSpokenDecisionLedger, seq: nu
     if (turn?.seq !== seq) return;
     visualTurns.delete(ledger);
     void turn.selection.then(held => {
-        const picture = held?.picture;
+        const answered = held?.picture;
         const marks = held?.computer?.marks;
-        if (picture && (picture.person.marks.length || picture.person.crop) && marks?.read()?.person === picture.person) {
-            marks.present(null);
-        }
+        if (!answered || !marks || marks.read()?.person !== answered.person) return;
+        const { picture, person } = answered;
+        const covers = person.marks.filter(mark => mark.kind === 'blur');
+        // Marks belong to their question. A cover holds its picture until the person leaves it.
+        if (covers.length) {
+            if (covers.length !== person.marks.length) marks.update(picture, 'person', covers);
+            marks.update(picture, 'voice', []);
+        } else if (person.marks.length || person.crop) marks.present(null);
     });
 }
 
@@ -58,7 +63,10 @@ function admit(ledger: VoiceSpokenDecisionLedger, seq: number, select: () => Pro
     const previous = visualTurns.get(ledger);
     if (previous?.seq === seq) return previous.selection;
     // Words that follow before the reply finished still refer to the same marks. This turn's end clears them.
-    const selection = select().catch(() => null);
+    const selection = select().then(held => {
+        held?.feature.browserWork.startTurn();
+        return held;
+    }).catch(() => null);
     visualTurns.set(ledger, { seq, selection });
     return selection;
 }

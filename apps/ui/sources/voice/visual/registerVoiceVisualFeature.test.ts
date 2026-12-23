@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
+import type { VoiceVisualBrowserCall } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import {
@@ -415,11 +416,13 @@ it('keeps an adopted Voice attempt’s mounted picker and region watch on the sa
         // The Machine is an external boundary. The Browser runtime validates the real Action request.
         const executeOnMachine = vi.fn(async (_args: RuntimeActionExecuteArgs) => denial);
         const dispatch = createBrowserRuntimeActionExecutor({ executeOnMachine });
-        const call = feature.bindVoiceBrowserActions(async (actionId, input, context) => {
-            const result = await dispatch({ actionId, input, context });
-            expect(result).toBe(denial);
-            return denial;
-        });
+        const shared = feature.readVoiceVisualSelection(getVoiceSessionAttemptId());
+        const call = (input: Omit<VoiceVisualBrowserCall, 'selection'>) =>
+            feature.executeBrowserAction({ ...input, selection: shared }, async (actionId, request, context) => {
+                const result = await dispatch({ actionId, input: request, context });
+                expect(result).toBe(denial);
+                return denial;
+            });
         await expect(call({ actionId: 'browser.automation.setValue', actionRequestId: 'edit', operands: {} }))
             .resolves.toMatchObject({ errorCode: 'access_denied' });
         expect(executeOnMachine).not.toHaveBeenCalled();

@@ -421,6 +421,15 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(document.querySelector<HTMLInputElement>('#to')!.value).toBe('');
     });
 
+    it('goes on with what the person asks for after they stopped it between two steps', async () => {
+        await draft.fill('#to', 'nora@example.test');
+        await draft.feature.controlSharedWork('stop');
+        // The reply that was stopped learns it from its next step.
+        await draft.personSpeaks();
+        expect(await draft.fill('#subject', 'Kickoff notes')).toMatchObject({ ok: true });
+        expect(document.querySelector<HTMLInputElement>('#subject')!.value).toBe('Kickoff notes');
+    });
+
     it('forgets the work when the share ends', async () => {
         const { work } = draft;
         await draft.fill('#to', 'nora@example.test');

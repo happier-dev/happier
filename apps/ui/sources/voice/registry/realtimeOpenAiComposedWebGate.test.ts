@@ -1179,9 +1179,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
     });
     const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
-    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID,
-      visual: { ...voice.visual, observationMode: 'live_watch' },
-    });
+    expect(voice.visual.observationMode).toBe('auto');
+    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
     const mount = new AbortController();
     const screen = await renderScreen(React.createElement(VoiceSessionRuntime));
     try {
@@ -1253,14 +1252,21 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(Array.from(pixels.slice(32, 36))).toEqual([255, 0, 0, 255]);
       emit({ type: 'response.created', event_id: 'started', response: { id: 'reply', status: 'in_progress' } });
       emit({ type: 'response.done', event_id: 'finished', response: { id: 'reply', status: 'completed', output: [] } });
-      await vi.waitFor(() => expect(binding.marks.read()).toBeNull());
+      // The marks belonged to that question. What the person covered stays covered.
+      await vi.waitFor(() => expect(binding.marks.read()?.person.marks.map(mark => mark.id)).toEqual(['covered']));
       const followUp = sent().length;
       emit({ type: 'input_audio_buffer.speech_started', item_id: 'spoken-again', event_id: 'next-start' });
       emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'spoken-again', event_id: 'next-end' });
       emit({ type: 'input_audio_buffer.committed', item_id: 'spoken-again', event_id: 'next-commit' });
       emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'spoken-again',
         event_id: 'next-transcript', transcript: 'And now?' });
-      await vi.waitFor(() => expect(sent().slice(followUp).map(event => event.type)).toEqual(['response.create']));
+      await vi.waitFor(() => expect(sent().slice(followUp).map(event => event.type)).toEqual([
+        'conversation.item.create', 'response.create',
+      ]));
+      const [followUpPicture, ...followUpText] = sent()[followUp]!.item.content;
+      expect(followUpText).toEqual([{ type: 'input_text', text: '[captureId of preceding image] held-frame' }]);
+      const followUpPixels = raster.pixels(followUpPicture.image_url)!;
+      for (const index of [0, 1, 3, 4]) expect(Array.from(followUpPixels.slice(index * 4, index * 4 + 4))).toEqual([0, 0, 0, 255]);
       emit({ type: 'response.created', event_id: 'followed', response: { id: 'follow-up', status: 'in_progress' } });
       emit({ type: 'response.done', event_id: 'followed_done', response: { id: 'follow-up', status: 'completed', output: [] } });
 

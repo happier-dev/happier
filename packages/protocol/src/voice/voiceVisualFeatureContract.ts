@@ -213,17 +213,6 @@ export type VoiceVisualObservation = Readonly<{ turnId: string }>;
 export type VoiceVisualMediaTurn = Readonly<{ turnId: string; text: string; audio?: AudioPart; observation?: VoiceVisualObservation }>;
 type MediaRefusal = 'observation_not_approved' | 'observation_unavailable' | 'audio_unavailable' | 'tool_cancelled';
 export type VoiceVisualMediaResult<Result> = Readonly<{ status: 'sent'; result: Result }> | Readonly<{ status: 'refused'; code: MediaRefusal }>;
-export type VoiceVisualMultimodalClient<Result> = Readonly<{
-    reviewObservation(turnId: string, source: VoiceVisualMediaSource): Readonly<{
-        disclosure: Readonly<{ source: string; destination: string }>;
-        attach(): VoiceVisualObservation;
-    }> | null;
-    send(input: VoiceVisualMediaTurn): Promise<VoiceVisualMediaResult<Result>>;
-}>;
-export type VoiceVisualMediaHost<Result> = Readonly<{
-    readRoute(scope: VoiceVisualSelection['accountScope']): VoiceVisualMediaRoute;
-    send(input: VoiceMediaInput, signal: AbortSignal): Promise<Result>;
-}>;
 
 type HelperRoute = Extract<VoiceVisualMediaRoute, { kind: 'helper' }>;
 type Disclosure = Readonly<{ source: string; destination: string }>;
@@ -342,9 +331,6 @@ export type VoiceVisualFeatureModule = Readonly<{
         execute: VoiceVisualBrowserActionDispatch<Result>,
     ): Promise<Result | VoiceVisualRefusal>;
     mountVoiceBrowserPicker(input: VoiceVisualBrowserPickerInput, mountSignal: AbortSignal): VoiceVisualMountedBrowserPicker | null;
-    bindVoiceBrowserActions<Result extends { ok: boolean }>(
-        execute: VoiceVisualBrowserActionDispatch<Result>,
-    ): (call: Omit<VoiceVisualBrowserCall, 'selection'>) => Promise<Result | VoiceVisualRefusal>;
     createComputerShareDisclosure<Result>(
         proposal: VoiceVisualComputerShare,
         selectionSignal: AbortSignal,
@@ -370,7 +356,6 @@ export type VoiceVisualFeatureModule = Readonly<{
         host: VoiceVisualHandoffHost<Media, AttachRefusal>,
         reviewSignal?: AbortSignal,
     ): VoiceVisualHandoff<Media, AttachRefusal>;
-    createMultimodalClient<Result>(host: VoiceVisualMediaHost<Result>): VoiceVisualMultimodalClient<Result> | null;
     prepareMountedTurn<Result>(input: MountedVoiceVisualTurn, ports: MountedVoiceVisualTurnPorts<Result>): Promise<VoiceVisualMediaResult<Result>>;
     createVoiceWatch(
         publish: (state: VoiceVisualWatchState) => void, reportCleanupError: (error: unknown) => void, surfaceSignal?: AbortSignal,

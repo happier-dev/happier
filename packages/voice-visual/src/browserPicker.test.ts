@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 
-import { bindVoiceBrowserActions, mountVoiceBrowserPicker } from './browserPicker.js';
+import { mountVoiceBrowserPicker } from './browserPicker.js';
 import { createVoiceVisualFeature } from './index.js';
 
 function setup() {
@@ -45,8 +45,9 @@ it('dispatches sessionlessly as the requester and never picks up a later share f
     const { feature, picker } = setup();
     picker.disclose({ key: 'first', access: 'see' })!.share();
     const execute = vi.fn(async () => ({ ok: true as const }));
-    const dispatch = bindVoiceBrowserActions(feature, 'voice', execute);
-    const call = { actionId: 'browser.automation.snapshot', actionRequestId: 'request', operands: {} };
+    const call = { actionId: 'browser.automation.snapshot', actionRequestId: 'request', operands: {},
+        selection: feature.readVoiceVisualSelection('voice') };
+    const dispatch = (input: typeof call) => feature.executeBrowserAction(input, execute);
     await expect(dispatch(call)).resolves.toEqual({ ok: true });
     expect(execute).toHaveBeenLastCalledWith(call.actionId, expect.objectContaining({ viewId: 'first' }),
         expect.objectContaining({ expectedAccountId: 'requester', defaultSessionId: null }));

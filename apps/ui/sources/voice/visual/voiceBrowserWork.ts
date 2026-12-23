@@ -50,6 +50,8 @@ export type VoiceBrowserWork = Readonly<{
     /** Stop before the next effect and keep the result of an effect already on its way. */
     canStop(): boolean;
     cancel(): void;
+    /** The person asks for something new, so an earlier Stop no longer holds the next step back. */
+    startTurn(): void;
     takeOver(): Promise<void>;
     handBack(): Promise<void>;
     /** Settle one review with an admitted decision. `by` says who is told the outcome or asked again. */
@@ -118,6 +120,7 @@ export function createVoiceBrowserWork(host: Readonly<{
         gate = { opened, open };
     };
     const clear = () => {
+        stopped = false;
         submit = null;
         current = null;
         openGate(false);
@@ -250,6 +253,7 @@ export function createVoiceBrowserWork(host: Readonly<{
             openGate(false);
             patch({ phase: 'cancelled', hold: null, review: null, messages: [] });
         },
+        startTurn() { stopped = false; },
         async takeOver() {
             const held = current;
             if (!state || !held || state.phase === 'sending' || state.hold === 'taken') return;

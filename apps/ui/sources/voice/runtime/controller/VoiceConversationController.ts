@@ -64,7 +64,8 @@ export type VoiceConversationToolBarrier = Readonly<{
     signal?: AbortSignal | null;
     turnOrigin?: SpokenActionTurnOrigin;
     personTurnSeq?: number;
-    isStopped?: () => boolean;
+    /** Aborts when the person stops this reply. */
+    stopSignal?: AbortSignal;
   }>): Promise<Readonly<{ status: 'submitted' | 'cancelled' | 'failed' }>>;
   /** Terminal response/attempt cancellation. */
   cancel(responseId: string): void;
@@ -269,7 +270,8 @@ type Attempt = {
   pendingReconnectBackoffAbortController: AbortController | null;
   toolBarrier: VoiceConversationToolBarrier | null;
   activeToolResponseIds: Set<string>;
-  stoppedResponseIds: Set<string>;
+  /** The person's Stop of each reply; an aborted one is a stopped reply. */
+  responseStops: Map<string, AbortController>;
   toolTasks: Set<Promise<void>>;
   inputCommitRequired: boolean;
   heldInputControls: Extract<VoiceRealtimePreparation, Readonly<{ kind: 'prepared' }>>['session']['heldInput'];
@@ -321,11 +323,21 @@ function maybeMarkPendingReadoutComplete(attempt: Attempt): void {
   attempt.pendingReadoutForReply = null;
 }
 
+function readResponseStop(attempt: Attempt, responseId: string): AbortController {
+  let stop = attempt.responseStops.get(responseId);
+  if (!stop) attempt.responseStops.set(responseId, stop = new AbortController());
+  return stop;
+}
+
+function isStopped(attempt: Attempt, responseId: string): boolean {
+  return attempt.responseStops.get(responseId)?.signal.aborted === true;
+}
+
 function clearInputOrigins(attempt: Attempt): void {
   attempt.pendingResponseInput = null;
   attempt.currentTurnInput = null;
   attempt.responseInputs.clear();
-  attempt.stoppedResponseIds.clear();
+  attempt.responseStops.clear();
   attempt.outputResponseId = null;
   attempt.outputStoppedByPerson = false;
   attempt.replyAwaited = false;
@@ -933,7 +945,7 @@ export function createVoiceConversationController(
             attempt.replyAwaited = false;
           }
           if (event.type === 'assistant_output_started' && event.responseId) {
-            if (attempt.stoppedResponseIds.has(event.responseId)) continue;
+            if (isStopped(attempt, event.responseId)) continue;
             attempt.outputResponseId = event.responseId;
             if (attempt.outputStoppedByPerson) {
               attempt.outputStoppedByPerson = false;
@@ -950,11 +962,11 @@ export function createVoiceConversationController(
             attempt.replySign = 'response';
             attempt.replyAwaited = false;
             if (attempt.pendingResponseInput?.stopped) {
-              attempt.stoppedResponseIds.add(event.responseId);
+              readResponseStop(attempt, event.responseId).abort();
               attempt.pendingResponseInput = null;
               attempt.responseRequested = !deps.clientRequestsResponses;
             }
-            if (attempt.stoppedResponseIds.has(event.responseId)) continue;
+            if (isStopped(attempt, event.responseId)) continue;
             attempt.currentResponseInterrupted = false;
             attempt.responseRequested = !deps.clientRequestsResponses;
             attempt.pendingReadoutForReply = attempt.decisionLedger.snapshotPendingReadout();
@@ -973,7 +985,7 @@ export function createVoiceConversationController(
             if (input?.personTurnSeq !== undefined && !input.hasToolCalls) {
               deps.onPersonTurnFinished?.(attempt.decisionLedger, input.personTurnSeq);
             }
-            if (attempt.stoppedResponseIds.has(event.responseId)) continue;
+            if (isStopped(attempt, event.responseId)) continue;
             if (attempt.activeToolResponseIds.has(event.responseId)) {
               attempt.pendingReadoutForReply = null;
             } else {
@@ -1017,7 +1029,7 @@ export function createVoiceConversationController(
               signal: attempt.abortController.signal,
               turnOrigin,
               personTurnSeq,
-              isStopped: () => attempt.stoppedResponseIds.has(responseId),
+              stopSignal: readResponseStop(attempt, responseId).signal,
             });
             const task = runBarrier().then(async (result) => {
               if (!owns(attempt) || result.status === 'cancelled' || result.status === 'submitted') return;
@@ -1119,7 +1131,7 @@ export function createVoiceConversationController(
       pendingReconnectBackoffAbortController: null,
       toolBarrier: null,
       activeToolResponseIds: new Set(),
-      stoppedResponseIds: new Set(),
+      responseStops: new Map(),
       outputResponseId: null,
       outputStoppedByPerson: false,
       toolTasks: new Set(),
@@ -1481,9 +1493,9 @@ export function createVoiceConversationController(
   const stopActiveResponse = (): void => {
     const attempt = current;
     if (!attempt || !owns(attempt)) return;
-    for (const id of attempt.responseInputs.keys()) attempt.stoppedResponseIds.add(id);
-    for (const id of attempt.activeToolResponseIds) attempt.stoppedResponseIds.add(id);
-    if (attempt.outputResponseId) attempt.stoppedResponseIds.add(attempt.outputResponseId);
+    for (const id of attempt.responseInputs.keys()) readResponseStop(attempt, id).abort();
+    for (const id of attempt.activeToolResponseIds) readResponseStop(attempt, id).abort();
+    if (attempt.outputResponseId) readResponseStop(attempt, attempt.outputResponseId).abort();
     if (attempt.responseRequested) {
       // Speech stop can request a response before the provider identifies its input.
       if (deps.clientRequestsResponses) attempt.pendingResponseInput ??= { origin: unattendedTurnOrigin(attempt) };
@@ -1647,7 +1659,7 @@ export function createVoiceConversationController(
     start,
     stop,
     stopActiveResponse,
-    isResponseStopped: responseId => current?.stoppedResponseIds.has(responseId) === true,
+    isResponseStopped: responseId => !!current && isStopped(current, responseId),
     fail,
     performTurnControl,
     sendClientControl,

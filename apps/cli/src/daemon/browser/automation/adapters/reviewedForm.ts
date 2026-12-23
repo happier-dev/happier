@@ -51,7 +51,8 @@ const PAGE = `
     .map(id => text(field.getRootNode().getElementById(id)?.textContent)).filter(Boolean).join(' ');
   const fieldErrors = form => controlsOf(form).filter(field => attribute(field, 'aria-invalid') === 'true')
     .map(field => [labelOf(field), described(field)].filter(Boolean).join(': '));
-  const notices = () => Array.from(document.querySelectorAll('[role="alert"],[role="status"],[aria-live="assertive"]'))
+  const ALERTS = '[role="alert"],[aria-live="assertive"]';
+  const notices = (selector = ALERTS + ',[role="status"]') => Array.from(document.querySelectorAll(selector))
     .filter(shown).map(notice => text(notice.textContent)).filter(Boolean);
 `;
 
@@ -99,7 +100,8 @@ function canonicalForm(form: BrowserReviewedFormV1): BrowserReviewedFormV1 {
 
 /**
  * What the page shows after the click. `settled: false` means keep looking; its outcome is what stands if time runs out.
- * A form that still holds the draft is never accepted, and an alert beside it is quoted rather than guessed at.
+ * An alert is quoted and never accepted, and neither is a form that still holds the draft. A form that is gone counts
+ * as accepted once the page says something new or another page opened; its absence alone says nothing.
  */
 export function reviewedOutcomeExpression(locator: string, form: BrowserReviewedFormV1): string {
   const hadText = form.fields.some(field => typeof field.value === 'string' && field.value !== '');
@@ -111,12 +113,14 @@ export function reviewedOutcomeExpression(locator: string, form: BrowserReviewed
     const seen = held?.seen ?? [];
     const found = ${locate(parseLocator(locator))};
     const form = held && shown(held.form) ? held.form : found.length === 1 && found[0].form && shown(found[0].form) ? found[0].form : null;
-    const fresh = notices().filter(notice => !seen.includes(notice));
+    const unseen = notice => !seen.includes(notice);
+    const fresh = notices().filter(unseen);
+    const alerted = notices(ALERTS).some(unseen);
     if (form) {
       const typed = controlsOf(form).filter(field => field instanceof HTMLTextAreaElement
         || field instanceof HTMLInputElement && !['checkbox', 'radio', 'file'].includes(field.type));
       if (${hadText} && typed.length > 0 && typed.every(field => field.value === '')) {
-        return { settled: true, outcome: 'accepted', messages: fresh };
+        return { settled: true, outcome: alerted ? 'unconfirmed' : 'accepted', messages: fresh };
       }
       const blocked = form.noValidate ? [] : controlsOf(form).filter(field => field.matches(':invalid'))
         .map(field => [labelOf(field), text(field.validationMessage)].filter(Boolean).join(': '));
@@ -126,8 +130,11 @@ export function reviewedOutcomeExpression(locator: string, form: BrowserReviewed
       if (fresh.length > 0) return { settled: true, outcome: 'unconfirmed', messages: fresh };
       return errors.length > 0 ? { settled: false, outcome: 'refused', messages: errors } : waiting;
     }
+    if (alerted) return { settled: true, outcome: 'unconfirmed', messages: fresh };
     if (document.querySelector('[aria-busy="true"]')) return waiting;
     const evidence = fresh.length > 0 ? fresh : [text(document.querySelector('h1')?.textContent) || text(document.title)].filter(Boolean);
+    // The remembered form is still known here, so this is the same document.
+    if (held && fresh.length === 0) return { settled: false, outcome: 'unconfirmed', messages: evidence };
     const status = performance.getEntriesByType?.('navigation')[0]?.responseStatus ?? 0;
     // An error page or a sign-in page also replaces the form; neither shows that anything was sent.
     const accepted = status < 400 && !document.querySelector('input[type="password"]');

@@ -40,6 +40,7 @@ import {
   createFrontDoorActionExecute,
   requireActionSuccess,
 } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { randomUUID } from '@/platform/randomUUID';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -82,6 +83,8 @@ export type VoiceToolEffectClass = 'read_only' | 'mutation' | 'external';
 
 export type VoiceToolInvocationContext = Readonly<{
   signal?: AbortSignal;
+  /** The person stopped this reply: a request still waiting for them is taken back, an effect already sent goes on. */
+  stopSignal?: AbortSignal;
   effectId?: string;
   callId?: string;
   /** Host-captured Home scope; never accepted from tool arguments. */
@@ -493,9 +496,14 @@ export function createVoiceToolHandlers(
           }, ctx?.turnOrigin, deps.playHostText, decisionTurn);
           if (id !== COMPUTER_RECORDING_ACTION_IDS_V1.start || !share || !actionRequestId) return run(signal);
           const { startVoiceRecording } = await import('@/voice/visual/voiceRecordingStart');
-          return startVoiceRecording({ scope: account, requestId: actionRequestId, signal, start: () => run(),
-            onApprovalPending: () => announceVoiceApprovalTap('tap_required', deps.playHostText, signal),
-            onStarted: answer => feature.followComputerRecording(share, answer, operands.durationMs) });
+          const waiting = mergeAbortSignals([signal, ctx?.stopSignal]);
+          try {
+            return await startVoiceRecording({ scope: account, requestId: actionRequestId, signal: waiting.signal, start: () => run(),
+              onApprovalPending: () => announceVoiceApprovalTap('tap_required', deps.playHostText, waiting.signal),
+              onStarted: answer => feature.followComputerRecording(share, answer, operands.durationMs) });
+          } finally {
+            waiting.dispose();
+          }
         }, ctx?.signal, share, refresh);
       };
       const stopsRecording = actionId === COMPUTER_RECORDING_ACTION_IDS_V1.stop;
@@ -603,10 +611,15 @@ export function createVoiceToolHandlers(
         : actionInputIssueFailure({ code: 'custom', path: ['heldItem'] });
       if (!held.ok) return serializeVoiceActionExecuteResult(actionId, held, { canonicalResult });
       actionInput = message;
+      const { withdrawVoiceApproval } = await import('@/voice/visual/voiceApprovalTap');
       sendExecute = createFrontDoorActionExecute(undefined, { ...actionExecuteOptions, ...held.options,
-        // This card is answered by tap; a spoken reply would start a new turn.
-        ...(deps.playHostText ? { onBlockingApprovalPending: ({ signal }) =>
-          announceVoiceApprovalTap('tap_required', deps.playHostText, signal) } : {}) });
+        onBlockingApprovalPending: ({ artifactId, scope, signal }) => {
+          const withdraw = () => withdrawVoiceApproval(artifactId, scope);
+          if (ctx?.stopSignal?.aborted) return withdraw();
+          ctx?.stopSignal?.addEventListener('abort', withdraw, { once: true });
+          // This card is answered by tap; a spoken reply would start a new turn.
+          announceVoiceApprovalTap('tap_required', deps.playHostText, mergeAbortSignals([signal, ctx?.stopSignal]).signal);
+        } });
     }
     let spawnAgentTarget: AgentExecutionTargetV1 | undefined;
     let spawnSelection: Parameters<typeof readVoiceSpawnAlternative>[0] | undefined;

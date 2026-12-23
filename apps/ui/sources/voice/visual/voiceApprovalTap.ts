@@ -8,6 +8,13 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+/** Takes back a request Voice made: its card can no longer be approved. One that was already approved goes on. */
+export function withdrawVoiceApproval(artifactId: string, scope: ServerAccountScope): void {
+    fireAndForget(createFrontDoorActionExecute()('approval.request.decide', { artifactId, decision: 'cancel' }, {
+        surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId,
+    }), { tag: 'Voice.approval.withdraw' });
+}
+
 /**
  * Follows an Action Voice asked for past its own approval: the tool call stays open, so Voice hears what was done and
  * never that something was only asked. Ending `signal`, or `withdraw`, takes the request back.
@@ -27,9 +34,7 @@ export async function settleAfterVoiceApprovalTap(input: Readonly<{
     const { artifactId } = outcome;
     // Without a signal: a tap can still win from the withdrawal, and what it did must be found.
     const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
-    const withdraw = () => fireAndForget(createFrontDoorActionExecute()('approval.request.decide', { artifactId, decision: 'cancel' }, {
-        surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId,
-    }), { tag: 'Voice.approval.withdraw' });
+    const withdraw = () => withdrawVoiceApproval(artifactId, scope);
     let answered: (() => void) | void;
     try {
         if (signal?.aborted) withdraw();

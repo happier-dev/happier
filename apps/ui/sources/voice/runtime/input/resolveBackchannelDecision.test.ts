@@ -26,7 +26,19 @@ describe('directed playback stop transcripts', () => {
         (transcript, control) => expect(resolveDirectedVoicePlaybackControl(transcript)).toBe(control),
     );
 
-    it.each(["Don't stop", '"Stop."', '“pause”', 'write stop', 'okay', 'Let me speak',
+    // Every App language, as the person says it on its own.
+    it.each([
+        ['en', 'Stop.', 'Continue.'], ['de', 'Stopp!', 'Weiter.'], ['nl', 'Stop.', 'Ga door.'],
+        ['fr', 'Arrête !', 'Continue.'], ['es', 'Para.', 'Continúa.'], ['it', 'Fermati.', 'Continua.'],
+        ['pt', 'Pare.', 'Continue.'], ['ru', 'Стоп.', 'Продолжай.'], ['pl', 'Zatrzymaj się.', 'Kontynuuj.'],
+        ['ca', 'Atura.', 'Continua.'], ['ja', '止めて。', '続けて。'], ['zh-Hans', '停。', '继续。'], ['zh-Hant', '停止。', '繼續。'],
+    ])('stops and continues on the plain words of %s', (_language, stop, go) => {
+        expect(resolveDirectedVoicePlaybackControl(stop)).toBe('stop');
+        expect(resolveDirectedVoicePlaybackControl(go)).toBe('continue');
+    });
+
+    it.each(['Arrête le serveur', 'Para el servidor', 'Weiter mit dem Test', 'Continua a scrivere', '停止服务器', '続けて書いて',
+        "Don't stop", '"Stop."', '“pause”', 'write stop', 'okay', 'Let me speak',
         'stop the server on nl2', 'pause the video', 'End.'])(
         'treats %s as ordinary speech',
         transcript => expect(resolveDirectedVoicePlaybackControl(transcript)).toBeNull(),

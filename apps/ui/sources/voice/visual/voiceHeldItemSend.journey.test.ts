@@ -19,6 +19,8 @@ import { DaemonComputerActionExecuteRequestV1Schema } from '@happier-dev/protoco
 import { PreparedTransferRpcRequestV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { decodeVoiceAssistantActions } from '@happier-dev/protocol/voice/actions';
+import type { VoiceRealtimeJsonValue, VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
+import type { VoiceRealtimeCanonicalEvent } from '@happier-dev/plugin-sdk/voice/client';
 
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -43,6 +45,11 @@ const { admitVoiceVisualTurn, createVoiceToolHandlers } = await import('../tools
 const { beginVoiceSessionRuntimePreparation, resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('../session/voiceSessionStore');
 const { createVoiceSpokenDecisionLedger, registerActiveVoiceDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
 const { storage } = await import('@/sync/domains/state/storage');
+const { createVoiceConversationController } = await import('../runtime/controller/VoiceConversationController');
+const { createSdkHandleConnection } = await import('../runtime/connection/VoiceRealtimeConnection');
+const { createRealtimeToolBarrierForVoiceHandlers } = await import('../tools/defaultRealtimeToolBarrier');
+const { readVoicePrivacySettings } = await import('@/sync/domains/settings/readVoicePrivacySettings');
+const { createOpenAiRealtimeProtocolAdapter } = await import('../../../../../packages/plugins/openai/src/ui/voice/protocol');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { resolvePortableServerIdentityForRoutingId } = await import('@/sync/domains/server/resolvePortableServerIdentityForRoutingId');
 const { writeExistingSessionDraft, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
@@ -238,6 +245,35 @@ async function startCall({ recordingAsks = false } = {}) {
         return JSON.parse(await handlers[action.t]!(action.args,
             { serverId, personTurnSeq: turn, turnOrigin: 'person', effectId: `effect-${++effect}` }));
     };
+    /** The same tool call inside a running reply: the call's own controller takes the person's words and their Stop. */
+    const inReply = async (name: string, args: Record<string, unknown>) => {
+        let deliver: (event: VoiceRealtimeJsonValue) => void = () => {};
+        let answer: (results: readonly VoiceRealtimeToolResultV1[]) => void = () => {};
+        const answered = new Promise<readonly VoiceRealtimeToolResultV1[]>(resolve => { answer = resolve; });
+        const controller = createVoiceConversationController({
+            adapter: { ...createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) }), id: 'held',
+                decodeControl: event => [event as VoiceRealtimeCanonicalEvent],
+                prepare: async () => ({ kind: 'prepared', session: { config: {}, safeMetadata: null } }) },
+            machine: { connecting() {}, connected() {}, ending() {}, disconnected() {}, failed() {} },
+            createConnection: async () => createSdkHandleConnection({ driver: {
+                open: async ({ onControl }) => { deliver = onControl; }, close: async () => {}, sendControl: async () => {} } }),
+            isSelectionCurrent: () => true, onCanonicalEvent: async () => {},
+            onPersonTurnAdmitted: (ledger, seq) => admitVoiceVisualTurn(ledger, seq, scope),
+            createToolBarrier: ({ decisionLedger }) => createRealtimeToolBarrierForVoiceHandlers({
+                handlers: createVoiceToolHandlers({ playHostText: async ({ text }) => { spoken.push(text); return { status: 'completed' }; },
+                    resolveSessionId: () => TARGET, currentServerId: serverId, currentSessionAddress: { serverId, sessionId: TARGET }, decisionLedger }),
+                readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
+                submitResults: async (_id, results) => { answer(results); }, continueResponse: async () => {} }),
+        });
+        expect(await controller.start({ controlSessionId: 'held' })).toEqual({ status: 'connected' });
+        await controller.sendClientControl({}, { turnOrigin: 'person' });
+        deliver({ type: 'response_created', responseId: 'reply' });
+        deliver({ type: 'tool_calls', responseId: 'reply', calls: [
+            { v: 1, responseId: 'reply', callId: `call-${++effect}`, toolName: name, order: 0, arguments: args as VoiceRealtimeJsonValue }] });
+        replies.push(() => controller.stop());
+        return { stop: () => controller.stopActiveResponse(), answer: answered.then(([result]) => result!) };
+    };
+    const replies: (() => Promise<void>)[] = [];
     const personSpeaks = async () => { turn = ledger.beginPersonTurn(); await admitVoiceVisualTurn(ledger, turn, scope); };
     await personSpeaks();
     const startsRecording = (input: Record<string, unknown> = {}) => call('action_execute', { actionId: recordingIds.start, input });
@@ -246,7 +282,7 @@ async function startCall({ recordingAsks = false } = {}) {
         source.sourceIdentity, undefined, { surface: 'ui', authority: 'present_user', actionRequestId: undefined }, accountId);
     const hangUp = () => { setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false }); };
     return {
-        startsRecording, saysStop: () => call('action_execute', { actionId: recordingIds.stop, input: {} }), hangUp, stopSharing: () => feature.stopSharing(), shown: () => feature.readComputerRecording()?.recording,
+        inReply, startsRecording, saysStop: () => call('action_execute', { actionId: recordingIds.stop, input: {} }), hangUp, stopSharing: () => feature.stopSharing(), shown: () => feature.readComputerRecording()?.recording,
         /** What the Machine holds: the clip, and whether it still records. */
         recorded: () => recorder.service.listRecordingsForView({ sourceId: source.sourceId }),
         stop: (recordingId: string) => presses(recordingIds.stop, recordingId),
@@ -268,7 +304,7 @@ async function startCall({ recordingAsks = false } = {}) {
                 .find(({ request }) => request.status === 'open' && request.actionId === 'session.message.send');
             await vi.waitFor(() => expect(open()).toBeTruthy());
             const card = open()!;
-            return { ...card, approve: () => createDefaultActionExecutor().execute('approval.request.decide', { artifactId: card.artifactId, decision: 'approve' },
+            return { ...card, status: () => ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(card.artifactId)!)).status, approve: () => createDefaultActionExecutor().execute('approval.request.decide', { artifactId: card.artifactId, decision: 'approve' },
                 { surface: 'ui', authority: 'present_user', serverId }) };
         },
         call, send: (heldItem: unknown) => call('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait', heldItem }),
@@ -278,6 +314,7 @@ async function startCall({ recordingAsks = false } = {}) {
                 files: [OPEN, DRAFTED, TARGET].flatMap(sessionId => readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope({ ...scope, sessionId }))) };
         },
         async end() {
+            await Promise.all(replies.map(stop => stop()));
             hangUp();
             unregister();
             viewer.abort();
@@ -356,6 +393,36 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         const described = JSON.stringify(await held.call('getActionSpec', { id: 'session.message.send' }));
         expect(described).toContain('heldItem');
         expect(described).not.toContain('"attachments"');
+    });
+
+    it('takes the card back on Stop, so a later tap sends nothing', async () => {
+        const recordingId = await held.record();
+        const reply = await held.inReply('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait',
+            heldItem: { kind: 'recording', recordingId } });
+        const card = await held.card();
+        reply.stop();
+        expect(await reply.answer).toMatchObject({ status: 'error', errorCode: 'approval_canceled' });
+        expect(card.status()).toBe('canceled');
+        await card.approve();
+        expect(card.status()).toBe('canceled');
+        expect(upload).not.toHaveBeenCalled();
+        expect(held.received).toEqual([]);
+    });
+
+    it('finishes a send the person already approved when they stop the reply', async () => {
+        const recordingId = await held.record();
+        const uploading = Promise.withResolvers<void>();
+        const finish = upload.getMockImplementation()!;
+        upload.mockImplementation(async request => { await uploading.promise; return finish(request); });
+        const reply = await held.inReply('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait',
+            heldItem: { kind: 'recording', recordingId } });
+        const approving = (await held.card()).approve();
+        await vi.waitFor(() => expect(upload).toHaveBeenCalled());
+        reply.stop();
+        uploading.resolve();
+        await approving;
+        expect(await reply.answer).toMatchObject({ status: 'success' });
+        expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
     });
 
     it.each([{ replaced: false }, { replaced: true }])('names the recording in the approval and sends only that one, replaced meanwhile: $replaced', async ({ replaced }) => {
@@ -484,6 +551,17 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         const artifactId = await waitForAsk();
         held.hangUp();
         expect(await starting).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
+        expect(askOf()?.request.status).toBe('canceled');
+        await tap(artifactId);
+        expect(held.recorded()).toEqual([]);
+    });
+
+    it('withdraws the request on Stop, so a later tap records nothing', async () => {
+        await begin({ recordingAsks: true });
+        const reply = await held.inReply('action_execute', { actionId: recordingIds.start, input: {} });
+        const artifactId = await waitForAsk();
+        reply.stop();
+        expect(await reply.answer).toMatchObject({ status: 'error', errorCode: 'approval_canceled' });
         expect(askOf()?.request.status).toBe('canceled');
         await tap(artifactId);
         expect(held.recorded()).toEqual([]);

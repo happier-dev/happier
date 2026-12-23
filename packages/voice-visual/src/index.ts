@@ -14,11 +14,11 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { BrowserAutomationActionResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
-import { bindVoiceBrowserActions, mountVoiceBrowserPicker } from './browserPicker.js';
+import { mountVoiceBrowserPicker } from './browserPicker.js';
 import { computerCaptureReceipt, createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation, presentComputerCapture, readComputerPictureConcealment } from './computerSharing.js';
 import { showDesktopGuidance } from './desktopGuidance.js';
 import { createVisualHandoff } from './handoff.js';
-import { createMultimodalClient, prepareMountedVoiceVisualTurn } from './multimodalClient.js';
+import { prepareMountedVoiceVisualTurn } from './multimodalClient.js';
 import { createBrowserWatchSource, createComputerRegionWatchSource, createRunWatchSource, createVoiceWatch } from './watch.js';
 
 export type { VoiceVisualFeatureModule } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
@@ -88,7 +88,6 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
     const feature: VoiceVisualFeatureModule = {
         available: true,
         mountVoiceBrowserPicker: (input, signal) => mountVoiceBrowserPicker(feature, input, signal),
-        bindVoiceBrowserActions: execute => bindVoiceBrowserActions(feature, host.attemptId, execute),
         createComputerShareDisclosure(proposal, selectionSignal, admit) {
             return createComputerShareDisclosure(proposal, selectionSignal, async (share, signal) => {
                 const lifetime = host.mergeSignals([host.signal, signal]);
@@ -173,11 +172,6 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         },
         presentComputerCapture,
         createVisualHandoff: (ports, reviewSignal = host.signal) => createVisualHandoff(reviewSignal, ports),
-        createMultimodalClient(ports) {
-            const scope = host.readAccountScope();
-            if (!scope || host.signal.aborted) return null;
-            return createMultimodalClient({ signal: host.signal, mergeSignals: host.mergeSignals, send: ports.send }, scope, ports.readRoute);
-        },
         prepareMountedTurn: (input, ports) => prepareMountedVoiceVisualTurn(host, input, ports),
         createVoiceWatch: createVoiceWatch(host.signal),
         createRunWatchSource,

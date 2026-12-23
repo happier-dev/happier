@@ -14,7 +14,7 @@ import { settleAfterVoiceApprovalTap } from './voiceApprovalTap';
 export async function startVoiceRecording(input: Readonly<{
     scope: ServerAccountScope;
     requestId: string;
-    /** Ends with the share, the call or this tool call. */
+    /** Ends with the share, the call, this tool call or the person's Stop. */
     signal: AbortSignal;
     start: () => Promise<ActionExecuteResult>;
     onApprovalPending: () => void;
