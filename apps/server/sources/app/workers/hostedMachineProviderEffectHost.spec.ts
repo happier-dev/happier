@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createManagedBootstrapSshKeyPair } from '@happier-dev/cli-common/machines/managed';
 import { createManagedMachinePresetPreparationBindingV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
+import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features/payload/capabilities/guestCliIdentityV1';
 import type { AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import * as hostedEffects from './hostedMachineProviderEffectHost';
 import { createManagedMachineProviderEffectContext, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 
@@ -26,8 +28,8 @@ const guestAnswer = (stdout: string) => ({ stdoutBase64: encodeBase64(new TextEn
 
 describe('Happier on a computer the Home makes', () => {
     const launch = { provider: { pluginId: policy.pluginId, localId: policy.localId }, schemaVersion: 1, name: 'Cloud', choices: { templateId: 'plain' } };
-    const releases = { source: 'home-payload', line: '0.3', channel: 'publicdev',
-        payloads: [{ target: { os: 'linux', arch: 'x64' }, sha256: 'a'.repeat(64), url: '/v1/cli.tar.gz' }] } as const;
+    const releases: GuestCliIdentityV1 = { source: 'home-payload', line: '0.3', channel: 'publicdev',
+        payloads: [{ target: { os: 'linux', arch: 'x64' }, sha256: 'a'.repeat(64), url: '/v1/cli.tar.gz' }] };
     const preparedCli = '/opt/happier/cli-dev/current/happier';
     const prepared = (cliIdentity: string) => ({ preparation: { enabled: true }, prepared: { status: 'ready' as const,
         binding: createManagedMachinePresetPreparationBindingV1({ content: { launch }, machineId: 'device', cliIdentity, credentialConfigurations: [] }),
@@ -37,7 +39,7 @@ describe('Happier on a computer the Home makes', () => {
         const templates: unknown[] = [];
         const reports: unknown[] = [];
         const installed = new Set<string>();
-        const string = { type: 'object', properties: { templateId: { type: 'string' } }, required: ['templateId'], additionalProperties: false };
+        const string: PluginJsonSchemaV2 = { type: 'object', properties: { templateId: { type: 'string' } }, required: ['templateId'], additionalProperties: false };
         const result = runManagedMachineProviderSandboxProvision({ ...policy,
             bindMaterializer: () => policy.materialize, choices: launch.choices, managedId: 'managed-1', retainedResult: options.retainedResult,
             fetch: vi.fn<typeof globalThis.fetch>(async () => new Response('archive', { status: options.archiveStatus ?? 200 })),

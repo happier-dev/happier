@@ -324,8 +324,8 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
         throw error;
     }));
     // Some providers answer a key they don't take as unknown, and some throw; nothing changed there either way.
-    if (result.kind === 'refused' || result.kind === 'unknown' && result.code === 'credential_unavailable')
-        throw new ManagedMachineNativeRefusal(result.code);
+    if (result.kind === 'refused') throw new ManagedMachineNativeRefusal(result.code);
+    if (result.kind === 'unknown' && result.code === 'credential_unavailable') throw new ManagedMachineNativeRefusal(result.code);
     if (result.kind !== 'confirmed') throw new ManagedMachineError('provider_unavailable');
     return input.effect === 'start' ? 'started' : 'stopped';
 }
@@ -623,7 +623,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
             deleteAt: number | null;
         }>;
         /** `deadline` ends a funded computer; one on its owner's key has none. */
-        type StartDecision = Readonly<{ kind: 'start'; deadline?: number }>;
+        type StartDecision = Readonly<{ kind: 'start' }> | Readonly<{ kind: 'start'; deadline: number }>;
         type RowPlan = {
             row: HostedLifecycleRow;
             isFunded: boolean;
@@ -1134,7 +1134,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     consider(now + Math.max(0, decision.deleteAt - archiveAtNow.getTime()));
                     return;
                 }
-                if (decision.kind === 'start' && decision.deadline === undefined) {
+                if (decision.kind === 'start' && !('deadline' in decision)) {
                     try {
                         await startHostedMachineAndCommit(row, { ...input, now: input.now ?? (() => new Date()) });
                     } catch (error) {
@@ -1321,7 +1321,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
                                     leaseId: lease.id,
                                     fenceToken: lease.fenceToken,
                                     providerResourceId: extractHostedSandboxProviderResourceId(nativeResult.resource.value, managed.id),
-                                    resource: nativeResult.resource.value,
+                                    resource: nativeResult.resource.value as Prisma.InputJsonValue,
                                 });
                             }
                         });

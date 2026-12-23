@@ -255,7 +255,7 @@ async function selectPreparedExecution(input: SandboxProvisionInput, guest: Host
     if (!choices.success) return undefined;
     // Rebuilding the image stays with the person's own device; this computer updates the image's version instead.
     const updateCli = decision.kind === 'rebuild' || decision.updateCli;
-    return { launch: { ...launch, choices: choices.data }, binaryPath: decision.binaryPath, ...(updateCli ? { updateCli } : {}),
+    return { launch: { ...launch, choices: choices.data as typeof launch.choices }, binaryPath: decision.binaryPath, ...(updateCli ? { updateCli } : {}),
         ...(decision.deferredSetup === undefined ? {} : { deferredSetup: decision.deferredSetup }) };
 }
 

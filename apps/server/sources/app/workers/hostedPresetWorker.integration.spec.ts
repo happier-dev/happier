@@ -1002,7 +1002,7 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                     const current = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
                     await db.managedMachine.update({ where: { id: row.id }, data: { observation: { ...current.observation as object,
                         observedAt: Date.now() - 10 * 60_000 } } });
-                    worker.wake({ kind: 'machine', machineId: enrolled.id });
+                    worker.wake();
                     await worker.settled();
                 };
                 // Stopped from the App before it was ever stopped before.
@@ -1122,7 +1122,7 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 duringPause = async () => { duringPause = undefined; throw new Error('provider unreachable'); };
                 expect(await setPower('resume')).toMatchObject({ desired: 'stop', observation: { power: 'running' } });
                 expect(sandboxState).toBe('running');
-                worker.wake({ kind: 'lifecycle' });
+                worker.wake();
                 await worker.settled();
                 expect(sandboxState).toBe('paused');
                 loseResumeAnswer = false;
@@ -1131,7 +1131,7 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                     refusePower = status;
                     expect(await setPower('resume')).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
                     const asked = calls.length;
-                    worker.wake({ kind: 'lifecycle' });
+                    worker.wake();
                     await worker.settled();
                     expect(calls.length).toBe(asked);
                 }

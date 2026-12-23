@@ -696,7 +696,7 @@ function preparationContractFailure(path: readonly string[], message: string): R
 /** Contextual validation at the selected provisioner's plugin contract boundary. */
 export function readMachineProvisionerPreparationReferenceV1(input: Readonly<{
   provisioner: PluginContributionIdentityV1;
-  descriptor: MachineProvisionerContributionV1;
+  descriptor: Pick<MachineProvisionerContributionV1, 'id' | 'schemaVersion' | 'preparation'>;
   reference: unknown;
   kind: 'artifact' | 'nativeOperation';
 }>): ProtocolSchemaSafeParseResult<ManagedNativeOperationReferenceV1> {
@@ -721,7 +721,7 @@ export function readMachineProvisionerPreparationReferenceV1(input: Readonly<{
 /** A provider returns complete launch choices; the preset owner never merges or infers native fields. */
 export function readMachineProvisionerPreparedLaunchV1(input: Readonly<{
   provisioner: PluginContributionIdentityV1;
-  descriptor: MachineProvisionerContributionV1;
+  descriptor: Pick<MachineProvisionerContributionV1, 'id' | 'schemaVersion' | 'launchSchema' | 'preparation'>;
   artifact: unknown;
 }>): ProtocolSchemaSafeParseResult<ProtocolJsonValue> {
   const artifact = readMachineProvisionerPreparationReferenceV1({ ...input, reference: input.artifact, kind: 'artifact' });
