@@ -1,43 +1,40 @@
 import { describe, expect, it } from 'vitest';
+
 import { SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS } from '@/sync/domains/session/attention/runtimePresentation';
+import { sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
 
 import {
     isSessionListRuntimePriorityRow,
-    resolveSessionListRuntimePriorityRowNextFreshnessAtMs,
+    resolveSessionListRuntimePriorityRowNextChangeAtMs,
 } from './sessionListRuntimePriorityRows';
 
 describe('isSessionListRuntimePriorityRow', () => {
-    it('reuses immutable priority inputs until their freshness deadline and rechecks after a clock rewind', () => {
+    it('reuses an immutable priority result through the real wake deadline and rechecks after a clock rewind', () => {
         let runtimeReads = 0;
+        const nowMs = 1_000_000;
+        const deadline = nowMs + 5_000;
         const row = {
-            active: true,
+            active: false,
             presence: 'online',
-            thinking: true,
-            thinkingAt: 990_000,
+            thinking: false,
+            runtimeActivityScheduledWake: { pendingUntil: deadline },
             get latestTurnStatus() {
                 runtimeReads += 1;
-                return null;
+                return 'completed';
             },
         };
-        const nowMs = 1_000_000;
+
         expect(isSessionListRuntimePriorityRow(row, nowMs)).toBe(true);
-        const deadline = resolveSessionListRuntimePriorityRowNextFreshnessAtMs(row, nowMs);
-        expect(deadline).not.toBeNull();
+        expect(resolveSessionListRuntimePriorityRowNextChangeAtMs(row, nowMs)).toBe(deadline);
         const initialReads = runtimeReads;
-        expect(initialReads).toBeGreaterThan(0);
 
         expect(isSessionListRuntimePriorityRow(row, nowMs + 1)).toBe(true);
-        expect(resolveSessionListRuntimePriorityRowNextFreshnessAtMs(row, nowMs + 1)).toBe(deadline);
         expect(runtimeReads).toBe(initialReads);
 
-        expect(isSessionListRuntimePriorityRow(row, deadline!)).toBe(true);
-        expect(runtimeReads).toBeGreaterThan(initialReads);
-        expect(isSessionListRuntimePriorityRow(row, deadline! + 1)).toBe(true);
-        expect(resolveSessionListRuntimePriorityRowNextFreshnessAtMs(row, deadline! + 1)).toBeNull();
-        expect(runtimeReads).toBeGreaterThan(initialReads);
+        expect(isSessionListRuntimePriorityRow(row, deadline)).toBe(false);
+        expect(resolveSessionListRuntimePriorityRowNextChangeAtMs(row, deadline)).toBeNull();
         expect(isSessionListRuntimePriorityRow(row, nowMs)).toBe(true);
-        expect(resolveSessionListRuntimePriorityRowNextFreshnessAtMs(row, nowMs)).toBe(deadline);
-        expect(isSessionListRuntimePriorityRow({ ...row, active: false, thinking: false }, nowMs)).toBe(false);
+        expect(resolveSessionListRuntimePriorityRowNextChangeAtMs(row, nowMs)).toBe(deadline);
     });
 
     it('prioritizes canonical background activity without sourceClass or timestamp freshness inference', () => {
@@ -76,14 +73,39 @@ describe('isSessionListRuntimePriorityRow', () => {
         expect(isSessionListRuntimePriorityRow(row, 1_000_000)).toBe(false);
     });
 
-    it('schedules loss of runtime observation without fabricating online thinking presence', () => {
+    it('retains independently reported background work after a pending wake expires', () => {
         const nowMs = 1_000_000;
-        const activeAt = nowMs - 10_000;
-        expect(resolveSessionListRuntimePriorityRowNextFreshnessAtMs({
-            active: true,
-            activeAt,
-            thinking: true,
-            thinkingAt: nowMs,
-        }, nowMs)).toBe(activeAt + SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS);
+        const row = {
+            active: false,
+            presence: 'online',
+            latestTurnStatus: 'completed',
+            runtimeActivityState: 'active' as const,
+            runtimeActivityActiveCount: 1,
+            runtimeActivityScheduledWake: { pendingUntil: nowMs + 5_000 },
+        };
+        expect(resolveSessionListRuntimePriorityRowNextChangeAtMs(row, nowMs)).toBeNull();
+        expect(isSessionListRuntimePriorityRow(row, nowMs + 5_000)).toBe(true);
+    });
+
+    it('releases priority when a newer thinking observation expires before the list row catches up', () => {
+        const nowMs = 1_000_000;
+        const address = { serverId: 'server-a', sessionId: 'observed-working' };
+        const row = {
+            id: address.sessionId,
+            serverId: address.serverId,
+            active: false,
+            activeAt: nowMs - 1_000,
+            presence: nowMs - 1_000,
+            thinking: false,
+        };
+        sessionRuntimeObservations.observe(address, { active: true, activeAt: nowMs, presence: 'online', thinking: true });
+        try {
+            expect(isSessionListRuntimePriorityRow(row, nowMs)).toBe(true);
+            const deadline = nowMs + SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS;
+            expect(resolveSessionListRuntimePriorityRowNextChangeAtMs(row, nowMs)).toBe(deadline);
+            expect(isSessionListRuntimePriorityRow(row, deadline)).toBe(false);
+        } finally {
+            sessionRuntimeObservations.forget(address);
+        }
     });
 });

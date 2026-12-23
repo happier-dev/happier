@@ -182,8 +182,9 @@ import {
 } from '../domains/session/listing/sessionListKeyNormalization';
 import {
   buildSessionListRuntimePriorityRowKeys,
-  resolveSessionListRuntimePriorityRowNextFreshnessAtMs,
+  resolveSessionListRuntimePriorityRowNextChangeAtMs,
 } from '../domains/session/listing/sessionListRuntimePriorityRows';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope, selectActiveServerAccountScopeForServer, type ActiveServerAccountScopeLifetime } from '../domains/scope/activeServerAccountScope';
@@ -1374,6 +1375,7 @@ export function useArchivedSessionListMembershipByServerId(): SessionsDomainSlic
   return useStorage(useShallow((state) => state.archivedSessionListMembershipByServerId ?? {}));
 }
 
+const SESSION_LIST_RUNTIME_PRIORITY_SCOPE: StorageSubscriptionScope = Object.freeze({ sessionListRowsByServerId: true });
 const emptySessionListRuntimePriorityRowKeys = new Set<string>() as ReadonlySet<string>;
 
 function areSessionListRuntimePriorityKeySetsEqual(
@@ -1398,7 +1400,7 @@ function createSessionListRuntimePriorityRowKeysSelector(
     const nextRaw = buildSessionListRuntimePriorityRowKeys(
       stableItems,
       state.sessionListRowsByServerId,
-      nowMs,
+      Math.max(nowMs, Date.now()),
     );
     const next = nextRaw.size === 0 ? emptySessionListRuntimePriorityRowKeys : nextRaw;
     if (areSessionListRuntimePriorityKeySetsEqual(previousOutput, next)) {
@@ -1410,7 +1412,7 @@ function createSessionListRuntimePriorityRowKeysSelector(
   };
 }
 
-function resolveNextSessionListRuntimePriorityFreshnessAtMs(
+function resolveNextSessionListRuntimePriorityChangeAtMs(
   items: ReadonlyArray<SessionListIndexItem> | null | undefined,
   rowStateByServerId: StorageState['sessionListRowsByServerId'],
   nowMs: number,
@@ -1421,12 +1423,12 @@ function resolveNextSessionListRuntimePriorityFreshnessAtMs(
     const serverId = typeof item.serverId === 'string' ? item.serverId.trim() : '';
     const sessionId = typeof item.sessionId === 'string' ? item.sessionId.trim() : '';
     if (!serverId || !sessionId) continue;
-    const freshnessAt = resolveSessionListRuntimePriorityRowNextFreshnessAtMs(
+    const changesAt = resolveSessionListRuntimePriorityRowNextChangeAtMs(
       rowStateByServerId[serverId]?.[sessionId],
       nowMs,
     );
-    if (freshnessAt === null) continue;
-    nextAt = nextAt === null ? freshnessAt : Math.min(nextAt, freshnessAt);
+    if (changesAt === null) continue;
+    nextAt = nextAt === null ? changesAt : Math.min(nextAt, changesAt);
   }
   return nextAt;
 }
@@ -1434,28 +1436,14 @@ function resolveNextSessionListRuntimePriorityFreshnessAtMs(
 function useSessionListRuntimePriorityNowMs(
   items: ReadonlyArray<SessionListIndexItem> | null | undefined,
 ): number {
-  const [runtimeNowMs, setRuntimeNowMs] = React.useState(() => Date.now());
-  const nextFreshnessAtMs = useStorage(
-    React.useMemo(
-      () => (state: StorageState) => resolveNextSessionListRuntimePriorityFreshnessAtMs(
-        items,
-        state.sessionListRowsByServerId,
-        runtimeNowMs,
-      ),
-      [items, runtimeNowMs],
-    ),
-  );
-
-  React.useEffect(() => {
-    if (nextFreshnessAtMs === null) return undefined;
-    const delayMs = Math.max(0, nextFreshnessAtMs - Date.now() + 1);
-    const timeoutId = setTimeout(() => {
-      setRuntimeNowMs(Date.now());
-    }, delayMs);
-    return () => clearTimeout(timeoutId);
-  }, [nextFreshnessAtMs]);
-
-  return runtimeNowMs;
+  const store = getStorage();
+  const readDeadline = React.useCallback((nowMs: number) => (
+    resolveNextSessionListRuntimePriorityChangeAtMs(items, store.getState().sessionListRowsByServerId, nowMs)
+  ), [items, store]);
+  const subscribeDeadlines = React.useCallback((listener: () => void) => (
+    store.subscribe(listener, SESSION_LIST_RUNTIME_PRIORITY_SCOPE)
+  ), [store]);
+  return useSessionListRuntimeDeadlineNowMs(readDeadline, Boolean(items?.length), undefined, subscribeDeadlines);
 }
 
 export function useSessionListRuntimePriorityRowKeysForItems(
@@ -1468,7 +1456,7 @@ export function useSessionListRuntimePriorityRowKeysForItems(
     () => createSessionListRuntimePriorityRowKeysSelector(activeItems, runtimeNowMs),
     [activeItems, runtimeNowMs],
   );
-  return useStorage(selector);
+  return useStorage(selector, activeItems?.length ? SESSION_LIST_RUNTIME_PRIORITY_SCOPE : EMPTY_STORAGE_SCOPE);
 }
 
 type SessionListReachabilityMetadata = Pick<NonNullable<SessionListRenderableSession['metadata']>,
