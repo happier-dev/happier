@@ -47,6 +47,27 @@ describe('saved image roles', () => {
     });
 });
 
+describe('who pays for a created machine', () => {
+    const launch = { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} };
+    const receipt = (input: Partial<Parameters<typeof buildManagedConfigurationReceipt>[0]>) => buildManagedConfigurationReceipt({ launch,
+        providerTitle: 'Hetzner', created: true, declaredBilling: { location: 'cloud', stoppedBilling: 'billed' }, ...input });
+    const paidBy = (input: Parameters<typeof receipt>[0]) => receipt(input).facts.find(fact => fact.id === 'paid-by')?.value;
+
+    it('names the provider account, or the plan, and never both', () => {
+        expect(paidBy({})).toBe(t('managedMachines.receipt.paidByAccount', { provider: 'Hetzner' }));
+        expect(paidBy({ includedHours: true })).toBe(t('managedMachines.receipt.paidByIncludedHours'));
+        // The provider bills Happier for it, so its own price is not what this person pays.
+        expect(receipt({ includedHours: true }).cost).toBeNull();
+        expect(receipt({}).cost).not.toBeNull();
+    });
+    it('says nothing where nobody bills, nothing is made yet, or nothing exists anymore', () => {
+        expect(paidBy({ declaredBilling: { location: 'local', stoppedBilling: 'not-billed' } })).toBeUndefined();
+        expect(paidBy({ created: false })).toBeUndefined();
+        expect(paidBy({ absent: true })).toBeUndefined();
+        expect(paidBy({ providerTitle: null })).toBeUndefined();
+    });
+});
+
 describe('saved option size roles', () => {
     it.each([false, true])('shares the saved size across receipt and offer (bytes=%s)', bytes => {
         const savedLaunchPresentation = { schema: { type: 'object' as const }, inputHints: InputHintsSchema.parse({ fields: [

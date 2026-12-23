@@ -316,6 +316,9 @@ export const managedMachines: ManagedMachinesTranslations = {
             rename: "Zmień nazwę",
             location: "Lokalizacja",
             account: "Konto",
+            paidBy: "Płatność z",
+            paidByAccount: ({ provider }: { provider: string }) => `Konto ${provider}`,
+            paidByIncludedHours: "Godziny wliczone w plan Happier",
             joins: "Dołącza do",
             runsOn: "Działa na",
             watchScreen: "Podgląd ekranu",
@@ -447,6 +450,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cleanup: {
             unknownCause: "Sprzątanie nie zostało potwierdzone.",
             unknownDetail: "Sprawdź ten zasób, zanim utworzysz kolejny.",
+            manualCause: "Happier nie mógł potwierdzić usunięcia tej maszyny.",
+            manualDetail: ({ provider }: { provider: string }) => `Jeśli nadal istnieje u dostawcy ${provider}, usuń ją tam.`,
         },
         billing: {
             monthlyCap: "Limit miesięczny",
@@ -512,6 +517,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         },
         detail: {
             recoveryTitle: "Odzyskiwanie",
+            reachOverSsh: "Połącz przez SSH",
             nativeIdentity: "Tożsamość zasobu natywnego",
             happierTag: "Znacznik Happier",
             recoveryReference: "Identyfikator odzyskiwania",

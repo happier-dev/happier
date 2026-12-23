@@ -315,6 +315,9 @@ export const managedMachines: ManagedMachinesTranslations = {
             rename: "Canvia el nom",
             location: "Ubicació",
             account: "Compte",
+            paidBy: "Ho paga",
+            paidByAccount: ({ provider }: { provider: string }) => `Compte de ${provider}`,
+            paidByIncludedHours: "Hores incloses del pla de Happier",
             joins: "S’uneix a",
             runsOn: "S’executa a",
             watchScreen: "Veure la pantalla",
@@ -446,6 +449,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cleanup: {
             unknownCause: "La neteja no està confirmada.",
             unknownDetail: "Comprova aquest mateix recurs abans de crear-ne un altre.",
+            manualCause: "Happier no ha pogut confirmar que aquesta màquina s’hagi suprimit.",
+            manualDetail: ({ provider }: { provider: string }) => `Si encara existeix a ${provider}, suprimeix-la allà.`,
         },
         billing: {
             monthlyCap: "Límit mensual",
@@ -511,6 +516,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         },
         detail: {
             recoveryTitle: "Recuperació",
+            reachOverSsh: "Accedeix-hi per SSH",
             nativeIdentity: "Identitat del recurs natiu",
             happierTag: "Etiqueta de Happier",
             recoveryReference: "Referència de recuperació",

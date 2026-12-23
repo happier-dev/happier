@@ -222,7 +222,8 @@ export function resolveManagedMachineWorkStatus(facts: Pick<Extract<WorkStatusIn
         return workStatus('resource_absent', { bucket: 'needs_you', tone: 'attention' }, t('managedPower.resourceAbsent'), 'blocked');
     }
     const lifecycle = managedCreationState(managed);
-    if (lifecycle.kind === 'cleanupUnknown') return workStatus('cleanup_unknown', { bucket: 'needs_you', tone: 'attention' }, t('managedMachines.cleanup.unknownCause'), 'blocked');
+    if (lifecycle.kind === 'cleanupUnknown' || lifecycle.kind === 'cleanupManual') return workStatus('cleanup_unknown',
+        { bucket: 'needs_you', tone: 'attention' }, t(`managedMachines.cleanup.${lifecycle.kind === 'cleanupManual' ? 'manualCause' : 'unknownCause'}`), 'blocked');
     if (!facts.online) {
         const observation = managed.observation;
         if (observation?.storage === 'lost') return workStatus('storage_lost', { bucket: 'needs_you', tone: 'attention' }, t('managedPower.volumeLost'), 'blocked');

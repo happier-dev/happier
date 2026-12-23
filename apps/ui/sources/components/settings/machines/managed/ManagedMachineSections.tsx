@@ -100,9 +100,10 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { projectManagedMachineApproval, shouldReleaseManagedMachinePendingOnApproval } from './managedMachineDetailPresentation';
 import { prepareMachineSetupPresetApplyInput } from './machineSetupApply';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
-import { isOpenedManagedMachinePresetV1, prepareManagedMachineResizeInputForSnapshot, readManagedMachinePresetImageRevision } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { isOpenedManagedMachinePresetV1, prepareManagedMachineResizeInputForSnapshot, readManagedMachinePresetImageRevision, readsManagedMachineIncludedHours } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { isMachineImageOlderThanPreset, readPresetPreparedSummary } from './presetPreparationPresentation';
 import { useMachinePresets } from './useMachinePresets';
+import { useRemoteHostCatalogSnapshot } from '@/sync/store/settings/remoteHostCatalogSnapshot';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 type Execute = FrontDoorActionExecute;
@@ -191,6 +192,11 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const requiredController = machine.controller && controller?.installationId === machine.controller.installationId ? controller : null;
     const provisionerPresentation = useManagedProvisionerPresentation({ serverId: props.serverId, controller: machine.controller,
         accountScope: reachabilityScope, provider: machine.launch.provider, schemaVersion: machine.launch.schemaVersion, purpose: 'picker' });
+    // A machine on one of this person's saved SSH hosts: the saved host already says how to reach it.
+    const sshHostIdPath = provisionerPresentation.descriptor?.workspaceAttachment?.bootstrapCredential?.remoteHostIdPath;
+    const sshHostId = sshHostIdPath ? readInputPath(machine.launch.choices, sshHostIdPath) : undefined;
+    const ssh = useRemoteHostCatalogSnapshot(sshHostId ? reachabilityScope : null)?.data?.find(host => host.id === sshHostId)?.ssh;
+    const sshCommand = ssh ? `ssh ${ssh.port ? `-p ${ssh.port} ` : ''}${ssh.target}` : null;
     // The controller is a machine of yours: it keeps the device glyph, never the provider's mark.
     const machineMark = <Icon name="desktop" />;
     const [pending, setPending] = React.useState<ManagedSectionActionId | null>(null);
@@ -745,6 +751,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             tone: 'text' as const, disabled: !canDelete && !pendingDeleteApprovalId,
             loading: pending === 'machines.managed.references.get' || pending === 'machines.managed.delete', onPress: reviewDependencies }] : []),
     ].map(action => controllerGone ? { ...action, disabled: true, disabledReason: controllerReason } : action) : [];
+    // Paid from the plan's included hours, the provider's prices and bill are not this person's: no line of the page cites them.
+    const includedHours = readsManagedMachineIncludedHours(machine);
     const receiptController = machine.reviewedFacts?.controller ?? machine.controller;
     const receipt: ManagedReceiptModel = { ...buildManagedConfigurationReceipt({ launch: machine.launch,
         setup: machine.machineSetup?.setup, reviewedFacts: machine.reviewedFacts,
@@ -754,6 +762,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         homeName: resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId), preset: machine.preset, created: true,
         // A resource that no longer exists neither runs nor bills: its receipt is only the record of how it was made.
         ...(resourceConfirmedAbsent ? { absent: true } : {}),
+        includedHours,
         nativeLifetimePresented: policyParent?.capabilities.finiteOnly === true,
         // The reviewed controller is usually the current one: then it is the same name, pending or read, as the page's.
         // An Account-created machine has no controller: no Managed from row (58d U4/U7).
@@ -781,7 +790,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     // The consequence says what the rule means for the bill, from the provider's own billing facts.
     // A provider that parks by suspending says Suspend, from the same resolver that picks the native intent.
     const parking = retentionParking(supportedIntents);
-    const consequence = (retention: MachineRetentionPolicyV1['retention']) => billing && providerName
+    const consequence = (retention: MachineRetentionPolicyV1['retention']) => billing && providerName && !includedHours
         ? describeRetentionConsequence(retention, { location: billing.location, stoppedBilling: billing.stoppedBilling, provider: providerName,
             ...(billing.storageCharges ? { storageCharges: billing.storageCharges } : {}),
             parking, ...(provisionerPresentation.kindTitle ? { kind: provisionerPresentation.kindTitle } : {}) })
@@ -822,7 +831,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         effects: supportedMachineRetentionEffectsV1(supportedIntents), parking,
         canWake: isMachineRetainedWakeEligibleV1(policy.retention, { supportedIntents }),
         // The provider's latest rates, else the reviewed ones it was created at.
-        costs: describeKeepCosts(machine.observation?.prices ?? machine.reviewedFacts?.prices),
+        costs: describeKeepCosts(includedHours ? undefined : machine.observation?.prices ?? machine.reviewedFacts?.prices),
         // A live machine is where an explicit, reviewed deadline is set (plan 52); the Action still asks first.
         deadline: true,
         consequence, disabled: !canMutate || !policyParent || controllerGone, onChange: changePolicy,
@@ -1042,6 +1051,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                         : 'managedController.unavailableAccount', { account: credentialNames }) : presence.label),
                     online: presence.online, current, reachable, checkable, checked: checked !== undefined };
             })} onMove={moveController} /> : null}
+        {sshCommand && !resourceEnded ? <ItemGroup><Item title={t('managedMachines.detail.reachOverSsh')} subtitle={sshCommand} copy={sshCommand}
+            showChevron={false} testID="managed-machine.ssh" /></ItemGroup> : null}
         {/* Diagnostics are rare detail: after what people change here (Keep it, Managed from). */}
         {(canReadGuestLogs || canRunGuestCommand) && machine.resource && !resourceConfirmedAbsent ? <ItemGroup title={t('managedMachines.inspect.diagnosticsTitle')}
             description={canReadGuestLogs ? t('managedMachines.inspect.diagnosticsDescription') : undefined}

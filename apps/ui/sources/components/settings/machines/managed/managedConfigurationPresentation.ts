@@ -81,6 +81,8 @@ export type ManagedConfigurationReceiptInput = Readonly<{
      * contradict it) and creation-time headroom that no longer describes the host.
      */
     created?: boolean;
+    /** The plan's included hours pay for this created machine, so its provider's own price is not this person's. */
+    includedHours?: boolean;
     /** A created resource that no longer exists: it neither runs nor bills, so the receipt is only its record (no cost). */
     absent?: boolean;
     /** The receipt carries the editable Keep it control: its policy is not also listed as a fact above it. */
@@ -177,6 +179,11 @@ export function buildManagedConfigurationReceipt(input: ManagedConfigurationRece
             : `${buildQualifiedPluginContributionKey(credential.purpose.consumer)} · ${credential.purpose.purpose}`,
             value: account.primaryLabel });
     }
+    if (input.created && !input.absent && (input.includedHours || billingLocation === 'cloud' && input.providerTitle)) {
+        rows.push({ id: 'paid-by', label: t('managedMachines.receipt.paidBy'), value: input.includedHours
+            ? t('managedMachines.receipt.paidByIncludedHours')
+            : t('managedMachines.receipt.paidByAccount', { provider: input.providerTitle! }) });
+    }
     const cost = resolveManagedConfigurationCost({ prices: facts?.prices, billing: facts?.billing ?? input.declaredBilling,
         provider: input.providerTitle });
     // A local machine runs on the computer that manages it, and its cost already says "Runs on" that computer (or pool):
@@ -238,7 +245,7 @@ export function buildManagedConfigurationReceipt(input: ManagedConfigurationRece
                 // A machine still named after its provider doesn't say the same words twice.
                 : input.providerTitle && input.providerTitle !== input.launch.name ? input.providerTitle : ''), facts: rows,
         ...(facts?.setup ?? input.setup ? { setup: facts?.setup ?? input.setup } : {}),
-        cost: input.absent ? null : cost.kind === 'price' ? { ...cost, provider: input.providerTitle ?? null,
+        cost: input.absent || input.includedHours ? null : cost.kind === 'price' ? { ...cost, provider: input.providerTitle ?? null,
             prices: [presentPrice(cost.prices[0]), ...cost.prices.slice(1).map(presentPrice)] }
             // An unnamed controller is "the computer that manages it" in the cost's sentences, never "Unknown".
             : cost.kind === 'local' ? describeLocalCost({ computer: input.pooledController ? input.pooledController.sentenceName

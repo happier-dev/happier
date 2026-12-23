@@ -134,7 +134,8 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
     if (machine.allocation === 'confirmed-absent') return managedConfirmedAbsenceState(machine);
     if (machine.cleanup) return machine.creationState === 'canceled' && machine.cleanup.disposition === 'pending'
         ? { kind: 'creationCanceledCleanup', cost: resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: context.provider ?? null }) }
-        : { kind: 'cleanupUnknown' };
+        : machine.cleanup.reason === 'manual_responsibility' ? { kind: 'cleanupManual', ...(context.provider ? { provider: context.provider } : {}) }
+            : { kind: 'cleanupUnknown' };
     if (machine.allocation === 'may-exist') {
         const operation = currentManagedCreationOperation(machine, context.operation, context);
         const acquire = operation?.observation === 'available' && !operation.isUnavailableProjection
@@ -182,10 +183,13 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
                 : undefined,
             retentionCapabilities: machine.reviewedFacts?.retentionCapabilities,
         })?.at;
-        return machine.observation.storage === 'retained'
+        // The Home keeps the files of a machine it will delete until that date, whatever its last read said about storage.
+        const deleteAt = machine.hostedLifecycle?.deleteAt ?? undefined;
+        return machine.observation.storage === 'retained' || deleteAt !== undefined
             ? { kind: 'stoppedStorage', ...(context.asleepWake ? { wake: context.asleepWake } : {}),
                 ...(context.startWaiting ? { startWaiting: true } : {}),
-                ...(diskDeletionAt === undefined ? {} : { diskDeletionAt }) } : { kind: 'storageUnknown' };
+                ...(diskDeletionAt === undefined ? {} : { diskDeletionAt }),
+                ...(deleteAt === undefined ? {} : { deleteAt }) } : { kind: 'storageUnknown' };
     }
     if (machine.allocation !== 'unsubmitted') return { kind: 'resourceReady' };
     // Provider calls run where the account lives: an offline controller is what nothing waits on but the user.
@@ -220,10 +224,10 @@ export function managedMachineEnrolledDetailId(machine: ManagedMachineReadSnapsh
  */
 export function isManagedCreationStateRowVisible(machine: Pick<ManagedMachineReadSnapshotV1, 'enrolledMachineId'>, state: ManagedLifecycleState,
     options?: Readonly<{ offersStart?: boolean }>): boolean {
-    // The header says "Asleep" for a joined machine; the row carries Start or its disk's known deletion deadline.
+    // The header says "Asleep" for a joined machine; the row carries Start or its known deletion date.
     // So does one whose wake waits for its offline controller: nothing else on the page says why it can't start.
     // A Start already waiting for the person is said here with its Review: it is what will wake the machine.
-    if (state.kind === 'stoppedStorage' && (state.diskDeletionAt !== undefined || options?.offersStart === true || state.startWaiting === true
+    if (state.kind === 'stoppedStorage' && (state.diskDeletionAt !== undefined || state.deleteAt !== undefined || options?.offersStart === true || state.startWaiting === true
         || state.wake?.kind === 'waitsForController')) return true;
     return !machine.enrolledMachineId || state.kind !== 'resourceReady' && state.kind !== 'stoppedStorage'
         && state.kind !== 'powerPending' && state.kind !== 'stopPending';

@@ -17,6 +17,7 @@ const {
     createMachinePresetCollectionClient, hasOpenedManagedMachinePresetCreationV1,
     isOpenedManagedMachinePresetV1, openManagedMachineReadSnapshots, readManagedMachineReadForSnapshot,
     readManagedMachinePresetImageRevision,
+    readsManagedMachineIncludedHours,
     prepareManagedMachinePresetResizeOverrideForSnapshot,
 } = await import('./machinePresetCollectionClient');
 const { captureManagedMachinePresetCustodyV1 } = await import('./managedMachinePresetCustody');
@@ -139,6 +140,24 @@ describe('machine preset content envelopes', () => {
         if (form === 'unopened') expect(await prepareManagedMachinePresetResizeOverrideForSnapshot(
             { serverId, accountId: 'owner' }, snapshot, { cpuCores: 4 })).toEqual({ kind: 'failed', code: 'content_unavailable' });
         expect(harness.requests.filter(request => request.path.startsWith('/v1/machines/'))).toEqual([]);
+    });
+    it.each([
+        ['the plan\'s hours', { funding: { kind: 'happierCredits', meter: 'awakeSeconds' } }, {}, true],
+        ['a Home-run machine', {}, { homeStop: true }, true],
+        ['the person\'s own provider account', { funding: { kind: 'customerProviderAccount' } }, {}, false],
+        ['no stated funding', {}, {}, false],
+    ] as const)('says whether a created machine uses included hours: %s', async (_label, funding, structural, included) => {
+        const { ManagedMachineReadV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+        const serverId = await harness.addHome({ name: 'Funded read', serverUrl: 'https://funded-read.example',
+            serverIdentityId: 'srv_funded_read', accountId: 'owner', currentAccount: true });
+        const read = ManagedMachineReadV1Schema.parse({
+            machine: { id: 'funded-read', homeId: 'srv_funded_read', custodianAccountId: 'owner', controller, allocation: 'may-exist',
+                creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' },
+                wakeOnAcceptedMessage: false, preset: { id: 'funded-preset', revision: 3, contentEncryptionMode: 'plain' }, ...structural },
+            presetContent: { content: { t: 'plain', v: { v: 1, name: 'Funded', launch, ...funding } }, recipientEnvelope: null },
+        });
+        const [snapshot] = await openManagedMachineReadSnapshots({ serverId, accountId: 'owner' }, [read]);
+        expect(readsManagedMachineIncludedHours(snapshot!)).toBe(included);
     });
     it('propagates a retired Action Account instead of opening plaintext after its custody has changed', async () => {
         const serverId = await harness.addHome({

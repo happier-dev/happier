@@ -98,6 +98,7 @@ type ManagedMachinePresetReadSnapshotBasisV1 = Readonly<{
     originalRead: ManagedOpaquePresetReadV1;
     resizeBasis?: ManagedMachinePresetResizeProjectionBasisV1;
     imageRevision?: number;
+    includedHours?: true;
 }>;
 const managedMachinePresetReadSnapshotBasisV1: unique symbol = Symbol('managedMachinePresetReadSnapshotBasisV1');
 type ManagedMachineReadSnapshotWithBasisV1 = ManagedMachineReadSnapshotV1 & Readonly<{
@@ -296,6 +297,11 @@ export function readManagedMachinePresetImageRevision(machine: ManagedMachineRea
     return readManagedMachineReadSnapshotBasis(machine)?.imageRevision;
 }
 
+/** Whether the plan's included hours pay for this Machine, instead of an account at its provider. */
+export function readsManagedMachineIncludedHours(machine: ManagedMachineReadSnapshotV1): boolean {
+    return readManagedMachineReadSnapshotBasis(machine)?.includedHours === true;
+}
+
 /** The current Account mode, not a recipient census, owns the mode of a new private body. */
 async function resolveWriterMode(scope: ServerAccountScope, signal?: AbortSignal): Promise<WriterMode | null> {
     let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | null = null;
@@ -328,6 +334,8 @@ async function openManagedMachineReadSnapshot(read: ManagedMachineReadV1,
         ...(hydrated && content ? { resizeBasis: { presetId: machine.preset.id, contentEncryptionMode: mode,
             recipientProjection: presetContent, resize: content.resize } } : {}),
         ...(imageRevision === undefined ? {} : { imageRevision }),
+        // The Home runs only included-hours Machines itself; for any other, the sealed funding says who pays.
+        ...(machine.homeStop === true || content?.funding?.kind === 'happierCredits' ? { includedHours: true } : {}),
     });
 }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { t } from '@/text';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import {
   canRetryManagedInstallation,
   currentManagedCreationOperation,
@@ -258,6 +259,27 @@ describe('managed creation presentation', () => {
       cleanup: { disposition: 'unavailable', reason: 'credential_unavailable' } };
     expect(describeManagedCreation(unavailable).actions).toContain('remove');
     expect(managedCreationState(unavailable).kind).toBe('cleanupUnknown');
+  });
+  it('asks the person to delete it at the provider once Happier stopped trying', () => {
+    const givenUp: ManagedMachineV1 = { ...machine, desired: 'delete', archivedAt: 4,
+      cleanup: { disposition: 'unavailable', reason: 'manual_responsibility' } };
+    const said = describeManagedCreation(givenUp, { provider: 'Hetzner' });
+    expect(said).toMatchObject({ tone: 'warning', cause: t('managedMachines.cleanup.manualCause'),
+      detail: t('managedMachines.cleanup.manualDetail', { provider: 'Hetzner' }) });
+    expect(said.actions).toEqual(['openProvider', 'remove']);
+    expect(describeManagedCreation(givenUp).detail).toBe(t('managedCleanup.consoleHelp'));
+  });
+  it.each([[undefined, 9_000_000], ['retained', 9_000_000]] as const)('says when a stopped machine Happier pays for is deleted (storage: %s)', (storage, deleteAt) => {
+    const stopped: ManagedMachineV1 = { ...machine, enrolledMachineId: 'guest', desired: 'stop',
+      observation: { observedAt: 3, availability: 'present', power: 'stopped', ...(storage ? { storage } : {}) },
+      hostedLifecycle: { state: 'stopped', stoppedAt: 3, archiveAt: 5_000_000, deleteAt } };
+    const state = managedCreationState(stopped);
+    expect(state).toEqual({ kind: 'stoppedStorage', deleteAt });
+    expect(isManagedCreationStateRowVisible(stopped, state)).toBe(true);
+    expect(describeManagedCreation(stopped).line).toContain(t('managedRetention.consequence.deleteAt', { time: formatAsOfTime(deleteAt) }));
+    const running: ManagedMachineV1 = { ...stopped, desired: 'start', observation: { observedAt: 4, availability: 'present', power: 'running' },
+      hostedLifecycle: { state: 'running', archiveAt: 5_000_000, deleteAt: null } };
+    expect(managedCreationState(running)).toEqual({ kind: 'resourceReady' });
   });
   it('offers manual removal while canceled creation cleanup cannot be confirmed', () => {
     const canceled: ManagedMachineV1 = { ...machine, creationState: 'canceled', allocation: 'may-exist', resource: undefined,

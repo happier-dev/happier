@@ -38,7 +38,9 @@ export type ManagedLifecycleState =
    * Asleep with its storage kept; `wake` says what starts it again, from the wake owner. `startWaiting`: a Start is
    * already waiting for the person (the approval owner's open Start Ask), so the row opens it instead of asking again.
    */
-  | Readonly<{ kind: 'stoppedStorage'; wake?: ManagedAsleepWake; startWaiting?: boolean; diskDeletionAt?: number }>
+  | Readonly<{ kind: 'stoppedStorage'; wake?: ManagedAsleepWake; startWaiting?: boolean; diskDeletionAt?: number;
+      /** When the Home deletes the stopped machine and its files. */
+      deleteAt?: number }>
   | Readonly<{ kind: 'storageUnknown' }>
   | Readonly<{ kind: 'absent' }>
   | Readonly<{ kind: 'expired' }>
@@ -51,6 +53,8 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'draining' }>
   | Readonly<{ kind: 'cleanupPending'; reason?: string; cost?: ManagedCost }>
   | Readonly<{ kind: 'cleanupUnknown' }>
+  /** Happier no longer tries to delete it: what may be left at the provider is for the person to delete. */
+  | Readonly<{ kind: 'cleanupManual'; provider?: string }>
   | Readonly<{ kind: 'providerRemoved'; provider: string }>
   | Readonly<{
       kind: 'providerUnreachable';
@@ -230,7 +234,9 @@ export function describeManagedLifecycleState(
         { detail: [state.startWaiting ? t('managedPower.asleepStartWaiting') : describeAsleepLine(state.wake),
           state.diskDeletionAt === undefined ? undefined : t('managedPower.stoppedDiskDeadline', {
             date: formatCalendarDate(state.diskDeletionAt, getPreferredLanguage()),
-          })].filter(Boolean).join(' · ') },
+          }),
+          state.deleteAt === undefined ? undefined : t('managedRetention.consequence.deleteAt', { time: formatAsOfTime(state.deleteAt) }),
+        ].filter(Boolean).join(' · ') },
         state.startWaiting ? ['review'] : ['start'],
       ), word: t('managedPower.asleep') };
     case 'storageUnknown':
@@ -317,6 +323,15 @@ export function describeManagedLifecycleState(
           detail: t('managedMachines.cleanup.unknownDetail'),
         },
         ['checkNow', 'remove', 'openProvider'],
+      ), word: t('managedMachines.creation.cleanupUnknownShort') };
+    case 'cleanupManual':
+      return { ...present(
+        'warning',
+        {
+          cause: t('managedMachines.cleanup.manualCause'),
+          detail: state.provider ? t('managedMachines.cleanup.manualDetail', { provider: state.provider }) : t('managedCleanup.consoleHelp'),
+        },
+        ['openProvider', 'remove'],
       ), word: t('managedMachines.creation.cleanupUnknownShort') };
     case 'providerRemoved':
       return present(

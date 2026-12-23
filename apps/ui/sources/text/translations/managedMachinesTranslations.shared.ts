@@ -330,6 +330,9 @@ export const managedMachinesEn = {
             rename: "Rename",
             location: "Location",
             account: "Account",
+            paidBy: "Paid by",
+            paidByAccount: ({ provider }: { provider: string }) => `${provider} account`,
+            paidByIncludedHours: "Included hours of the Happier plan",
             joins: "Joins",
             runsOn: "Runs on",
             watchScreen: "Watch its screen",
@@ -461,6 +464,8 @@ export const managedMachinesEn = {
         cleanup: {
             unknownCause: "Cleanup isn’t confirmed.",
             unknownDetail: "Check this same resource before creating another.",
+            manualCause: "Happier couldn’t confirm this machine was deleted.",
+            manualDetail: ({ provider }: { provider: string }) => `If it still exists at ${provider}, delete it there.`,
         },
         billing: {
             monthlyCap: "Monthly cap",
@@ -526,6 +531,7 @@ export const managedMachinesEn = {
         },
         detail: {
             recoveryTitle: "Recovery",
+            reachOverSsh: "Reach it over SSH",
             nativeIdentity: "Native resource identity",
             happierTag: "Happier tag",
             recoveryReference: "Recovery reference",

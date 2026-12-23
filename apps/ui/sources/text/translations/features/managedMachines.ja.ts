@@ -315,6 +315,9 @@ export const managedMachines: ManagedMachinesTranslations = {
             rename: "名前を変更",
             location: "場所",
             account: "アカウント",
+            paidBy: "支払い元",
+            paidByAccount: ({ provider }: { provider: string }) => `${provider} アカウント`,
+            paidByIncludedHours: "Happier プランに含まれる時間",
             joins: "参加先",
             runsOn: "実行場所",
             watchScreen: "画面を見る",
@@ -446,6 +449,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cleanup: {
             unknownCause: "クリーンアップが確認されていません。",
             unknownDetail: "別のリソースを作成する前に、このリソースを確認してください。",
+            manualCause: "Happier はこのマシンが削除されたことを確認できませんでした。",
+            manualDetail: ({ provider }: { provider: string }) => `${provider} にまだ残っている場合は、そこで削除してください。`,
         },
         billing: {
             monthlyCap: "月額上限",
@@ -511,6 +516,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         },
         detail: {
             recoveryTitle: "復旧",
+            reachOverSsh: "SSH で接続",
             nativeIdentity: "ネイティブリソースの識別情報",
             happierTag: "Happier タグ",
             recoveryReference: "復旧用参照情報",

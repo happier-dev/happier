@@ -315,6 +315,9 @@ export const managedMachines: ManagedMachinesTranslations = {
             rename: "重新命名",
             location: "位置",
             account: "帳號",
+            paidBy: "付費方",
+            paidByAccount: ({ provider }: { provider: string }) => `${provider} 帳號`,
+            paidByIncludedHours: "Happier 方案內含的時數",
             joins: "加入",
             runsOn: "執行於",
             watchScreen: "查看畫面",
@@ -446,6 +449,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cleanup: {
             unknownCause: "清理尚未確認。",
             unknownDetail: "建立另一個之前請先檢查此資源。",
+            manualCause: "Happier 無法確認此機器是否已刪除。",
+            manualDetail: ({ provider }: { provider: string }) => `如果它在 ${provider} 中仍然存在，請在那裡刪除它。`,
         },
         billing: {
             monthlyCap: "每月上限",
@@ -511,6 +516,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         },
         detail: {
             recoveryTitle: "復原",
+            reachOverSsh: "透過 SSH 存取",
             nativeIdentity: "原生資源識別",
             happierTag: "Happier 標籤",
             recoveryReference: "復原參考資訊",

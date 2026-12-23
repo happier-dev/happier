@@ -315,6 +315,9 @@ export const managedMachines: ManagedMachinesTranslations = {
             rename: "Переименовать",
             location: "Расположение",
             account: "Учётная запись",
+            paidBy: "Оплата",
+            paidByAccount: ({ provider }: { provider: string }) => `Учётная запись ${provider}`,
+            paidByIncludedHours: "Включённые часы плана Happier",
             joins: "Присоединяется к",
             runsOn: "Работает на",
             watchScreen: "Смотреть экран",
@@ -446,6 +449,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cleanup: {
             unknownCause: "Очистка не подтверждена.",
             unknownDetail: "Проверьте этот ресурс, прежде чем создавать новый.",
+            manualCause: "Happier не удалось подтвердить удаление этой машины.",
+            manualDetail: ({ provider }: { provider: string }) => `Если она ещё существует в ${provider}, удалите её там.`,
         },
         billing: {
             monthlyCap: "Месячный лимит",
@@ -511,6 +516,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         },
         detail: {
             recoveryTitle: "Восстановление",
+            reachOverSsh: "Подключиться по SSH",
             nativeIdentity: "Идентификатор ресурса провайдера",
             happierTag: "Метка Happier",
             recoveryReference: "Идентификатор восстановления",

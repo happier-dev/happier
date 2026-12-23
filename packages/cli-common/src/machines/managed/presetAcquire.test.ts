@@ -235,6 +235,21 @@ describe('prepare managed opaque preset acquire', () => {
     });
   });
 
+  it('keeps a Stop the Home saw after the sealed observation, with the sealed details', () => {
+    const structural = { id: 'stopped-machine', homeId: 'home', custodianAccountId: 'account',
+      preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' }, allocation: 'bound',
+      creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 1,
+      retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+    const opened = { ...base.v, nativeResult: { kind: 'bound' as const, resource: { contributionRef: base.v.launch.provider, schemaVersion: 1,
+      value: { namespace: 'private-namespace', transport: 'private-transport', backendId: 'private-backend' } } }, observation: { observedAt: 5, availability: 'present' as const, power: 'running' as const,
+      size: { cpuCores: 4 } } } satisfies ManagedMachinePresetContentV1;
+    const hydrate = (observedAt: number) => hydrateManagedOpaquePresetMachineV1({ opened,
+      machine: ManagedOpaquePresetMachineV1Schema.parse({ ...structural, observation: { observedAt, availability: 'present', power: 'stopped' } }) });
+
+    expect(hydrate(9)?.observation).toEqual({ observedAt: 9, availability: 'present', power: 'stopped', size: { cpuCores: 4 } });
+    expect(hydrate(3)?.observation).toEqual(opened.observation);
+  });
+
   it('prefers the latest sealed rebuild identity and observation over the initial acquisition snapshot', () => {
     const machine = ManagedOpaquePresetMachineV1Schema.parse({ id: 'rebuilt-machine', homeId: 'home', custodianAccountId: 'account',
       preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' }, allocation: 'bound',

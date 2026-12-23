@@ -1650,10 +1650,88 @@ describe('managed Machine detail', () => {
             expect(screen.findByTestId('managed-machine.recovery')).not.toBeNull();
         });
         expect(screen.getTextContent()).toContain('retained-provider-reference');
+        // Happier stopped trying to delete it: the page says the rest is for the person to do at the provider.
+        expect(screen.getTextContent()).toContain(t('managedMachines.cleanup.manualCause'));
         expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.disabled).toBe(true);
         expect(screen.findByTestId('managed-machine.stop')).toBeNull();
         expect(screen.findByTestId('managed-machine.delete')).toBeNull();
         await act(async () => screen.tree.unmount());
+    });
+    it('says who pays for a stopped machine on included hours and when it is deleted with its files', async () => {
+        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-included-hours.test', scope: 'tab' });
+        const homeId = 'srv_managed_included_hours';
+        await setServerProfileIdentityForUrl(target.serverUrl, homeId);
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
+        const { ManagedMachineReadV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+        const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+        const launch = { provider, schemaVersion: 1, name: 'Team sandbox', choices: {} };
+        const deleteAt = Date.now() + 30 * 86_400_000;
+        const read = ManagedMachineReadV1Schema.parse({
+            machine: { id: 'included-hours', homeId, custodianAccountId: 'owner', allocation: 'bound', creationState: 'active',
+                enrolledMachineId: 'included-guest', desired: 'stop', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' },
+                wakeOnAcceptedMessage: false, preset: { id: 'included-preset', revision: 1, contentEncryptionMode: 'plain' },
+                observation: { observedAt: 20, availability: 'present', power: 'stopped' },
+                hostedLifecycle: { state: 'stopped', stoppedAt: 20, archiveAt: deleteAt - 86_400_000, deleteAt } },
+            presetContent: { content: { t: 'plain', v: { v: 1, name: 'Team sandbox', launch, funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+                nativeResult: { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { sandboxId: 'native-id' } } },
+                reviewedFacts: { launch, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'billed' }, prerequisites: [],
+                    retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } } },
+                recipientEnvelope: null } });
+        setRuntimeFetch(async input => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(read);
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        const screen = await renderScreen(<ManagedMachineDetail managedId="included-hours" serverId={target.id}
+            executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
+        try {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.getTextContent()).toContain(t('managedMachines.receipt.paidByIncludedHours'));
+            });
+            expect(screen.getTextContent()).toContain(t('managedRetention.consequence.deleteAt', { time: formatAsOfTime(deleteAt) }));
+            // No line of the page says the provider bills this person.
+            expect(screen.getTextContent()).not.toContain(t('managedMachines.receipt.paidByAccount', { provider: 'E2B' }));
+            expect(screen.findByTestId('managed-machine.ssh')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+    it.each([null, 2222] as const)('shows a machine reached through a saved SSH host with its command to copy (port %s)', async port => {
+        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-ssh-host.test', scope: 'tab' });
+        const homeId = 'srv_managed_ssh_host';
+        await setServerProfileIdentityForUrl(target.serverUrl, homeId);
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
+        const provider = { pluginId: 'happier.machine.ssh', localId: 'ssh' };
+        const machine: ManagedMachineFullV1 = { id: 'ssh-guest', homeId, custodianAccountId: 'owner',
+            launch: { provider, schemaVersion: 1, name: 'Build host', choices: { remoteHostId: 'saved-host' } },
+            controller: { machineId: 'controller', installationId: 'installation' }, allocation: 'bound', creationState: 'active',
+            resource: { contributionRef: provider, schemaVersion: 1, value: { remoteHostId: 'saved-host' } },
+            desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        const { applyAcknowledgedRemoteHostCatalog, resetRemoteHostCatalogSnapshotsForTests } = await import('@/sync/store/settings/remoteHostCatalogSnapshot');
+        const { RemoteHostSchema } = await import('@/sync/domains/remoteHosts/remoteHostModel');
+        const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
+        const host = RemoteHostSchema.parse({ id: 'saved-host', name: 'Build host', createdAt: 1, updatedAt: 1, lastUsedAt: null,
+            ssh: { target: 'dev@build.example.test', port, authMode: 'agent' } });
+        setRuntimeFetch(async input => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(machine);
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        const screen = await renderScreen(<ManagedMachineDetail managedId={machine.id} serverId={target.id}
+            executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
+        try {
+            await act(async () => { applyAcknowledgedRemoteHostCatalog({ serverId, accountId: 'owner' }, [host], 1, true); });
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.findByTestId('managed-machine.ssh')).not.toBeNull();
+            });
+            const command = port === null ? 'ssh dev@build.example.test' : 'ssh -p 2222 dev@build.example.test';
+            const row = screen.tree.findAllByType(Item).find(node => node.props.testID === 'managed-machine.ssh');
+            expect(row?.props).toMatchObject({ subtitle: command, copy: command });
+        } finally { await screen.unmount(); resetRemoteHostCatalogSnapshotsForTests(); }
     });
     it('retains the authored deadline after a policy conflict and retries against the refreshed revision', async () => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
