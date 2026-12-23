@@ -12,6 +12,8 @@ import { REGISTRY_ACTION_IDS_V1 } from '../registries/registryActionIdsV1.js';
 export { REGISTRY_SOURCE_DELETE_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
 import { BOT_TEMPLATE_ACTION_IDS_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
 import { INTERNAL_TASK_ACTION_IDS } from './internalTaskActionIdsV1.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from './sessionSpawnNewActionIdV1.js';
+export { SESSION_SPAWN_NEW_ACTION_ID_V1 };
 import { RPC_METHODS } from '../rpc/methods.js';
 import { PET_ACTION_IDS_V1 } from './actionIdsPetsV1.js';
 export { PET_IMPORT_ACTION_ID_V1, PET_DELETE_ACTION_ID_V1, PET_ACTION_IDS_V1, isPetActionIdV1 } from './actionIdsPetsV1.js';
@@ -285,7 +287,6 @@ export const MACHINE_ADD_LOCAL_CANCEL_ACTION_ID_V1 = 'machines.add.local.cancel'
 export const MACHINE_LIST_ACTION_ID_V1 = 'machines.list' as const;
 export const MACHINE_DETAIL_ACTION_ID_V1 = 'machines.detail' as const;
 export const SUBAGENTS_DELEGATE_START_ACTION_ID_V1 = 'subagents.delegate.start';
-export const SESSION_SPAWN_NEW_ACTION_ID_V1 = 'session.spawn_new' as const;
 /** A verified new-Session invocation is accepted input before the Session exists. */
 export function isSessionSpawnNewActionIdV1(actionId: string): actionId is typeof SESSION_SPAWN_NEW_ACTION_ID_V1 {
   return actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;

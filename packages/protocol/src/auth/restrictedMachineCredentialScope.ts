@@ -1,6 +1,6 @@
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/sessionSpawnNewActionIdV1.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/acquireActionIdV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
