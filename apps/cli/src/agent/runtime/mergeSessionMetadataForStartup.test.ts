@@ -8,6 +8,7 @@ import { createSessionOwnerMetadataV1, SessionOwnerMetadataV1Schema } from '@hap
 import { SessionRunnerRuntimeStateV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { readCapabilityLaunchRestartFromMetadataV1, resolveCapabilityApplyTimingV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import { applyDisplayTitleSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
@@ -535,7 +536,7 @@ describe('mergeSessionMetadataForStartup', () => {
 
     it.each(['start', 'attach'] as const)('keeps a model picked while the Session starts over the older launch choice on %s', mode => {
         const agentTargetKey = 'agent:happier.agent.opencode/opencode';
-        const picked = { v: 1 as const, updatedAt: 200, selection: { agentTargetKey, providerConnectionId: 'pc_local', modelId: 'picked' } };
+        const picked = { v: 1 as const, updatedAt: 200, selection: { agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('pc_local'), modelId: 'picked' } };
         const merged = mergeSessionMetadataForStartup({
             current: createTestMetadata({ modelSelectionIntentV1: picked }), next: createTestMetadata(), nowMs: 300, mode,
             modelOverride: { v: 1, updatedAt: 100, selection: { agentTargetKey, providerConnectionId: null, modelId: 'launched' } },
