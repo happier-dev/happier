@@ -25,7 +25,8 @@ describe('projectSessionWorkDisplayV1', () => {
         };
         const display = projectSessionWorkDisplayV1(snapshot);
         expect(display).toEqual({ v: 1, primaryItem: { id: 'blocked', kind: 'task', status: 'blocked',
-            title: 'Current work', statusReason: 'usageLimited' }, hasActiveGoal: true });
+            title: 'Current work', statusReason: 'usageLimited' }, hasActiveGoal: true,
+            currentGoalTitle: 'Goal', taskProgress: { done: 1, total: 2 } });
         expect(SessionWorkDisplayV1Schema.parse(display)).toEqual(display);
         expect(JSON.stringify(display)).not.toContain('Private');
         expect(SessionWorkDisplayV1Schema.safeParse({ ...display, items: snapshot.items }).success).toBe(false);

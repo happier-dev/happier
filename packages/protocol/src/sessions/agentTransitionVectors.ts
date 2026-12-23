@@ -499,7 +499,7 @@ export const SESSION_AGENT_TRANSITION_VECTORS = {
 
   fork: {
     /** `native` is the generic "no Replay fallback" intent. */
-    strategies: ['auto', 'native', 'provider_native', 'acp_fork_latest', 'replay'],
+    strategies: ['auto', 'native', 'provider_native', 'acp_fork_latest', 'replay', 'first_prompt'],
     valid: {
       nativeIntent: {
         v: 1,

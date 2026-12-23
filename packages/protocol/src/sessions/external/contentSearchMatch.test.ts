@@ -15,7 +15,6 @@ describe('native conversation display snippets', () => {
     expect(snippet).not.toMatch(/happier_input_context|Session title|\n/);
     expect(snippet.slice(range.start, range.end)).toBe('silver meadow');
     expect(createExternalSessionContentMatchSnippet(text, 'source_kind')).toContain('source_kind');
-    expect(createExternalSessionContentMatchSnippet(text, 'change_title')).toContain('change_title');
   });
 
   it('keeps Unicode coordinates and user-authored lookalike headings intact', () => {

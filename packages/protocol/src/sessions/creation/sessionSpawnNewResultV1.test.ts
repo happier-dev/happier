@@ -230,7 +230,7 @@ describe('Session creation Provider recovery', () => {
     expect(SessionSpawnNewResultV1Schema.safeParse(result)).toMatchObject({ success: true, data: result });
     expect(SessionSpawnNewActionResultV1Schema.safeParse(result)).toMatchObject({ success: true, data: result });
     expect(settleActionOutput('session.spawn_new', completeSpawnActionResult(result)))
-      .toMatchObject({ ok: true, result });
+      .toMatchObject({ ok: false, errorCode: 'spawn_failed', details: result });
     expect(SessionSpawnNewResultV1Schema.safeParse({ ...result, retryable: true }).success).toBe(false);
     expect(SessionSpawnNewResultV1Schema.safeParse({ ...result, code: 'machine_offline' }).success).toBe(false);
     expect(SessionSpawnNewResultV1Schema.safeParse({ ...result, providerError: { ...providerError, token: 'secret' } }).success).toBe(false);
