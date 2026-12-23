@@ -272,7 +272,7 @@ describe('Scripts canonical operation subscriptions', () => {
     it.each([
         { policy: 'direct', reason: 'not_accepting' }, { policy: 'ask-first', reason: 'not_accepting' },
         { policy: 'direct', reason: 'worker_copy_missing' }, { policy: 'ask-first', reason: 'worker_copy_missing' },
-    ] as const)('retains typed no-worker fallback facts without approval, acceptance, or automatic primary execution ($policy, $reason)', async ({ policy, reason }) => {
+    ] as const)('retains typed no-worker fallback facts without stored approval, acceptance, or automatic primary execution ($policy, $reason)', async ({ policy, reason }) => {
         const disposeExecutor = await installRealActionExecutorModuleLoader();
         const dispatched: unknown[] = [];
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account', encryptionMode: 'plain' });
@@ -287,6 +287,10 @@ describe('Scripts canonical operation subscriptions', () => {
         const workerStatus = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: 'account',
             machineId: targetMachineId, installationId: 'test-installation', actionId: 'projects.worker.status', tokenEpoch: 0,
             execute: () => inspectionTransport.workerAnswer });
+        // The person's one yes travels with the placement read, so the Home admits that read like the run itself.
+        const inspection = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: 'account',
+            machineId: 'source-machine', installationId: 'test-installation', actionId: 'projects.inspect', tokenEpoch: 0,
+            requesterInvocation: 'optional', execute: () => ProjectDefinitionInspectOutputSchema.parse(inspectionTransport.answer) });
         const installed = { installationId: 'test-installation', installationPublicKey: workerStatus.machine.installationPublicKey };
         const connection = await restoreServerAccountForTest({
             serverUrl,
@@ -294,8 +298,10 @@ describe('Scripts canonical operation subscriptions', () => {
             credentials: { token: createAccountTokenForTests('account', { currentAccount: true }) },
             request: async (url, init) => {
                 const path = new URL(String(url)).pathname;
-                const inspection = await inspectActionResponse(path, init);
-                if (inspection) return inspection;
+                if (path.startsWith('/v1/actions/projects.inspect')) {
+                    const inspected = await inspection.handle(new URL(String(url)), init);
+                    if (inspected) return inspected;
+                }
                 if (path.startsWith('/v1/actions/projects.worker.status')) {
                     const status = await workerStatus.handle(new URL(String(url)), init);
                     if (status) return status;
@@ -375,8 +381,17 @@ describe('Scripts canonical operation subscriptions', () => {
             });
             unmountHook = hook.unmount;
             await vi.waitFor(() => expect(hook.getCurrent().ready).toBe(true));
-            // The real placement owner refuses before an unsigned proposal can create approval custody.
-            await act(async () => { await hook.getCurrent().run('build', { kind: 'named', name: 'build' }); });
+            // Ask first asks in place; that one yes also covers the placement reads, which then refuse. No approval is stored.
+            const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
+            const question = policy === 'ask-first' ? holdNativeConfirmation() : null;
+            await act(async () => {
+                const running = hook.getCurrent().run('build', { kind: 'named', name: 'build' });
+                if (question) {
+                    await vi.waitFor(() => expect(question.presented).toHaveLength(1));
+                    question.settle(true);
+                }
+                await running;
+            });
             expect(hook.getCurrent().failure).toMatchObject({ key: 'build', code: refusalCode });
             expect(hook.getCurrent().failure).toMatchObject({ workerRefusal });
             expect(hook.getCurrent().pendingKeys.build).toBeUndefined();

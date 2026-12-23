@@ -40,7 +40,7 @@ describe('Project setup share and selected review', () => {
       artifactAction: async ({ actionId, input }) => { calls.push({ kind: actionId, input }); return publication; },
       projectSourcesUpdate: async input => { calls.push({ kind: 'attach', input });
         if (++attempts === 1) return { ok: false, error: 'source_conflict' };
-        return { ok: true, source: { id: 'source', name: 'Shared', revision: 3, audience: [], createdByAccountId: 'alice' }, canManage: true };
+        return { ok: true, source: { id: 'source', name: 'Shared', revision: 3, owner: { kind: 'account', accountId: 'alice' }, audience: [], createdByAccountId: 'alice' }, canManage: true };
       },
     }) });
     expect(calls).toEqual([]);

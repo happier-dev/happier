@@ -5636,6 +5636,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             { surface: widgetTarget, instanceId: added.instance.id }, added.instance, ctx);
           if (refusal && !isWidgetAdmissionUndecidableHereV1(refusal)) return refusal;
         }
+        // Project runs find their Machine only after this question: the person's one yes also covers those reads.
         if (approvalRouting.uiConfirmationRequired && deps.presentUserActionConfirmation) {
           const confirmedContext = { ...ctx, presentUserConfirmation: { actionId } };
           const confirm = deps.presentUserActionConfirmation;
