@@ -276,7 +276,8 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     const scrollStyle = React.useMemo(() => ({ maxHeight: trayMaxHeightPx }), [trayMaxHeightPx]);
     const reportCardHeights = React.useCallback((cardId: string, heights: ApprovalPromptCardHeights | null) => setCardHeights((current) => {
         const previous = current.get(cardId);
-        if (heights === null ? !previous : previous?.natural === heights.natural && previous.minimum === heights.minimum && previous.comfortable === heights.comfortable) return current;
+        if (heights === null ? !previous : previous?.natural === heights.natural && previous.minimum === heights.minimum && previous.comfortable === heights.comfortable
+            && previous.floor === heights.floor) return current;
         const next = new Map(current);
         if (heights === null) next.delete(cardId); else next.set(cardId, heights);
         return next;

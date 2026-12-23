@@ -2,11 +2,12 @@ import { TextInput, View } from 'react-native';
 import { describe, expect, it } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
-import { act, createContext, useContext, useState, type ReactNode } from 'react';
+import { act, createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { HappierTechnicalDetailsDisclosure } from '../collection/TechnicalDetailsDisclosure.js';
 import { resolveHappierFactsRevealOffset } from './approvalFactsReveal.js';
 import { HappierApprovalFields } from './ApprovalFields.js';
 import { HappierApprovalPromptChrome, resolveHappierApprovalFactsEdges, type HappierApprovalPromptChromeProps } from './ApprovalPromptChrome.js';
+import { HappierApprovalFirstFactContext } from './approvalFirstFact.js';
 
 const base: HappierApprovalPromptChromeProps = {
   title: 'Open machine terminal',
@@ -26,6 +27,38 @@ function mount(maxHeight?: number) {
 }
 
 describe('HappierApprovalPromptChrome', () => {
+  it('keeps its head and decision within a bound tighter than its kept first fact, and reports that floor (J12 Team defaults)', () => {
+    const heights: Array<Readonly<{ natural: number; minimum: number; floor?: number }>> = [];
+    function TallFirstFact() {
+      const report = useContext(HappierApprovalFirstFactContext);
+      useEffect(() => { report?.(500); }, [report]);
+      return <View testID="tall-first-fact" />;
+    }
+    const view = mountThroughReactNativeWeb(<HappierApprovalPromptChrome {...base} testID="card" maxHeight={300}
+      onMeasure={(value) => heights.push(value)} renderFactsEdgeFade={() => null} footer={<View testID="decision" />}>
+      <TallFirstFact />
+    </HappierApprovalPromptChrome>);
+    try {
+      type LayoutNode = HTMLElement & { __reactLayoutHandler?: (event: unknown) => void };
+      const report = (node: LayoutNode, height: number) => {
+        act(() => node.__reactLayoutHandler?.({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height } } }));
+      };
+      const node = (id: string) => view.container.querySelector<LayoutNode>(`[data-testid="${id}"]`)!;
+      report(node('card-head'), 72);
+      report(node('card-decision'), 52);
+      report(node('card-facts').firstElementChild as LayoutNode, 900);
+      const last = heights.at(-1)!;
+      // The kept first fact would need 500 px: the card's least height stays within the 300 px it is given, so its
+      // decision is whole and the fact scrolls; what it can never give up is its head and decision.
+      expect(last.floor).toBeGreaterThan(0);
+      expect(last.floor).toBeLessThan(300);
+      expect(last.minimum).toBeGreaterThan(300);
+      const minHeight = Number.parseFloat(getComputedStyle(node('card')).minHeight);
+      expect(minHeight).toBeLessThanOrEqual(300);
+      expect(minHeight).toBeGreaterThanOrEqual(last.floor!);
+    } finally { view.unmount(); }
+  });
+
   it('compact: a small tinted card with no ring, its source line above the title and everything on one edge', () => {
     const view = mountThroughReactNativeWeb(<HappierApprovalPromptChrome {...base} testID="card" chrome="compact" tone="attention"
       eyebrow="Bash" surfaceStyle={{ backgroundColor: 'rgb(1, 2, 3)' }} icon={<View testID="dot" />}

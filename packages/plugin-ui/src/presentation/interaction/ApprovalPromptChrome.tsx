@@ -64,9 +64,10 @@ export type HappierApprovalPromptChromeProps = Readonly<{
    * (head and decision), for a host sharing its room between cards. A card with no decision to pin is never
    * cut (its least is its whole height), so the host scrolls between whole cards. `comfortable` is the least that
    * also keeps its first fact (the field a request asks for) and its decision's explanation in view at once: what a
-   * host with room to spare gives it.
+   * host with room to spare gives it. `floor` is what it can never give up, its head and decision: a host whose room
+   * is below the minimum gives it at least that, and the kept first fact scrolls instead of pushing the decision out.
    */
-  onMeasure?: (heights: Readonly<{ natural: number; minimum: number; comfortable: number }>) => void;
+  onMeasure?: (heights: Readonly<{ natural: number; minimum: number; comfortable: number; floor: number }>) => void;
   /**
    * Bounded: the facts window an input inside it has the focus of, `null` once it loses it. A host whose own room is
    * tighter than the card scrolls that window into view; the card's own scroll cannot reach past the host's edge.
@@ -247,6 +248,11 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   // whole and lets the rest of the facts scroll.
   const minimumFacts = hasDecisionContext && focusWindow > 0 ? clampToFacts(focusWindow) : comfortableFacts;
   const boundedMinHeight = headHeight + minimumFacts + decisionHeight;
+  const floorHeight = headHeight + decisionHeight;
+  // The least the card holds to never exceeds the room it is given, down to its head and decision (J12 Team defaults):
+  // a first fact taller than the room scrolls rather than push the decision out of it.
+  const heldMinHeight = props.maxHeight === undefined ? boundedMinHeight
+    : Math.min(boundedMinHeight, Math.max(floorHeight, props.maxHeight));
   const decisionContextFootprint = props.decisionContext ? decisionContextHeight + step : 0;
   // Independent of the context's placement, like the minimum: moving the context cannot change what the host gives.
   const comfortableHeight = Math.ceil(headHeight + comfortableFacts + decisionHeight + decisionContextFootprint);
@@ -275,8 +281,8 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
     + (decisionContextInFacts ? 0 : decisionContextFootprint) : 0;
   useEffect(() => {
     if (naturalHeight > 0) onMeasure?.({ natural: naturalHeight, minimum: pinned ? boundedMinHeight : naturalHeight,
-      comfortable: pinned ? comfortableHeight : naturalHeight });
-  }, [boundedMinHeight, comfortableHeight, naturalHeight, onMeasure, pinned]);
+      comfortable: pinned ? comfortableHeight : naturalHeight, floor: pinned ? floorHeight : naturalHeight });
+  }, [boundedMinHeight, comfortableHeight, floorHeight, naturalHeight, onMeasure, pinned]);
   const surface: HappierPortableStyle = compact ? { overflow: 'hidden', borderRadius: props.cardRadius, backgroundColor: props.colors.surface } : {
     borderRadius: inline ? 0 : props.cardRadius,
     borderWidth: inline ? 0 : 1,
@@ -293,7 +299,7 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   return (
     <View testID={props.testID} accessibilityRole={props.accessibilityRole}
       style={[surface, toneSurface, compact ? props.surfaceStyle : null, pinned ? { maxHeight: props.maxHeight,
-        ...(boundedMinHeight > 0 ? { minHeight: boundedMinHeight } : null) } : null]}>
+        ...(heldMinHeight > 0 ? { minHeight: heldMinHeight } : null) } : null]}>
       <View testID={props.testID ? `${props.testID}-head` : undefined}
         onLayout={bounded ? (event) => setHeadHeight(event.nativeEvent.layout.height) : undefined}
         // The mark sits on the title's line (its slot is that line's height), not between the title and the subtitle.

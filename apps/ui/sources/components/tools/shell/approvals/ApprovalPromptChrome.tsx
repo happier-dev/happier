@@ -31,8 +31,11 @@ export type ApprovalPromptRoom = Readonly<{
   focusFacts?: (cardId: string, window: ApprovalPromptFactsWindow | null) => void;
 }>;
 export type ApprovalPromptFactsWindow = NonNullable<Parameters<NonNullable<HappierApprovalPromptChromeProps['onFocusedFacts']>>[0]>;
-/** `comfortable` (the minimum when omitted): what the room gives a card when it can grow to it. */
-export type ApprovalPromptCardHeights = Readonly<{ natural: number; minimum: number; comfortable?: number }>;
+/**
+ * `comfortable` (the minimum when omitted): what the room gives a card when it can grow to it. `floor` (the minimum
+ * when omitted): its head and decision, which it never gives up; below its minimum its kept first fact scrolls.
+ */
+export type ApprovalPromptCardHeights = Readonly<{ natural: number; minimum: number; comfortable?: number; floor?: number }>;
 export const ApprovalPromptRoomContext = React.createContext<ApprovalPromptRoom | null>(null);
 
 /**
@@ -47,6 +50,23 @@ export function shareApprovalPromptRoom(available: number,
   const bounds = new Map<string, number>();
   let spare = available;
   for (const [, card] of heights) spare -= card.minimum;
+  if (spare < 0) {
+    // The minimums keep each first fact in view; when they do not fit but every head and decision does, the
+    // decisions come first: each card keeps its floor, the room left goes to the cards that need least first,
+    // and a long first fact scrolls inside its card (J12: a Team defaults request put its buttons below the tray).
+    let floors = available;
+    for (const [, card] of heights) floors -= card.floor ?? card.minimum;
+    if (floors >= 0) {
+      const byNeed = [...heights].sort(([, a], [, b]) => (a.minimum - (a.floor ?? a.minimum)) - (b.minimum - (b.floor ?? b.minimum)));
+      byNeed.forEach(([cardId, card], index) => {
+        const floor = card.floor ?? card.minimum;
+        const give = Math.floor(Math.min(card.minimum - floor, floors / (byNeed.length - index)));
+        bounds.set(cardId, floor + give);
+        floors -= give;
+      });
+      return bounds;
+    }
+  }
   for (const [cardId, card] of heights) {
     bounds.set(cardId, spare <= 0 ? Math.max(card.minimum, Math.min(card.natural, available)) : card.minimum);
   }
