@@ -183,3 +183,10 @@ test('only v0.3 source test dispatches refresh generated Protocol exports; relea
       `consumers of the prepared workspace need the refreshed ${file}`);
   }
 });
+
+test('the Docker release check builds the native addon before it packs the npm packages that declare it', () => {
+  const steps = workflow.jobs['release-assets-docker'].steps;
+  const native = steps.findIndex((step) => step.run?.includes('@happier-dev/iroh-native run build:native'));
+  const validation = steps.findIndex((step) => step.run?.includes('--suite docker-release-assets'));
+  assert.ok(native >= 0 && native < validation);
+});
