@@ -9,7 +9,7 @@ export type CrewEditFieldProps = Readonly<{
     label: string;
     value: string;
     /** The page's fields save when focus leaves them; a dialog reads each keystroke instead. */
-    onCommit?: (value: string) => void;
+    onCommit?: (value: string, startedFrom: string) => void;
     onDraftChange?: (value: string) => void;
     placeholder?: string;
     multiline?: boolean;

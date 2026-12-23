@@ -44,7 +44,7 @@ export function useCrewEditor(
     }
 
     // The Crew was saved elsewhere while it is open here: show that revision, unless something here is being saved or
-    // was refused. What is being typed stays in its own field.
+    // was refused. What is being typed stays in its own field, and says so when it is saved.
     React.useEffect(() => {
         const own = acknowledged.current.saved;
         if (pending === null && refusals.size === 0 && initial.saved && own && isNewerRevision(initial.saved.revision, own.revision)) accept(initial);
@@ -109,8 +109,24 @@ export function useCrewEditor(
         return null;
     }
 
-    const commit = useEventCallback((location: Location, change: Change) =>
-        enqueue(location, () => update(location, acknowledged.current, change)));
+    /**
+     * `unchanged` says whether the text the person started from is still what the Crew holds. If someone else changed it
+     * meanwhile, theirs stays and the person chooses.
+     */
+    const commit = useEventCallback((location: Location, change: Change, unchanged?: (crew: CrewArtifactV1) => boolean) =>
+        enqueue(location, async () => {
+            const base = acknowledged.current;
+            if (unchanged && !unchanged(base.crew) && change(base.crew) !== base.crew) {
+                const result = { ok: false as const, error: 'version_mismatch', errorCode: 'version_mismatch' };
+                showRefusal(location, { result, change });
+                return result;
+            }
+            return update(location, base, change);
+        }));
+    const retry = useEventCallback((location: Location) => {
+        const change = refusals.get(location)?.change;
+        if (change) void commit(location, change);
+    });
 
     const create = useEventCallback(() => enqueue('identity', async () => {
         const base = acknowledged.current;
@@ -188,6 +204,6 @@ export function useCrewEditor(
         });
     });
 
-    return { current, pending, refusals, reloaded, commit, create, prepareRow, saveBranch, remove, resolveConflict };
+    return { current, pending, refusals, reloaded, commit, retry, create, prepareRow, saveBranch, remove, resolveConflict };
 }
 export type CrewEditorModel = ReturnType<typeof useCrewEditor>;

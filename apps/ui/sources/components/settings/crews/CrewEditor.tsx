@@ -339,6 +339,8 @@ export function CrewEditor(props: CrewEditorProps) {
     return defaultSubagents ? contents : <ItemList testID="crew.editor">{contents}</ItemList>;
 }
 
+type HeaderDraft = Readonly<{ text: string; from: string }>;
+
 /**
  * The page header with the name and description being typed. Their drafts live here, so a keystroke redraws the
  * header and the draft row in the rail, never the roster under it.
@@ -357,17 +359,18 @@ function CrewEditorHeader(props: Readonly<{
     const { model, editable } = props;
     const { crew, saved } = model.current;
     const creating = saved === null;
-    const [nameDraft, setNameDraft] = React.useState<string>();
-    const [descriptionDraft, setDescriptionDraft] = React.useState<string>();
-    const name = nameDraft ?? crew.name;
-    const description = descriptionDraft ?? crew.description ?? '';
+    // `from` is what the Crew said when typing began: a name saved elsewhere meanwhile is never overwritten unasked.
+    const [nameDraft, setNameDraft] = React.useState<HeaderDraft>();
+    const [descriptionDraft, setDescriptionDraft] = React.useState<HeaderDraft>();
+    const name = nameDraft?.text ?? crew.name;
+    const description = descriptionDraft?.text ?? crew.description ?? '';
 
     // The rail's draft row shows the name as it is typed.
     const { publish: publishDraftTitle } = useCollectionDraftTitle();
     React.useEffect(() => { if (creating) publishDraftTitle(name); }, [creating, name, publishDraftTitle]);
     React.useEffect(() => () => publishDraftTitle(''), [publishDraftTitle]);
-    React.useEffect(() => { setNameDraft(draft => draft?.trim() === crew.name ? undefined : draft); }, [crew.name]);
-    React.useEffect(() => { setDescriptionDraft(draft => draft === (crew.description ?? '') ? undefined : draft); }, [crew.description]);
+    React.useEffect(() => { setNameDraft(draft => draft?.text.trim() === crew.name ? undefined : draft); }, [crew.name]);
+    React.useEffect(() => { setDescriptionDraft(draft => draft?.text === (crew.description ?? '') ? undefined : draft); }, [crew.description]);
     React.useEffect(() => {
         if (model.reloaded?.location === 'identity') {
             setNameDraft(undefined);
@@ -377,11 +380,13 @@ function CrewEditorHeader(props: Readonly<{
 
     const commitName = () => {
         const value = name.trim();
-        if (value && value !== crew.name) void model.commit('identity', current => current.name === value ? current : { ...current, name: value });
+        if (value && value !== crew.name) void model.commit('identity', current => current.name === value ? current : { ...current, name: value },
+            current => current.name === (nameDraft?.from ?? crew.name));
     };
     const commitDescription = () => {
         const value = description || undefined;
-        if (value !== crew.description) void model.commit('identity', current => current.description === value ? current : { ...current, description: value });
+        if (value !== crew.description) void model.commit('identity', current => current.description === value ? current : { ...current, description: value },
+            current => (current.description ?? '') === (descriptionDraft?.from ?? crew.description ?? ''));
     };
     const create = () => {
         commitName();
@@ -395,10 +400,10 @@ function CrewEditorHeader(props: Readonly<{
     return <PageHeader title={name || t('crews.newCrew')} alwaysShowTitle markSpan="title" actionsPlacement="page"
         meta={props.meta} leading={props.leading}
         titleEditor={editable ? { testID: 'crew.name', accessibilityLabel: t('crews.name'), placeholder: creating ? t('crews.namePlaceholder') : t('crews.name'),
-            value: name, onChangeText: setNameDraft, onCommit: commitName } : undefined}
+            value: name, onChangeText: text => setNameDraft(draft => ({ text, from: draft?.from ?? crew.name })), onCommit: commitName } : undefined}
         description={editable ? undefined : crew.description}
         descriptionEditor={editable ? { testID: 'crew.description', accessibilityLabel: t('crews.description'),
-            placeholder: t('crews.description'), value: description, onChangeText: setDescriptionDraft,
+            placeholder: t('crews.description'), value: description, onChangeText: text => setDescriptionDraft(draft => ({ text, from: draft?.from ?? crew.description ?? '' })),
             onCommit: commitDescription } : undefined}
         actions={props.actions} primaryAction={primaryAction} menu={props.menu}
         cancelAction={creating ? { title: t('common.cancel'), onPress: props.onClose } : undefined}

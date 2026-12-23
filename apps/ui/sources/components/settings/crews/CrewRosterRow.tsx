@@ -26,7 +26,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import { CrewEditField } from './CrewEditField';
 import { CrewSaveNotice } from './CrewSaveNotice';
-import { acceptsCrewChildren, updateCrewRow } from './crewRows';
+import { acceptsCrewChildren, projectCrewRows, updateCrewRow } from './crewRows';
 import { useCrewRowDrag, type CrewRowDragContext } from './useCrewRowDrag';
 import type { CrewEditorModel } from './useCrewEditor';
 
@@ -116,8 +116,9 @@ export function CrewRosterRow(props: Readonly<{
     const active = props.dragging || drag.active;
     // The fields stand under the row's title, at any depth; a phone keeps their width instead.
     const titleStart = HAPPIER_PAGE_METRICS.cardPaddingPx + (phone ? 0 : (props.treeGuide ? props.treeGuide.continues.length + 2 : 1) * ROW_LEADING_PX);
-    const change = <K extends 'label' | 'job' | 'instructions' | 'setup'>(key: K, value: CrewRowV1[K]) => {
-        void model.commit(row.rowId, crew => updateCrewRow(crew, row.rowId, latest => latest[key] === value ? latest : { ...latest, [key]: value }));
+    const change = <K extends 'label' | 'job' | 'instructions' | 'setup'>(key: K, value: CrewRowV1[K], startedFrom?: string) => {
+        void model.commit(row.rowId, crew => updateCrewRow(crew, row.rowId, latest => latest[key] === value ? latest : { ...latest, [key]: value }),
+            startedFrom === undefined ? undefined : crew => (projectCrewRows(crew).byId.get(row.rowId)?.row[key] ?? '') === startedFrom);
     };
 
     const problem = props.roleProblem ? { testID: `${id}.roleProblem`, fix: t('crews.chooseRole'),
@@ -173,7 +174,7 @@ export function CrewRosterRow(props: Readonly<{
                     controlRef={drag.webPointer ? drag.dragRef : undefined} revealed={phone || hovered || open || active} />
                     // The lead never moves; its line keeps the grip's room so every row's text ends on one edge.
                     : <View style={styles.gripRoom} />}
-                <DropdownMenu open={menu} onOpenChange={setMenu} items={[
+                <DropdownMenu open={menu} onOpenChange={setMenu} matchTriggerWidth={false} items={[
                     ...(drag.open ? [{ id: 'move', title: move }] : []),
                     ...(canNest ? [
                         { id: 'add-session', title: t('crews.addSessionUnder', { name: title }) },
@@ -182,7 +183,7 @@ export function CrewRosterRow(props: Readonly<{
                     ...(props.onSaveRole ? [{ id: 'save-role', title: t('crews.saveRole') }] : []),
                     ...(props.onCopyRole ? [{ id: 'copy-role', title: t('crews.copyRole') }] : []),
                     ...(canNest && hasChildren && props.onSaveBranch ? [{ id: 'branch', title: t('crews.saveBranch') }] : []),
-                    { id: 'delete', title: t('common.delete') },
+                    { id: 'delete', title: t('common.delete'), destructive: true },
                 ]} onSelect={item => {
                     setMenu(false);
                     if (item === 'move') drag.open?.();
@@ -201,15 +202,15 @@ export function CrewRosterRow(props: Readonly<{
         </View>
         <CrewSaveNotice model={model} location={row.rowId} testID={`${id}.failure`} />
         {open ? <View style={[styles.fields, { paddingInlineStart: titleStart }]}>
-            <CrewEditField key={`label:${row.label}`} testID={`${id}.label`} label={t('crews.rowName')} value={row.label ?? ''}
-                editable={editable} placeholder={title} onCommit={value => {
+            <CrewEditField testID={`${id}.label`} label={t('crews.rowName')} value={row.label ?? ''}
+                editable={editable} placeholder={title} onCommit={(value, startedFrom) => {
                     if (value.trim()) setRoleNeedsLabel(false);
-                    if (value.trim() || row.roleId) change('label', value.trim() || undefined);
+                    if (value.trim() || row.roleId) change('label', value.trim() || undefined, startedFrom);
                 }} />
             {customAgent ? <>{roleField}{setupField}</> : <HappierFieldRow testID={`${id}.roleSetup`} stack="narrow">{roleField}{setupField}</HappierFieldRow>}
             {roleNeedsLabel ? <Text variant="meta" accessibilityLiveRegion="polite">{t('crews.labelRepeatedRole')}</Text> : null}
-            <CrewEditField key={`job:${row.job}`} testID={`${id}.job`} label={row.as === 'subagent' ? t('crews.useFor') : t('crews.job')}
-                value={row.job} editable={editable} autoFocus={props.focusJob} placeholder={t('crews.jobPlaceholder')} onCommit={value => change('job', value)} />
+            <CrewEditField testID={`${id}.job`} label={row.as === 'subagent' ? t('crews.useFor') : t('crews.job')}
+                value={row.job} editable={editable} autoFocus={props.focusJob} placeholder={t('crews.jobPlaceholder')} onCommit={(value, startedFrom) => change('job', value, startedFrom)} />
             {role ? <View style={styles.instructions}>
                 <TextLinkButton label={t('crews.instructionsFrom', { name: roleDisplayName(role.role) })} onPress={() => props.onOpenRole(role.roleId)} />
                 <View style={styles.quote}>
@@ -217,9 +218,9 @@ export function CrewRosterRow(props: Readonly<{
                     {instructionsOpen ? null : <TextLinkButton label={t('crews.showAll')} onPress={() => setInstructionsOpen(true)} />}
                 </View>
             </View> : null}
-            <CrewEditField key={`instructions:${row.instructions}`} testID={`${id}.instructions`}
+            <CrewEditField testID={`${id}.instructions`}
                 label={role ? `${t(props.defaultSubagents ? 'crews.alsoForSubagent' : 'crews.alsoForCrew')} · ${t('crews.optional')}` : t('roles.settings.instructionsTitle')} value={row.instructions ?? ''}
-                multiline monospace={!role} editable={editable} onCommit={value => change('instructions', value || undefined)} />
+                multiline monospace={!role} editable={editable} onCommit={(value, startedFrom) => change('instructions', value || undefined, startedFrom)} />
             {props.automations}
             {editable && canNest ? <DropdownMenu testID={`${id}.addUnder`} open={addUnder} onOpenChange={setAddUnder} matchTriggerWidth={false}
                 items={[{ id: 'session', title: t('crews.session') }, { id: 'subagent', title: t('crews.subagent') }]}

@@ -104,6 +104,51 @@ it('shows a Crew saved elsewhere, and keeps a name that is still being typed', a
     expect(header().descriptionEditor?.value).toBe('Published.');
 });
 
+/** A Crew the save check accepts: its rows stand beside the lead. */
+const valid: CrewArtifactV1 = { ...crew, members: crew.members.map(({ parentRowId: _parent, ...row }) => row) };
+
+it('keeps a job being typed when the Crew is saved elsewhere, and asks whose text stays', async () => {
+    const theirs = { ...valid, members: valid.members.map(row => row.rowId === 'writer' ? { ...row, job: 'Write to customers' } : row) };
+    const api = { create: vi.fn(), remove: vi.fn(),
+        update: vi.fn(async () => ({ ok: true, value: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 4 } } })),
+        get: vi.fn(async () => ({ ok: true, value: { crew: theirs, crewId: 'release', revision: { headerVersion: 1, bodyVersion: 3 }, access: 'owner' } })) };
+    const saved = (value: CrewArtifactV1, bodyVersion: number) => <CrewEditor api={api as never} roleEntries={[]} rolesStatus="ready" depthLimit={4}
+        onCreated={() => {}} onClose={() => {}}
+        initial={{ crew: value, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion }, access: 'owner' } }} />;
+    const view = await renderScreen(saved(valid, 2));
+    await view.pressByTestIdAsync('crew.row.writer');
+    const job = () => view.findHostByTestId('crew.row.writer.job')!.props;
+    await act(async () => { view.changeTextByTestId('crew.row.writer.job', 'Draft the notes and the post'); });
+    await view.update(saved(theirs, 3));
+    expect(job().value).toBe('Draft the notes and the post');
+
+    await act(async () => { job().onBlur(); });
+    expect(api.update).not.toHaveBeenCalled();
+    expect(view.getTextContent()).toContain(t('crews.conflict'));
+    await view.pressByTestIdAsync('crew.row.writer.failure.action');
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+    expect(api.update).toHaveBeenCalledWith('release', { headerVersion: 1, bodyVersion: 3 },
+        expect.objectContaining({ members: expect.arrayContaining([expect.objectContaining({ rowId: 'writer', job: 'Draft the notes and the post' })]) }));
+    expect(view.getTextContent()).not.toContain(t('crews.conflict'));
+});
+
+it('says a refused save in plain words and tries it again', async () => {
+    const api = { create: vi.fn(), remove: vi.fn(), get: vi.fn(),
+        update: vi.fn().mockResolvedValueOnce({ ok: false, errorCode: 'artifact_update_failed', error: 'Failed to update artifact: 503' })
+            .mockResolvedValue({ ok: true, value: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 2 } } }) };
+    const view = await renderScreen(<CrewEditor api={api as never} roleEntries={[]} rolesStatus="ready" depthLimit={4} onCreated={() => {}} onClose={() => {}}
+        initial={{ crew: valid, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } }} />);
+    await view.pressByTestIdAsync('crew.row.writer');
+    await act(async () => { view.changeTextByTestId('crew.row.writer.job', 'Draft everything'); });
+    await act(async () => { view.findHostByTestId('crew.row.writer.job')!.props.onBlur(); });
+    expect(view.getTextContent()).toContain(t('crews.saveFailed'));
+    expect(view.getTextContent()).not.toContain('503');
+    expect(view.findHostByTestId('crew.row.writer.job')!.props.value).toBe('Draft everything');
+    await view.pressByTestIdAsync('crew.row.writer.failure.action');
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(2));
+    expect(view.getTextContent()).not.toContain(t('crews.saveFailed'));
+});
+
 it('redraws only the header while the name and description are typed, never the roster', async () => {
     const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
     // Called once per row each time the roster draws.
