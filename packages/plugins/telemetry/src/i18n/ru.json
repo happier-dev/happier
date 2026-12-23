@@ -100,6 +100,7 @@
   "plugins.telemetry.exceptions.trendLabel": "Интервал группировки событий: {hours} ч",
   "plugins.telemetry.exceptions.trendWindow": "Последние 7 дней",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "История трафика для версии {version} недоступна.",
+  "plugins.telemetry.exceptions.verification.incompleteCoverage": "История трафика для версии {version} неполная.",
   "plugins.telemetry.exceptions.verification.inconclusive": "Проверка исправления не дала однозначного результата",
   "plugins.telemetry.exceptions.verification.noTraffic": "После исправления не зарегистрировано запросов для версии {version}.",
   "plugins.telemetry.exceptions.verification.observedTraffic": "Зарегистрировано запросов: {count} · с {from} по {to}",

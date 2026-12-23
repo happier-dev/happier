@@ -100,6 +100,7 @@
   "plugins.telemetry.exceptions.trendLabel": "Events every {hours} hours",
   "plugins.telemetry.exceptions.trendWindow": "Last 7 days",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "Traffic history for {version} is unavailable.",
+  "plugins.telemetry.exceptions.verification.incompleteCoverage": "Traffic coverage for {version} is incomplete.",
   "plugins.telemetry.exceptions.verification.inconclusive": "Fix verification inconclusive",
   "plugins.telemetry.exceptions.verification.noTraffic": "No requests observed for {version} since resolution.",
   "plugins.telemetry.exceptions.verification.observedTraffic": "{count} observed requests · {from} to {to}",

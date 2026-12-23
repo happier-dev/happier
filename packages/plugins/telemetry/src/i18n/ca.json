@@ -100,6 +100,7 @@
   "plugins.telemetry.exceptions.trendLabel": "Esdeveniments cada {hours} hores",
   "plugins.telemetry.exceptions.trendWindow": "Últims 7 dies",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "L’historial de trànsit de {version} no està disponible.",
+  "plugins.telemetry.exceptions.verification.incompleteCoverage": "L’historial de trànsit de {version} és incomplet.",
   "plugins.telemetry.exceptions.verification.inconclusive": "La verificació de la correcció no és concloent",
   "plugins.telemetry.exceptions.verification.noTraffic": "No s’ha observat cap petició per a {version} des que es va resoldre.",
   "plugins.telemetry.exceptions.verification.observedTraffic": "{count} peticions observades · de {from} a {to}",

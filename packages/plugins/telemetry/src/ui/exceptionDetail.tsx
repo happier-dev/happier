@@ -241,7 +241,7 @@ function FixVerification({ data, locale, nowMs }: Readonly<{
     const coverage = data.fixVerificationCoverage;
     const reasons = coverage === undefined ? [description.replace('{version}', version)] : [
       text('plugins.telemetry.exceptions.verification.incompleteCoverage', 'Traffic coverage for {version} is incomplete.').replace('{version}', version),
-      ...telemetryComparisonReasons(coverage.reasons, (key, fallback) => text('plugins.telemetry.comparison.' + key, fallback)),
+      ...telemetryComparisonReasons(coverage.reasons, (key, fallback) => text(`plugins.telemetry.comparison.${key}`, fallback)),
     ];
     const traffic = coverage?.requestCount === undefined ? undefined
       : formatVerificationTraffic(coverage.requestCount, coverage.window, locale, nowMs, text);

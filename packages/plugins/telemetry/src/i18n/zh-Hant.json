@@ -100,6 +100,7 @@
   "plugins.telemetry.exceptions.trendLabel": "每 {hours} 小時的事件數",
   "plugins.telemetry.exceptions.trendWindow": "過去 7 天",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "無法取得 {version} 的流量記錄。",
+  "plugins.telemetry.exceptions.verification.incompleteCoverage": "{version} 的流量記錄不完整。",
   "plugins.telemetry.exceptions.verification.inconclusive": "修正驗證結果未定",
   "plugins.telemetry.exceptions.verification.noTraffic": "自問題解決以來，未觀察到 {version} 的任何請求。",
   "plugins.telemetry.exceptions.verification.observedTraffic": "觀察到 {count} 筆請求 · {from} 至 {to}",

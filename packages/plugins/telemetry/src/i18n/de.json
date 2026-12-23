@@ -100,6 +100,7 @@
   "plugins.telemetry.exceptions.trendLabel": "Ereignisse je {hours} Stunden",
   "plugins.telemetry.exceptions.trendWindow": "Letzte 7 Tage",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "Der Anfrageverlauf für {version} ist nicht verfügbar.",
+  "plugins.telemetry.exceptions.verification.incompleteCoverage": "Der Anfrageverlauf für {version} ist unvollständig.",
   "plugins.telemetry.exceptions.verification.inconclusive": "Fehlerbehebung nicht eindeutig bestätigt",
   "plugins.telemetry.exceptions.verification.noTraffic": "Seit der Behebung wurden keine Anfragen für {version} beobachtet.",
   "plugins.telemetry.exceptions.verification.observedTraffic": "{count} beobachtete Anfragen · {from} bis {to}",

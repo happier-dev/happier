@@ -100,6 +100,7 @@
   "plugins.telemetry.exceptions.trendLabel": "Zdarzenia w odstępach {hours} godz.",
   "plugins.telemetry.exceptions.trendWindow": "Ostatnie 7 dni",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "Historia ruchu dla wersji {version} jest niedostępna.",
+  "plugins.telemetry.exceptions.verification.incompleteCoverage": "Historia ruchu dla wersji {version} jest niepełna.",
   "plugins.telemetry.exceptions.verification.inconclusive": "Nie udało się jednoznacznie zweryfikować poprawki",
   "plugins.telemetry.exceptions.verification.noTraffic": "Od rozwiązania problemu nie zaobserwowano żądań dla wersji {version}.",
   "plugins.telemetry.exceptions.verification.observedTraffic": "Zaobserwowane żądania: {count} · od {from} do {to}",

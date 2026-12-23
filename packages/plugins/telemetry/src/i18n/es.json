@@ -100,6 +100,7 @@
   "plugins.telemetry.exceptions.trendLabel": "Eventos cada {hours} horas",
   "plugins.telemetry.exceptions.trendWindow": "Últimos 7 días",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "El historial de tráfico de {version} no está disponible.",
+  "plugins.telemetry.exceptions.verification.incompleteCoverage": "El historial de tráfico de {version} está incompleto.",
   "plugins.telemetry.exceptions.verification.inconclusive": "Verificación de la corrección no concluyente",
   "plugins.telemetry.exceptions.verification.noTraffic": "No se han observado solicitudes para {version} desde que se resolvió la incidencia.",
   "plugins.telemetry.exceptions.verification.observedTraffic": "{count} solicitudes observadas · de {from} a {to}",
