@@ -18,6 +18,11 @@ describe('agents/enabled', () => {
         expect(isAgentEnabled({ agentId: 'custom-acp', backendEnabledByTargetKey: {} })).toBe(false);
         expect(getEnabledAgentIds({ backendEnabledByTargetKey: {} })).not.toContain('custom-acp');
     });
+    it('offers only Agents that can host a Session, never review engines', () => {
+        const enabled = getEnabledAgentIds({ backendEnabledByTargetKey: {} });
+        for (const reviewEngine of ['coderabbit', 'deepsec', 'roborev', 'clawpatch']) expect(enabled).not.toContain(reviewEngine);
+        expect(enabled).toContain('claude');
+    });
     it.runIf(CANONICAL_AGENT_IDS.includes('antigravity'))('keeps a live-negotiated agent enabled without static model facts', () => {
         expect(getEnabledAgentIds({ backendEnabledByTargetKey: {} })).toContain('antigravity');
     });

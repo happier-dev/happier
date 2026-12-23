@@ -18,7 +18,9 @@ export function listSelectableBundledAgentExecutionTargets(): readonly Readonly<
 }>[] {
   return AGENT_IDS.flatMap(agentId => {
     const definition = getAgentCatalogDefinition(agentId);
-    if (!definition || definition.modelConfig?.supportsSelection === false) return [];
+    // Review engines run inside a review; they cannot host a Session, so nobody picks one to work with.
+    const storage = definition?.core.sessionStorage;
+    if (!storage || (!storage.direct && !storage.persisted)) return [];
     return listAgentExecutionTargetsV1(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId])
       .map(target => ({ agentId, target }));
   });
