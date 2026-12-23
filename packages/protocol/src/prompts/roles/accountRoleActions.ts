@@ -16,7 +16,7 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import { RPC_ERROR_CODES } from '../../rpc/errors.js';
 
 export type RoleArtifactStoreV1 = Omit<WorkflowDefinitionArtifactOperations, 'create'> & Readonly<{
-  create: (input: Parameters<WorkflowDefinitionArtifactOperations['create']>[0]) => Promise<Readonly<{
+  create: (input: Parameters<WorkflowDefinitionArtifactOperations['create']>[0] & Readonly<{ includeAcknowledgedContent?: true }>) => Promise<Readonly<{
     artifactId: string; revision: WorkflowArtifactRevisionV1;
     acknowledged?: NonNullable<Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>>>;
   }>>;
@@ -235,10 +235,10 @@ export async function retainAccountRoleArtifactV1(params: LegacyRoleArtifactV1 &
   try {
     const created = await artifactStore.create({ artifactId,
       header: { ...buildRoleArtifactHeaderV1(role), migratedFromV0_2: true }, body: JSON.stringify(role),
+      includeAcknowledgedContent: true,
       ...(savedBy ? { savedBy } : {}), ...(signal ? { signal } : {}) });
-    if (created.acknowledged) return admitRetained(created.acknowledged);
-    if (created.artifactId !== artifactId) refuse('artifact_content_unavailable');
-    return { artifactId, expectedRevision: created.revision };
+    if (!created.acknowledged) refuse('artifact_content_unavailable');
+    return admitRetained(created.acknowledged);
   } catch (error) {
     if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'conflict') throw error;
     const retained = await read();

@@ -4,6 +4,8 @@ import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import captured from '../../../../../packages/protocol/fixtures/0.2-picker-skill-instructions-stack.json';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { readLegacyRolesV1 } from '@happier-dev/protocol/account/settings/rolesV1Migration';
 import { emptyPromptLibraryRecordV1, readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRecordV1Schema, StoredPromptLibraryRecordV1Schema, PromptLibraryRowMutationV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -12,6 +14,88 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createCliPromptLibraryStore } from '@/settings/prompts/promptLibraryStore';
+
+it.each(['malformed body', 'missing body', 'usable Role'] as const)('uses the committed Role before retiring guidance when the create returns %s', async acknowledgement => {
+  const accountId = 'retained-role-account';
+  const retained = { executionRunsGuidanceEnabled: true, executionRunsGuidanceEntries: [
+    { id: 'release-review', title: 'Release reviewer', description: 'Review the release changes.' },
+  ] };
+  const role = readLegacyRolesV1(retained, accountId)[0]!;
+  const rows = PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
+    content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } }));
+  let settingsVersion = 7;
+  let source: Readonly<Record<string, unknown>> = retained;
+  const artifactRequests: string[] = [];
+  const server = createServer(async (request, response) => {
+    const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+    let result: unknown;
+    try {
+      switch (`${request.method} ${path}`) {
+        case 'GET /v1/account/encryption':
+          result = { mode: 'plain', updatedAt: 1 }; break;
+        case 'GET /v1/account/encryption/currentness':
+          result = { mode: 'plain', version: 1, settingsVersion, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }; break;
+        case 'GET /v1/account/entity-rows/prompt-library':
+          result = { status: 'listed', rows }; break;
+        case 'GET /v1/account/entity-rows/profiles/transfer':
+          result = { status: 'absent' }; break;
+        case 'GET /v2/account/settings':
+          result = { content: { t: 'plain', v: source }, version: settingsVersion }; break;
+        case 'GET /v2/account/settings/history':
+          result = { snapshots: [] }; break;
+        case 'POST /v2/account/settings': {
+          const chunks: Buffer[] = [];
+          for await (const chunk of request) chunks.push(Buffer.from(chunk));
+          const mutation = AccountSettingsV2UpdateRequestSchema.parse(JSON.parse(Buffer.concat(chunks).toString()));
+          assert.equal(mutation.expectedVersion, settingsVersion);
+          assert.equal(mutation.content?.t, 'plain');
+          if (mutation.content?.t !== 'plain') throw new Error('Expected plain Settings');
+          source = mutation.content.v;
+          result = { success: true, version: ++settingsVersion }; break;
+        }
+        case `GET /v1/artifacts/${role.artifactId}`:
+          artifactRequests.push('read');
+          response.statusCode = 404;
+          result = { error: 'not_found' }; break;
+        case 'POST /v1/artifacts':
+          artifactRequests.push('create');
+          // A concurrent writer won after the addressed miss. Home replies with its committed row.
+          result = { id: role.artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 2, bodyVersion: 3, seq: 1, createdAt: 1, updatedAt: 1,
+            header: encodePlainArtifactStoredContent({ kind: 'role.v1' }),
+            ...(acknowledgement === 'missing body' ? {} : { body: encodePlainArtifactStoredContent({
+              body: acknowledgement === 'usable Role' ? JSON.stringify({ ...role.role, name: 'Owner edited the retained Role' }) : '{}' }) }) };
+          break;
+        default:
+          response.statusCode = 404;
+          result = { error: 'unknown_route' };
+      }
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify(result));
+    } catch (error) { response.statusCode = 500; response.end(JSON.stringify({ error: String(error) })); }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing HTTP fixture address');
+  const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+  try {
+    const catalog = await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () =>
+      createCliPromptLibraryStore({ credentials }).readPromptLibraryCatalog());
+    assert.deepEqual(artifactRequests, ['read', 'create']);
+    if (acknowledgement === 'usable Role') {
+      assert.deepEqual(source, {});
+      assert.equal(settingsVersion, 8);
+    } else {
+      assert.deepEqual(source, retained);
+      assert.equal(settingsVersion, 7);
+      assert.ok(catalog.status === 'ready' || catalog.status === 'partial');
+      assert.deepEqual(catalog.cleanup, { status: 'cleanup-pending', reason: 'artifacts-unavailable' });
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
 
 it.each([undefined, 'srv_migration_home', 'srv_foreign_home'])('admits only own-Home predecessor skill migration for %s through real CLI HTTP and SQLite', async homeId => {
   const database = new DatabaseSync(':memory:');

@@ -561,7 +561,10 @@ describe('Account Role artifact attribution', () => {
       list: async () => ({ items: [] }),
       create: async input => {
         const row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 }, ownerAccountId: 'account', access: 'owner' as const };
-        rows.set(input.artifactId, row); writes.push(input); return row;
+        rows.set(input.artifactId, row);
+        writes.push(input);
+        return { artifactId: row.artifactId, revision: row.revision,
+          ...(input.includeAcknowledgedContent ? { acknowledged: row } : {}) };
       },
       update: async input => {
         const revision = { headerVersion: 2, bodyVersion: 2 };

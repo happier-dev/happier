@@ -210,7 +210,8 @@ describe('Prompt library destination authority', () => {
         const artifact = { artifactId: input.artifactId, header: input.header, body: input.body,
           revision: { headerVersion: 1, bodyVersion: 1 }, ownerAccountId: 'account', access: 'owner' as const };
         artifacts.set(input.artifactId, artifact);
-        return { artifactId: artifact.artifactId, revision: artifact.revision };
+        return { artifactId: artifact.artifactId, revision: artifact.revision,
+          ...(input.includeAcknowledgedContent ? { acknowledged: artifact } : {}) };
       },
       list: async () => ({ items: [] }),
       update: async () => ({ ok: false, errorCode: 'unsupported', error: 'Not part of retention' }),

@@ -28,6 +28,7 @@ import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOw
 import { artifactHtmlBundleFromBodyV1, type ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { ArtifactBlobReferenceV1, ArtifactSavedByV1, ArtifactWorkspaceSourceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactPublicLinkKeyholdingResourceV1, WorkflowDefinitionArtifactOperations } from '@happier-dev/protocol/actions';
+import type { RoleArtifactStoreV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import type { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -1224,9 +1225,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 });
                 return bodyCoveragePartial ? { ...page, coverage: 'partial' as const } : page;
             },
-            create: async input => {
-                const { artifactId, revision } = await createArtifactDocument(input);
-                return { artifactId, revision };
+            create: async (input: Parameters<RoleArtifactStoreV1['create']>[0]) => {
+                const { artifactId, revision, artifact } = await createArtifactDocument(input);
+                const acknowledged = input.includeAcknowledgedContent
+                    ? await projectArtifactDocument({ artifact }, { signal: input.signal })
+                    : null;
+                return { artifactId, revision, ...(acknowledged ? { acknowledged } : {}) };
             },
             update: updateArtifactDocument,
             delete: async (artifactId, options) => {
