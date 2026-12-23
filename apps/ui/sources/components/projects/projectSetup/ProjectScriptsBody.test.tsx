@@ -415,7 +415,7 @@ async function render(
     serverUrl: workspaceServerUrl,
     serverIdentityId: workspace.serverId,
     accountId: 'account-1',
-    credentials: { token: createAccountTokenForTests('account-1', { currentAccount: true }) },
+    credentials: { token: createAccountTokenForTests('account-1', { currentAccount: true, signInId: 'scripts-sign-in' }) },
     request: async (url, init) => {
       const requestUrl = new URL(String(url));
       const path = requestUrl.pathname;
@@ -740,7 +740,7 @@ describe('ProjectScriptsBody setup affordance', () => {
     const credentials = await TokenStorage.getCredentialsForServerUrl(workspaceServerUrl, scope);
     if (!credentials) throw new Error('Expected the fixture Home credential');
     // A same-Account bearer refresh is a credential mutation, not an Account change: the list stays.
-    const refreshed = { ...credentials, token: `${credentials.token.split('.').slice(0, 2).join('.')}.refreshed` };
+    const refreshed = { ...credentials, token: createAccountTokenForTests('account-1', { currentAccount: true, signInId: 'scripts-sign-in', expiresAtSeconds: 4_200_000_000 }) };
     expect(await TokenStorage.setCredentialsForServerUrl(workspaceServerUrl, scope, refreshed)).toBe(true);
     const held = createDeferred<unknown>();
     shared.inspectionPending = held.promise;
@@ -3168,7 +3168,7 @@ describe('Project setup layers on the Scripts page (plan A L6)', () => {
     const reads: string[] = [];
     shared.projectSources = (method, path) => {
       reads.push(`${method} ${path.split('?')[0]}`);
-      return { ok: true, canManage: false, source: { id: sourceId, name, revision, audience: [], createdByAccountId: 'owner' } };
+      return { ok: true, canManage: false, source: { id: sourceId, name, revision, owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner' } };
     };
     onTestFinished(() => { shared.projectSources = null; });
     shared.inspection = { definition: presentDefinition(declared), detection, importCandidates: [],
