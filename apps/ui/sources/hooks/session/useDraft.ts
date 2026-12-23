@@ -13,7 +13,8 @@ import type { ComposerTextStore } from '@/components/sessions/agentInput/compose
 import { containsLikelyNonWhitespace, isLargeTextInputValueLength } from '@/components/ui/forms/largeTextInputPolicy';
 import { useWebLifecycleFlush } from './useWebLifecycleFlush';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
     flushSessionDraft,
@@ -149,22 +150,31 @@ export function useDraft(
         });
     }, [accountLifetime, active, draftScope, isDraftOwnerCurrent, presented, resolvedSessionId]);
 
-    // Credential replacement retires repository authority synchronously. Account switches
-    // clear their projection; the authenticated frame retains its same-Account document
-    // while replacing the Session child. Neither can write through the retired lifetime.
+    // Credential replacement retires repository authority synchronously. A renewed sign-in of the
+    // same Account keeps what is being typed; another Account clears it, at the latest when its own
+    // lifetime arrives. The authenticated frame retains its document while replacing the Session
+    // child. None can write through the retired lifetime.
+    const projectedScope = useRef<ServerAccountScopeLifetime['scope'] | null>(null);
     useLayoutEffect(() => {
         if (!accountLifetime) return;
-        const retirement = accountLifetime.onRetire(() => {
-            if (saveTimeoutRef.current) {
-                clearTimeout(saveTimeoutRef.current);
-                saveTimeoutRef.current = null;
-            }
-            if (options.retainProjectionOnAccountRetirement) return;
+        const clearProjection = () => {
             latestValue.current = '';
             lastSavedValue.current = '';
             lastSessionId.current = null;
             autosaveSkip.current = null;
             onChange('');
+        };
+        const { scope } = accountLifetime;
+        const retains = options.retainProjectionOnAccountRetirement === true;
+        if (!retains && projectedScope.current && !areServerAccountScopesEqual(projectedScope.current, scope)) clearProjection();
+        projectedScope.current = scope;
+        const retirement = accountLifetime.onRetire(() => {
+            if (saveTimeoutRef.current) {
+                clearTimeout(saveTimeoutRef.current);
+                saveTimeoutRef.current = null;
+            }
+            if (retains || areServerAccountScopesEqual(getActiveServerAccountScope(), scope)) return;
+            clearProjection();
         });
         return () => retirement.dispose();
     }, [accountLifetime, onChange, options.retainProjectionOnAccountRetirement]);

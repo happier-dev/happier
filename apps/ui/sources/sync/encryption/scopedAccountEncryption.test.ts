@@ -934,14 +934,17 @@ describe('Home Account encryption material lifetime', () => {
     it.each([
         { change: 'the Account finishes its encryption setup', next: { pqEnrollmentAvailable: true as const }, keeps: true },
         { change: 'the key changes with it', next: { pqEnrollmentAvailable: true as const, contentKeyFingerprint: 'another-key' }, keeps: false },
-        { change: 'the write policy changes', next: { accountScopedWriteV2At: 5 }, keeps: false },
-    ])('keeps the open Account\'s keys only while they stay the same: $change', async ({ next, keeps }) => {
+        { change: 'the Account switches to its newer write rule', next: { accountScopedWriteV2At: 5 }, keeps: true },
+        { change: 'both happen at once', next: { pqEnrollmentAvailable: true as const, accountScopedWriteV2At: 5 }, keeps: true },
+        { change: 'the key changes with the write rule', next: { accountScopedWriteV2At: 5, contentKeyFingerprint: 'another-key' }, keeps: false },
+        { change: 'the write rule changes again', first: { accountScopedWriteV2At: 5 }, next: { accountScopedWriteV2At: 6 }, keeps: false },
+    ])('keeps the open Account\'s keys only while they stay the same: $change', async ({ first, next, keeps }: Readonly<{ first?: object; next: object; keeps: boolean }>) => {
         const locks = installWebLockManagerMock();
         const secret = new Uint8Array(32).fill(47);
         const credentials = { token: `e30.${btoa(JSON.stringify({ sub: 'enrolling-account' }))}.signature`,
             secret: encodeBase64(secret, 'base64url') };
         const url = 'https://enrolling-account.example.test';
-        const before = createLegacyAccountEncryptionCurrentnessFixture({ secret });
+        const before = { ...createLegacyAccountEncryptionCurrentnessFixture({ secret }), ...first };
         let currentness: typeof before = before;
         setRuntimeFetch(async input => new URL(String(input)).pathname === '/v1/account/encryption/currentness'
             ? Response.json(currentness) : Response.json({ mode: 'e2ee', updatedAt: currentness.updatedAt }));
@@ -963,7 +966,7 @@ describe('Home Account encryption material lifetime', () => {
             expect(encryption.isCurrentEncryptionGenerationScope(scope)).toBe(keeps);
             // The same owner is what lets Sync keep the open screens instead of starting the Account again.
             expect(await resolve().then(value => value === encryption, () => false)).toBe(keeps);
-            if (keeps) expect(readScopedAccountEncryptionIdentity(home.id, credentials)?.pqEnrollmentAvailable).toBe(true);
+            if (keeps) expect(readScopedAccountEncryptionIdentity(home.id, credentials)).toMatchObject(next);
         } finally { observation?.dispose(); locks.restore(); }
     });
 

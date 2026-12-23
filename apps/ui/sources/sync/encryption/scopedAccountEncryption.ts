@@ -61,13 +61,17 @@ type AccountEncryptionOwner = {
 const owners = new Map<string, AccountEncryptionOwner>();
 
 /**
- * The Account finished its encryption setup and nothing else changed: same mode, keys and write policy.
- * This device keeps the keys it already opened, so the App keeps its open screens and what is being typed.
+ * The Account finished its encryption setup or switched to its newer write rule, and nothing else changed: same
+ * mode and every key. This device keeps the keys it already opened, so the App keeps its open screens, what is
+ * being typed and what is being sent. Every write reads the current rule itself.
  */
-function onlyFinishedEnrollment(previous: AccountEncryptionIdentity, next: AccountEncryptionIdentity): boolean {
-    return previous.pqEnrollmentAvailable !== true && next.pqEnrollmentAvailable === true
-        && next.mode === 'e2ee' && !next.rotatedContentKeyFingerprint
-        && sameAccountEncryptionIdentity({ ...previous, pqEnrollmentAvailable: true }, next);
+function onlyAdvancedEncryptionSetup(previous: AccountEncryptionIdentity, next: AccountEncryptionIdentity): boolean {
+    const finished = previous.pqEnrollmentAvailable !== true && next.pqEnrollmentAvailable === true;
+    const switchedWriteRule = (previous.accountScopedWriteV2At ?? null) === null && (next.accountScopedWriteV2At ?? null) !== null;
+    return (finished || switchedWriteRule) && next.mode === 'e2ee' && !next.rotatedContentKeyFingerprint
+        && sameAccountEncryptionIdentity({ ...previous,
+            ...(finished ? { pqEnrollmentAvailable: true as const } : {}),
+            ...(switchedWriteRule ? { accountScopedWriteV2At: next.accountScopedWriteV2At } : {}) }, next);
 }
 
 function isOwnerCurrent(owner: AccountEncryptionOwner): boolean {
@@ -186,7 +190,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                 if (!isOwnerCurrent(previous)) {
                     throw new AccountEncryptionMaterialUnavailableError('Captured Account encryption material was retired');
                 }
-                if (previous.identity && onlyFinishedEnrollment(previous.identity, identity)) previous.identity = identity;
+                if (previous.identity && onlyAdvancedEncryptionSetup(previous.identity, identity)) previous.identity = identity;
                 if (!previous.identity || !sameAccountEncryptionIdentity(identity, previous.identity)) {
                     retireOwner(previous);
                     return await resolveScopedAccountEncryption({ ...params, observedIdentity: identity });
@@ -229,7 +233,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                     if (!matchesAccountEncryptionObservationCredentials(event.observation, owner.requestCredentials)) return;
                     const identity = event.observation.peek();
                     if (identity && owner.identity) {
-                        if (onlyFinishedEnrollment(owner.identity, identity)) owner.identity = identity;
+                        if (onlyAdvancedEncryptionSetup(owner.identity, identity)) owner.identity = identity;
                         if (!sameAccountEncryptionIdentity(identity, owner.identity)) retireOwner(owner);
                         else owner.identityInvalidated = false;
                     } else {

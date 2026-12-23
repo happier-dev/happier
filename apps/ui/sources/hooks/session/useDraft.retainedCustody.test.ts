@@ -111,6 +111,38 @@ describe('useDraft retained custody', () => {
         }
     });
 
+    it.each(['the same Account', 'another Account'] as const)('keeps what is being typed when the sign-in is replaced only for %s', async next => {
+        const owners = await loadOwners();
+        const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const { scope } = owners.lifetime;
+        const session = owners.createSessionFixture({ id: 'renewed-sign-in', serverId: scope.serverId });
+        const textStore = owners.composer.createComposerTextStore('');
+        // Somebody types: every key goes behind what the box holds at that moment.
+        const type = (key: string) => act(async () => textStore.setPrompt(textStore.getPrompt() + key));
+        const hook = await renderHook(({ lifetime }: { lifetime: typeof owners.lifetime }) => {
+            owners.useDraft(session.id, textStore, { accountLifetime: lifetime, session, active: true });
+        }, { initialProps: { lifetime: owners.lifetime } });
+        try {
+            await type('Stored draft. Fi');
+            // The Home exchanged the 0.2 sign-in: the old lifetime ends and a new one begins.
+            await act(async () => retireActiveServerAccountScopeLifetime());
+            if (next === 'the same Account') await type('r');
+            if (next === 'another Account') await act(async () => getStorage().getState().activateProfileScope({ ...scope, accountId: 'another-account' }));
+            const renewed = captureActiveServerAccountScopeLifetime();
+            if (!renewed) throw new Error('Expected the next Account lifetime');
+            await hook.rerender({ lifetime: renewed });
+            if (next === 'another Account') {
+                expect(textStore.getPrompt(), 'no text of one person for another').toBe('');
+                return;
+            }
+            await type('st');
+            expect(textStore.getPrompt()).toBe('Stored draft. First');
+            expect(owners.repository.getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: session.id })?.composer.text.value)
+                .toBe('Stored draft. First');
+        } finally { await hook.unmount(); }
+    });
+
     it('saves a file reference put into the text by the composer document, without another key press', async () => {
         const owners = await loadOwners();
         const scope = owners.lifetime.scope;
