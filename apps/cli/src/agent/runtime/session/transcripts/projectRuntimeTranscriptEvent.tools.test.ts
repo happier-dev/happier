@@ -182,6 +182,28 @@ describe('projectRuntimeTranscriptEvent tool lifecycle', () => {
     ]);
   });
 
+  it('lets the real result of a background agent revise the row its launch acknowledgement wrote', async () => {
+    const { createRuntimeTranscriptProjector } = await import('./projectRuntimeTranscriptEvent');
+    const fixture = createRuntimeToolProjectionFixture();
+    const projector = createRuntimeTranscriptProjector();
+    const project = (event: Record<string, unknown>) => projector({ session: fixture.session, provider: 'opencode',
+      runtimeMessageDeltaBridge: fixture.runtimeMessageDeltaBridge,
+      event: canonicalRuntimeEvent({ sessionId: 'session-1', turnId: 'turn-1', toolCallId: 'launch', ...event }),
+    });
+    await project({ kind: 'tool-call', emittedAtMs: 10, toolName: 'subagent', input: {} });
+    await project({ kind: 'tool-result', emittedAtMs: 20, output: { status: 'async_launched', output: 'Working in the background' } });
+    await project({ kind: 'tool-result', emittedAtMs: 30, isError: true, output: { status: 'failed', error: 'Model unavailable' } });
+    // The Server takes a second write of one row as a revision only when it keeps the row's creation time.
+    const results = fixture.session.enqueueAgentMessageCommitted.mock.calls.filter(([, body]) => body.type === 'tool-result');
+    expect(results.map(([, , opts]) => opts)).toEqual([
+      expect.objectContaining({ createdAt: 20, updatedAt: 20 }),
+      expect.objectContaining({ createdAt: 20, updatedAt: 30 }),
+    ]);
+    expect([...fixture.durableRows.values()].filter(row => row.type === 'tool-result')).toEqual([
+      expect.objectContaining({ callId: 'launch', isError: true, output: { status: 'failed', error: 'Model unavailable' } }),
+    ]);
+  });
+
   it.each([{}, { sidechainId: 'child-1' }, { sidechainId: 'child-1', turnId: 'old-turn', agentTurnId: 'native-child' }])(
     'retains session-scoped tools without flushing or changing the foreground turn: %j', async (scope) => {
       const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');

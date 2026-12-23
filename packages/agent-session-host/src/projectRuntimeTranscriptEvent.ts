@@ -11,6 +11,7 @@ import { isForegroundTurnRuntimeTranscriptEvent, isSessionScopedRuntimeTranscrip
 import { projectRuntimeCompactionEvent } from './projectRuntimeCompactionEvent.js';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { UsageMcpBindingUsageSchema, type UsageMcpBindingIdentity } from '@happier-dev/protocol/usage/coach/usageMcpBindingUsage';
 import { buildSessionTranscriptMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionTranscriptObservationProvenanceV1, ToolNormalizationSourceV3, TurnChangeSet } from '@happier-dev/protocol';
@@ -251,7 +252,8 @@ export function createRuntimeTranscriptProjector(): (
     sessionId: string;
     turnId: string;
     toolCallId: string;
-    missingResultCreatedAtMs?: number;
+    /** Set while the result row holds only a placeholder: a missing result or a background launch. */
+    provisionalResultCreatedAtMs?: number;
   }>();
   return (input) => {
     const bound = bindSessionTranscriptProjection(input);
@@ -270,7 +272,7 @@ export function createRuntimeTranscriptProjector(): (
       await params.priorProjection;
       if (event.kind === 'turn-cancelled' || event.kind === 'turn-failed' || event.kind === 'turn-complete') {
         for (const call of pendingCalls.values()) {
-          if (call.sessionId !== event.sessionId || call.turnId !== event.turnId || call.missingResultCreatedAtMs !== undefined) continue;
+          if (call.sessionId !== event.sessionId || call.turnId !== event.turnId || call.provisionalResultCreatedAtMs !== undefined) continue;
           // A terminal turn settles the transcript wait, not the external effect.
           // Later native results keep the same projection identity; the existing
           // transcript transport owns revision arbitration.
@@ -283,15 +285,15 @@ export function createRuntimeTranscriptProjector(): (
               error: 'The turn ended before a tool result was received. The operation may have taken effect.',
             },
           } });
-          if (settlement.projected) call.missingResultCreatedAtMs = event.emittedAtMs;
+          if (settlement.projected) call.provisionalResultCreatedAtMs = event.emittedAtMs;
         }
       }
       const pendingCall = event.kind === 'tool-result'
         ? pendingCalls.get(buildRuntimeToolLocalId(event, 'tool-call'))
         : undefined;
       const result = await projectRuntimeTranscriptEventNow({ ...params,
-        ...(pendingCall?.missingResultCreatedAtMs === undefined ? {} : {
-          toolResultCreatedAtMs: pendingCall.missingResultCreatedAtMs,
+        ...(pendingCall?.provisionalResultCreatedAtMs === undefined ? {} : {
+          toolResultCreatedAtMs: pendingCall.provisionalResultCreatedAtMs,
         }),
       }, cancellationMarker);
       if (result.projected && event.kind === 'tool-call' && isForegroundTurnRuntimeTranscriptEvent(event)) {
@@ -299,7 +301,8 @@ export function createRuntimeTranscriptProjector(): (
           sessionId: event.sessionId, turnId: event.turnId, toolCallId: event.toolCallId,
         });
       } else if (result.projected && event.kind === 'tool-result' && isForegroundTurnRuntimeTranscriptEvent(event)) {
-        pendingCalls.delete(buildRuntimeToolLocalId(event, 'tool-call'));
+        if (pendingCall && isAsyncSubAgentLaunchToolResult(event.output)) pendingCall.provisionalResultCreatedAtMs ??= event.emittedAtMs;
+        else pendingCalls.delete(buildRuntimeToolLocalId(event, 'tool-call'));
       }
       return result;
     });
