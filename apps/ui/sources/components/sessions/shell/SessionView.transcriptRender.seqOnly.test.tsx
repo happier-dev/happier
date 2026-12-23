@@ -458,6 +458,7 @@ const sendMessageSpy = vi.spyOn(sync, 'sendMessage');
 const enqueuePendingMessageSpy = vi.spyOn(sync, 'enqueuePendingMessage');
 let activeSocket: Socket | undefined;
 let firstPendingAck: Promise<void> | undefined;
+const pendingWrites: unknown[] = [];
 let transcriptReadGate: ReturnType<typeof createDeferred<void>> | undefined;
 let preparingSessionReadPath: string | undefined;
 const admittedSessionIds = new Set<string>();
@@ -501,6 +502,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
             if (!body || typeof body !== 'object' || !('localId' in body) || typeof body.localId !== 'string') {
                 throw new Error('Expected the real pending enqueue wire request');
             }
+            pendingWrites.push('content' in body ? body.content : null);
             const acknowledgement = firstPendingAck;
             firstPendingAck = undefined;
             await acknowledgement;
@@ -607,6 +609,7 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         applyFixturePreferences();
         (globalThis as { __DEV__?: boolean }).__DEV__ = false;
         firstPendingAck = undefined;
+        pendingWrites.length = 0;
         preparingSessionReadPath = undefined;
         admittedSessionIds.clear();
         homeSessionResponses.clear();
@@ -1950,7 +1953,6 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
 
     it.each(['current', 'foreign'] as const)('preserves only %s-Home Discussion provenance through the real outbound draft handoff', async (home) => {
         const { getSessionDraftSnapshot, readSessionDiscussionSelectionSourceFromDraft, writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-        const { findPendingOutboxMessage } = await import('@/sync/domains/state/pendingOutboxPersistence');
         const scope = runtime.accountScope;
         if (!scope) throw new Error('Expected the captured Session Account scope');
         const source = DiscussionSelectionSourceV1Schema.parse({
@@ -1972,16 +1974,14 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         });
         await flushHookEffects({ cycles: 2, turns: 2 });
         expect(enqueuePendingMessageSpy).toHaveBeenCalledOnce();
-        const handoff = await enqueuePendingMessageSpy.mock.results[0]!.value;
-        const stored = await findPendingOutboxMessage('s1', handoff.localId, scope);
-        expect(stored).not.toBeNull();
+        await enqueuePendingMessageSpy.mock.results[0]!.value;
         const expectedMeta = home === 'current'
             ? expect.objectContaining({ happierStructuredInputV1: expect.objectContaining({ sessionDiscussionSelectionSourceV1: source }) })
             : expect.not.objectContaining({ happierStructuredInputV1: expect.objectContaining({ sessionDiscussionSelectionSourceV1: expect.anything() }) });
-        // The real Sync owner accepted durable outbound custody; HTTP dispatch is
-        // separately owned by its outbox and need not have occurred at this point.
         expect(enqueuePendingMessageSpy.mock.calls[0]?.slice(0, 2)).toEqual(['s1', text]);
-        expect(stored?.rawRecord).toMatchObject({ role: 'user', content: { type: 'text', text }, meta: expectedMeta });
+        // What the Home received, after the real Sync owner built it.
+        expect(pendingWrites).toEqual([{ t: 'plain', v: expect.objectContaining({ role: 'user',
+            content: { type: 'text', text }, meta: expectedMeta }) }]);
         expect(readSessionDiscussionSelectionSourceFromDraft(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 's1' })?.document)).toBeNull();
         await screen.unmount();
     });
