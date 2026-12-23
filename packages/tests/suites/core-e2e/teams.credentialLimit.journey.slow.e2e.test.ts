@@ -59,7 +59,7 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
   const postgres = dbProvider === 'postgres' && !fixtureDatabaseUrl ? await startDatabaseWorkbenchPostgres() : undefined;
   let fixture: Awaited<ReturnType<typeof startTeamSetupFFixture>> | undefined;
   try {
-    fixture = await startTeamSetupFFixture({ testDir, dbProvider, personActionSurface: 'coreAction',
+    fixture = await startTeamSetupFFixture({ testDir, dbProvider,
       observeActionRequests: useSavedPreset || crewRow, advertiseRequestObservationEndpoint: useSavedPreset || crewRow, serverEnv: {
       ...(dbProvider === 'postgres' ? { DATABASE_URL: fixtureDatabaseUrl ?? postgres?.homeDatabaseUrl } : {}),
       HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
@@ -75,13 +75,14 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
     await fixture.assertKnownGoodMachineControl(member, worker);
     const controlStart = await member.executeAsPerson('session.spawn_new', { executionTarget: worker.target,
       agentTarget, directory: { kind: 'path', path: worker.workspaceDir }, terminal: { mode: 'plain' } });
-    if (!controlStart.ok) throw new Error(`The member's control Session refused: ${controlStart.errorCode}`);
+    if (!controlStart.ok) throw new Error(`The member's control Session refused (${controlStart.errorCode}); cause=${JSON.stringify(controlStart.failureCause)}`);
     const control = SessionSpawnNewActionResultV1Schema.parse(controlStart.result);
     if (control.type !== 'success') throw new Error(`The member's control Session settled as ${control.type}`);
     const prompt = 'Confirm the credential-limit journey reaches its enrolled Agent.';
     const executeMember = await fixture.resolveSessionControlExecute(member, worker);
-    expect(await executeMember('session.message.send', { sessionId: control.sessionId, message: prompt, reply: 'none' }))
-      .toMatchObject({ ok: true, result: { status: 'accepted' } });
+    const controlSend = await executeMember('session.message.send', { sessionId: control.sessionId, message: prompt, reply: 'none' });
+    if (!controlSend.ok) throw new Error(`The member's control message refused (${controlSend.errorCode}); cause=${JSON.stringify(controlSend.failureCause)}`);
+    expect(controlSend.result).toMatchObject({ status: 'accepted' });
     await waitForFakeClaudeUserText(agent.logPath, text => text.includes(prompt), { invocationId: 'credential-limit' });
     const act = async (account: typeof owner, actionId: ActionId, input: unknown) => {
       const result = await account.execute(actionId, input, { presentUserConfirmation: { actionId } });
@@ -125,12 +126,14 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
       readXWingPublicKey: () => readOwnAccountXWingPublicKey(owner.credentials),
       recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, owner: { kind: 'team', teamId },
       binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId), value: 'Journey credential' });
-    const resource = TeamCredentialResourceSummaryV1Schema.parse(await act(owner, 'teams.credentials.create', {
+    const shared = await owner.executeAsPerson('teams.credentials.create', {
       teamId, resourceId, displayName, source: candidate.source, deliveryPolicy: { preferredAllowedModes: ['brokered'] },
       sessionUsePolicy: 'personal_allowed', brokerPlacement: { kind: 'machine', machineId: hub.target.machineId },
       requestPolicy: null, allMembersAllowedRoutes: ['brokered'], groupGrants: [], memberGrants: [],
       usageLimits: [{ subjectKind: 'each_member', subjectId: '', period: 'day', metric: 'inference_requests', maximum: '2', enabled: true }],
-    }));
+    });
+    if (!shared.ok) throw new Error(`The account owner could not share the Team credential: ${shared.errorCode}`);
+    const resource = TeamCredentialResourceSummaryV1Schema.parse(shared.result);
     const registry = readCurrentContributionRegistry();
     const applications = projectAgentProviderBrokerApplications({ registry, agentTargetKey: 'agent:happier.agent.claude/claude',
       acceptedProtocols: ['anthropic'] }).filter(application =>
