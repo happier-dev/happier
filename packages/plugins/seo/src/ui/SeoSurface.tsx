@@ -549,7 +549,7 @@ export function SeoSiteSurface(
       crawling={crawl.execution.status === 'pending'}
       onCrawlNow={crawlNow}
       speed={tab === 'speed' ? (
-        <SeoSiteSpeed site={site} now={now} pages={speedPages} markers={speedMarkers} onAgent={openAgent} />
+        <SeoSiteSpeed site={site} now={now} period={period} pages={speedPages} markers={speedMarkers} onAgent={openAgent} />
       ) : null}
       keywords={tab === 'keywords' ? (
         <SeoSiteKeywordsSurface

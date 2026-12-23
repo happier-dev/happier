@@ -1728,7 +1728,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       action: 'deployments.environments.analytics.query',
       input: { operation: 'referralChannels', input: {
         serverId: SITES[0]!.serverId, environmentId: 'referral-environment',
-        since: expect.any(Number), until: expect.any(Number),
+        since: expect.any(Number), until: expect.any(Number), attribution: { goalEvents: [] },
       } },
     }));
   });
@@ -1906,6 +1906,33 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     await vi.waitFor(() => expect(mounted!.byTestId('seo-speed-value-rum')?.textContent).toContain('1.5 s'));
     expect(offsets).toEqual([0, 1]);
     expect(mounted.text()).toContain('17 visits');
+  });
+
+  it('uses the selected Site period for Hosted Web Vitals without resampling Chrome', async () => {
+    const boundary = handlers(false, []);
+    const site = { ...SITES[0]!, environmentId: 'vitals-environment' };
+    const day = 86_400_000;
+    const durations: number[] = [];
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.sitesList) return json({ items: [site] });
+      if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.cwvRead) return json(CWV);
+      if (call.action === 'deployments.environments.analytics.query') {
+        const { since, until } = (call.input as { input: { since: number; until: number } }).input;
+        const duration = (until - since) / day;
+        durations.push(duration);
+        return json({ ok: true, result: { rows: [{ at: until - day, metric: 'LCP', path: '/',
+          deploymentId: null, p75: duration === 7 ? 1450 : 2100, samples: 8 }], hasMore: false } });
+      }
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, {
+      ...boundary, executeAction,
+    }, { siteId: site.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('radio', { name: '7d' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Speed' })));
+    await vi.waitFor(() => expect(durations).toEqual([7]));
+    expect(mounted.byTestId('seo-speed-value-rum')?.textContent).toContain('1.45 s');
+    expect(executeAction.mock.calls.filter(([{ action }]) => (action as { localId?: string }).localId === SEO_ACTION_IDS.cwvRead)).toHaveLength(1);
   });
 
   it.each(['local', 'psi'] as const)('opens a populated %s Speed page whose choices arrive after its first render', async (source) => {

@@ -171,7 +171,7 @@ export function siteHeader(
 // ─── Overview ───────────────────────────────────────────────────────────────────────────────────────
 
 export type SeoPeriod = '7d' | '28d' | '3m' | '16m';
-const PERIOD_DAYS: Readonly<Record<SeoPeriod, number>> = {
+export const PERIOD_DAYS: Readonly<Record<SeoPeriod, number>> = {
   '7d': 7,
   '28d': 28,
   '3m': 91,

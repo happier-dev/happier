@@ -175,7 +175,7 @@ function LaneLabel(
 }
 
 function bucketOf(axis: readonly number[], at: number): number {
-  let best = 0;
+  let best = -1;
   for (let index = 0; index < axis.length; index += 1)
     if (axis[index]! <= at) best = index;
   return best;
@@ -223,8 +223,10 @@ function LanePlot(
   const series = React.useMemo<HappierSeries[]>(() => {
     const byBucket = new Map<number, number>();
     for (const point of lane.points)
-      if (point.value !== null)
-        byBucket.set(bucketOf(axis, point.at), point.value);
+      if (point.value !== null) {
+        const bucket = bucketOf(axis, point.at);
+        if (bucket >= 0) byBucket.set(bucket, point.value);
+      }
     return [
       {
         id: lane.id,

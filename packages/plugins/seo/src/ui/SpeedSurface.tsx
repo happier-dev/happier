@@ -8,7 +8,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import type { Site } from '../sites.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
-import type { SeoAgentIntent } from './model.js';
+import { PERIOD_DAYS, type SeoAgentIntent, type SeoPeriod } from './model.js';
 import { optionalFailure, SOURCE_SETUP, type SeoOptional } from './sources.js';
 import {
   speedLanes,
@@ -27,7 +27,6 @@ import {
 import { useSeoRead } from './useSeoRead.js';
 
 const DAY = 86_400_000;
-const WINDOW_DAYS = 28;
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 
 function optional<T>(
@@ -81,6 +80,7 @@ export function SeoSiteSpeed(
   props: Readonly<{
     site: Site;
     now: number;
+    period: SeoPeriod;
     pages: readonly string[];
     markers: readonly SeoSpeedMarker[];
     onAgent: (intent: SeoAgentIntent) => void;
@@ -103,6 +103,8 @@ export function SeoSiteSpeed(
   const [labNote, setLabNote] = React.useState<SeoSpeedNote | null>(null);
   const [fieldNote, setFieldNote] = React.useState<SeoSpeedNote | null>(null);
   const today = Math.floor(now / DAY) * DAY;
+  const windowDays = PERIOD_DAYS[props.period];
+  const since = today - (windowDays - 1) * DAY;
 
   const [cwvRead, retryCwv] = useSeoRead(
     (signal) =>
@@ -129,7 +131,7 @@ export function SeoSiteSpeed(
                 input: {
                   serverId: site.serverId,
                   environmentId,
-                  since: today - WINDOW_DAYS * DAY,
+                  since,
                   until: today + DAY,
                   bucketMs: DAY,
                   path,
@@ -156,7 +158,7 @@ export function SeoSiteSpeed(
           }
         }
       : null,
-    [host, site.serverId, environmentId, start.page, today],
+    [host, site.serverId, environmentId, start.page, since, today],
     true,
   );
   const rum: SeoOptional<readonly SeoRumRow[]> = environmentId
@@ -273,8 +275,8 @@ export function SeoSiteSpeed(
         }}
         lanes={speedLanes({ metric, rum, cwv, running, now })}
         axis={Array.from(
-          { length: WINDOW_DAYS },
-          (_, index) => today - (WINDOW_DAYS - 1 - index) * DAY,
+          { length: windowDays },
+          (_, index) => since + index * DAY,
         )}
         markers={props.markers}
         runs={runs}
