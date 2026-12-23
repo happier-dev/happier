@@ -2939,7 +2939,7 @@ export const DeploymentEnvironmentDraft = React.memo(
 
 /** The press can sit far below the page's top (a phone's pinned Save): each refused press brings its answer into view. */
 function DraftRefusalInView({ refusal, children }: Readonly<{ refusal: DeploymentActionOutcome | null; children: React.ReactNode }>) {
-  const hostRef = React.useRef<View>(null);
+  const hostRef = React.useRef<React.ComponentRef<typeof View>>(null);
   const scrollSource = usePopoverScrollSourceRef();
   const reducedMotion = useReducedMotionPreference();
   const reveal = useEventCallback(() => revealInScrollSource(hostRef.current, scrollSource, { reducedMotion }));
