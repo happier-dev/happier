@@ -165,7 +165,7 @@ export function createVoiceMachineError(params: Readonly<{
         ...(hostedVoiceStopped ? {
             presentation: 'error' as const,
             // Only a new call helps here, and the person can start it at once.
-            ...(params.reason === 'voice_session_cap_reached' || params.reason === 'voice_lease_expired'
+            ...(params.reason === 'voice_session_cap_reached' || params.reason === 'voice_lease_expired' || params.reason === 'voice_context_limit'
                 ? { recoveryAction: 'retry' as const, retryPolicy: 'user_action' as const }
                 : { recoveryAction: 'none' as const, retryPolicy: 'never' as const }),
         } : {}),

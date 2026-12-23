@@ -16719,6 +16719,7 @@ settingsSession: {
         speech_recognition_unavailable: 'Rozpoznawanie mowy nie jest tutaj dostępne. Wybierz inny silnik rozpoznawania mowy.',
         previous_session_stop_failed: 'Nie udało się zatrzymać poprzedniej sesji głosowej.',
         voice_in_use: 'Voice jest już używany na innym urządzeniu lub karcie. Zakończ go tam i spróbuj ponownie.',
+        conversation_full: 'Ta rozmowa jest pełna. Zacznij nową.',
         agent_selection_unavailable: 'Wybrany agent jest niedostępny. Wybierz agenta w ustawieniach głosu.',
         provider_agent_unavailable: ({ service }: { service: string }) => `Agent ${service} jest niedostępny. Sprawdź jego ustawienia głosu.`,
         session_config_rejected: "Dostawca głosu odrzucił konfigurację tej rozmowy. Instrukcje głosowe lub Docs promptów mogą być za długie. Skróć je i zacznij ponownie.",

@@ -18,7 +18,7 @@ describe('createVoiceMachineError', () => {
             reason, presentation: 'error', retryPolicy: 'never', recoveryAction: 'none', recoverable: false,
         });
     });
-    it.each(['voice_session_cap_reached', 'voice_lease_expired'])('offers a deliberate restart after hosted stop %s', reason => {
+    it.each(['voice_session_cap_reached', 'voice_lease_expired', 'voice_context_limit'])('offers a deliberate restart after hosted stop %s', reason => {
         expect(classifyVoiceMachineError(Object.assign(new Error(reason), { code: reason }))).toMatchObject({
             reason, presentation: 'error', retryPolicy: 'user_action', recoveryAction: 'retry', recoverable: false,
         });

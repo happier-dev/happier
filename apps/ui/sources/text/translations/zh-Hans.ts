@@ -16402,6 +16402,7 @@ settingsSession: {
         speech_recognition_unavailable: '这里无法使用语音识别。请选择其他语音识别引擎。',
         previous_session_stop_failed: '无法停止上一个语音会话。',
         voice_in_use: 'Voice 正在其他设备或标签页中使用。请先在那里结束，然后重试。',
+        conversation_full: '此对话已满。请开始新的对话。',
         agent_selection_unavailable: '所选智能体不可用。请在语音设置中选择智能体。',
         provider_agent_unavailable: ({ service }: { service: string }) => `${service} 智能体不可用。请检查其语音设置。`,
         session_config_rejected: "语音提供方拒绝了此次通话的设置。你的语音指令或提示词 Docs 可能过长。请缩短后重新开始。",

@@ -13822,6 +13822,7 @@ settingsSession: {
         speech_recognition_unavailable: '這裡無法使用語音辨識。請選擇其他語音辨識引擎。',
         previous_session_stop_failed: '無法停止上一個語音工作階段。',
         voice_in_use: 'Voice 正在其他裝置或分頁中使用。請先在那裡結束，然後再試一次。',
+        conversation_full: '此對話已滿。請開始新的對話。',
         agent_selection_unavailable: '所選的代理程式無法使用。請在語音設定中選擇代理程式。',
         provider_agent_unavailable: ({ service }: { service: string }) => `${service} 代理程式無法使用。請檢查其語音設定。`,
         session_config_rejected: "語音提供者拒絕了此次通話的設定。你的語音指令或提示詞 Docs 可能過長。請縮短後重新開始。",
