@@ -1,3 +1,4 @@
+import { invalidateScopedWebTranscriptScrollMetrics } from '@/components/sessions/transcript/webTranscriptScrollMetrics';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1432,6 +1433,8 @@ describe('Legend transcript renderer adapter', () => {
             isWithinMaintainScrollAtEndThreshold: true,
             scroll: 600,
         };
+        // The scroller moved in a later frame, so the mount frame's reading no longer applies.
+        invalidateScopedWebTranscriptScrollMetrics(root);
         root.scrollTop = 600;
         await act(async () => {
             for (const listener of legendStateListeners.get('isAtEnd') ?? []) {
@@ -4176,6 +4179,7 @@ describe('Legend transcript renderer adapter', () => {
             />,
         );
 
+        act(() => animationFrames.splice(0).forEach((callback) => callback(0)));
         root.scrollTop = 500;
         getShellRef(listRef).holdWebEntryAnchor?.({
             itemId: 'target',

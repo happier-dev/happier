@@ -472,3 +472,12 @@ export function isWebTranscriptAtVisualBottom(
             : 0;
     return getWebTranscriptDistanceFromBottom(metrics) <= tolerance;
 }
+
+// A test that ends with a frame still scheduled must not leave the next one reading this frame's geometry.
+(globalThis as unknown as { [key: symbol]: Map<string, () => void> | undefined })[Symbol.for('happier.vitest.testResets')]
+    ?.set('webTranscriptScrollMetrics', () => {
+        frameBoundaryRafScheduled = false;
+        frameCachedWebTranscriptScrollMetrics = null;
+        scopedWebTranscriptScrollMetrics = null;
+        dirtyPostReadWriteElements.clear();
+    });
