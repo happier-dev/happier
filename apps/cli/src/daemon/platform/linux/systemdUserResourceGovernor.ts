@@ -286,15 +286,21 @@ async function readLaunchSystemdUserManager(params: Readonly<{
   environment: NodeJS.ProcessEnv;
   execFile?: SystemdUserResourceGovernorExecFile;
 }>): Promise<SystemdUserManager | null> {
-  const runtimeDirectory = params.environment.XDG_RUNTIME_DIR;
-  if (params.environment !== process.env || params.execFile || !runtimeDirectory) return readSystemdUserManager(params);
-  const socketPath = posix.join(runtimeDirectory, 'systemd/private');
-  const socket = await stat(socketPath, { bigint: true }).catch(() => undefined);
-  if (!socket) return readSystemdUserManager(params);
+  if (params.execFile) return readSystemdUserManager(params);
+  const runtimeDirectory = params.environment.XDG_RUNTIME_DIR
+    || (typeof process.getuid === 'function' ? `/run/user/${process.getuid()}` : undefined);
+  const socketPath = runtimeDirectory ? posix.join(runtimeDirectory, 'systemd/private') : undefined;
+  const socket = socketPath ? await stat(socketPath, { bigint: true }).catch(() => undefined) : undefined;
+  if (!socket) {
+    // Without either a systemd user private socket or a session D-Bus address,
+    // `systemctl --user` cannot reach a user manager; skip spawning it on every launch.
+    if (!params.environment.DBUS_SESSION_BUS_ADDRESS) return null;
+    return readSystemdUserManager(params);
+  }
   const identity = JSON.stringify([runtimeDirectory, params.environment.PATH, params.environment.DBUS_SESSION_BUS_ADDRESS,
     `${socket.dev}:${socket.ino}:${socket.ctimeNs}`]);
   const known = hostSystemdUserManager;
-  if (known?.identity === identity && await acceptsConnections(socketPath)) return known.result;
+  if (known?.identity === identity && await acceptsConnections(socketPath!)) return known.result;
 
   const observation = { identity, result: readSystemdUserManager(params) };
   hostSystemdUserManager = observation;
