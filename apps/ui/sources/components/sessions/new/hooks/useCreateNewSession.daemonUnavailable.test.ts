@@ -928,6 +928,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const { buildManualSessionCreationKey } = await import('@/sync/ops/actions/sessionSpawnNewAction');
     const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
     const { ManagedAcquireInputV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+    const { describeManagedCreationProgress } = await import('@/components/settings/machines/managed/managedCreationProgressPresentation');
     const profile = getServerProfileById(scope.serverId)!;
     const startAdmissions: string[] = [];
     // The daemon transport is external to this UI process. Its persistence
@@ -1092,8 +1093,10 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           expect(reopened.getCurrent().retryManagedMachineCreation).toBeUndefined();
           await reopened.unmount();
         }
-        await act(async () => { hook.getCurrent().retryManagedMachineCreation!(); });
-        await enrollmentRequested.promise;
+        act(() => { hook.getCurrent().retryManagedMachineCreation!(); });
+        // The new try is on screen at once, without the last one's failure.
+        expect(describeManagedCreationProgress('Sandbox', hook.getCurrent().managedMachineCreationProgress)).toMatchObject({ failed: false, failureMessage: null });
+        await act(async () => { await enrollmentRequested.promise; });
       } else {
         await act(async () => {
           creation = hook.getCurrent().handleCreateSession({ initialMessage: 'skip', afterCreated });
@@ -1285,7 +1288,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     }
   });
 
-  it('requires vendor consent before managed acquire and retains the draft when declined', async () => {
+  it('asks for vendor consent before managed acquire, retains the draft when declined and keeps the answer for the Retry of that Start', async () => {
     const context = await setupCurrentAccountSessionActionHarness();
     const { useCreateNewSession, storageState, sessionSpawnNewActionBoundarySpy, scope } = context;
     const { Modal } = await import('@/modal');
@@ -1325,7 +1328,9 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const confirm = vi.mocked(Modal.confirm);
     confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const onEnrolled = vi.fn();
+    let launchIntentSignature = 'claude-on-guest';
     const hook = await renderHook(() => useCreateNewSession(createRetryParams(storageState.settings, {
+      launchIntentSignature,
       draftId, draftScope: scope, targetAccountScope: scope, targetServerId: scope.serverId, allowedTargetServerIds: [scope.serverId],
       agentType: 'claude', backendTarget: target, spawnBackendTarget: target, promptStore,
       managedMachineSelection: selection, managedMachineAcquisition: null, selectedMachineId: null, selectedMachine: null,
@@ -1346,6 +1351,23 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       expect(acquireRequests, JSON.stringify({ progress: hook.getCurrent().managedMachineCreationProgress, managedActionRequests })).toHaveLength(1);
       expect(acquireRequests[0]).toMatchObject({ agentStart: { agentInstallConsent: { vendorRecipe: true } } });
       expect(onEnrolled).not.toHaveBeenCalled();
+      expect(confirm).toHaveBeenCalledTimes(2);
+      // No computer exists yet. Retry sends the same Start with the answer already given, and its card starts afresh.
+      expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'policy_denied_field' });
+      act(() => { hook.getCurrent().retryManagedMachineCreation!(); });
+      expect(hook.getCurrent().managedMachineCreationProgress).toEqual({ kind: 'acquiring' });
+      await act(async () => { await vi.waitFor(() => expect(acquireRequests).toHaveLength(2)); });
+      await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'policy_denied_field' }));
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(acquireRequests[1]).toMatchObject({ agentStart: { agentInstallConsent: { vendorRecipe: true } } });
+      // Another choice since then is another Start: it asks again, and declining leaves no attempt on the card.
+      launchIntentSignature = 'changed-since';
+      await hook.rerender();
+      confirm.mockResolvedValueOnce(false);
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      expect(confirm).toHaveBeenCalledTimes(3);
+      expect(acquireRequests).toHaveLength(2);
+      expect(hook.getCurrent().managedMachineCreationProgress).toEqual({ kind: 'idle' });
     } finally { await hook.unmount(); }
   });
 

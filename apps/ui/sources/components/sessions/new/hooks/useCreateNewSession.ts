@@ -1058,6 +1058,11 @@ export function useCreateNewSession(params: Readonly<{
             lastCreateOptionsRef.current = opts;
             createInFlightRef.current = true;
             current.setIsCreating(true);
+            // A new try takes the last one's failure off the card before it prepares anything.
+            if (managedProgressRef.current.kind === 'failed' && !opts.managedMachineSetupRecovery) {
+                const managedId = managedAcquisitionRef.current?.managedId;
+                progress({ kind: 'acquiring', ...(managedId ? { managedId } : {}) });
+            }
             try {
                 account = await captureLazyActionAccountContext(scope.serverId, cancellation.signal);
                 if (accountReleased) { account.dispose(); throw new Error('continuation_retired'); }
@@ -1097,7 +1102,12 @@ export function useCreateNewSession(params: Readonly<{
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
                 }
+                // The unchanged Start asked for again keeps the answer its first press gave.
+                if (sentAgentStartRef.current?.requestId === acquisition.requestId && sentAgentStartRef.current.signature === signature) {
+                    agentInstallConsent = sentAgentStartRef.current.agentStart.agentInstallConsent;
+                }
                 if (!createsMachineOnly && !acquisition.managedId && (!await collectAgentInstallConsent({ kind: 'newMachine', name: readManagedMachineSelectionName(managedDraft) ?? t('managedMachines.picker.newMachine') }) || !isCurrent())) {
+                    progress({ kind: 'idle' });
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
                 }
@@ -3450,7 +3460,10 @@ export function useCreateNewSession(params: Readonly<{
                 code: managedOperation.snapshot.error?.errorCode ?? (managedOperation.snapshot.state === 'cancelled' ? 'creation_canceled' : 'installation_failed') }
             : { kind: 'acquiring', managedId: retainedManagedId, operation: managedOperation.snapshot, operationObservation: managedOperation.observation }
         : visibleManagedProgress;
-    const managedMachineCreationProgress: ManagedMachineCreationProgress = (recoveredManagedProgress.kind === 'acquiring' || recoveredManagedProgress.kind === 'session_starting') && managedOperation
+    // While a new try prepares, the retained operation is still the last try's; this try reports its own failure.
+    const endedBeforeThisTry = recoveredManagedProgress.kind === 'acquiring'
+        && (managedOperation?.snapshot.state === 'failed' || managedOperation?.snapshot.state === 'cancelled');
+    const managedMachineCreationProgress: ManagedMachineCreationProgress = (recoveredManagedProgress.kind === 'acquiring' || recoveredManagedProgress.kind === 'session_starting') && managedOperation && !endedBeforeThisTry
         ? { ...recoveredManagedProgress, operation: managedOperation.snapshot, operationObservation: managedOperation.observation } : recoveredManagedProgress;
     managedProgressRef.current = managedMachineCreationProgress;
     const canRetryManagedMachineCreation = !isManagedAgentStartFailure(managedMachineCreationProgress)

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { describeMachineAddCommandUnavailable } from '@/components/machines/add/machineAddCommand';
 import { t } from '@/text';
 import { describeManagedCreationProgress, presentManagedCreationRun, presentSessionManagedCreation } from './managedCreationProgressPresentation';
 
@@ -80,6 +81,15 @@ describe('Session sandbox creation progress', () => {
       label: t('inbox.actionOperations.status.failed'),
       failureMessage: t('errors.permissionDenied'),
     });
+  });
+
+  it('says why a Home without an installable CLI cannot start a computer, as Add machine does', () => {
+    const code = 'guest_payload_missing';
+    const words = describeMachineAddCommandUnavailable({ kind: 'unavailable', code, reason: 'payload_not_shared' });
+    expect(presentManagedCreationRun('Guest', { kind: 'failed', code })?.failure).toEqual({ cause: words, details: code });
+    expect(presentManagedCreationRun('Guest', { kind: 'failed', code, operation: { ...operation,
+      actionId: 'machines.managed.acquire', state: 'failed', error: { errorCode: code, error: 'Private installer text' } } })?.failure)
+      .toEqual({ cause: words, details: code });
   });
 
   it('names a controller refusal carried inside an Action failure', () => {

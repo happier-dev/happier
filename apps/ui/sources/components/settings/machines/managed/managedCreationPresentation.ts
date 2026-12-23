@@ -1,6 +1,7 @@
 import { classifyManagedMachineAllocationV1, readManagedBootstrapRetryRefusalV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { resolveProviderDeletionNoticeV1, type RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { describeMachineAddCommandUnavailable } from '@/components/machines/add/machineAddCommand';
 import { t } from '@/text';
 import { describeManagedLifecycleState, type ManagedLifecycleState } from './managedLifecyclePresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
@@ -23,6 +24,15 @@ export function canPresentManagedMachineControl(
 }
 
 const BOOTSTRAP_FAILURE_PREFIX = 'bootstrap.';
+
+/** A creation's failure code in the app's words. A Home with no CLI to install reads as it does on Add machine. */
+export function describeManagedCreationFailureCode(
+    error: Pick<Parameters<typeof resolveSystemTaskFailureMessage>[0], 'code' | 'details'>,
+): string | undefined {
+    return error.code === 'guest_payload_missing'
+        ? describeMachineAddCommandUnavailable({ kind: 'unavailable', code: error.code, reason: 'payload_not_shared' })
+        : resolveSystemTaskFailureMessage(error);
+}
 
 /**
  * The short cause the page says for a failed install, in the app's words.
@@ -59,7 +69,7 @@ export function describeManagedInstallationFailure(
     if (errorCode === 'auth_request_expired') return t('machineSignIn.expired');
     // The raw installer message stays behind Details.
     return resolveActionExecutionFailureMessage({ ok: false, errorCode, details, failureCause: receipt?.failureCause },
-        resolveSystemTaskFailureMessage({ code: observedCode ?? operationCode, details }) ?? '') || null;
+        describeManagedCreationFailureCode({ code: observedCode ?? operationCode, details }) ?? '') || null;
 }
 
 /** Setup is observed on the admitted row; Join alone cannot complete this stage. */

@@ -4,8 +4,7 @@ import {
   resolveActionOperationStatus,
 } from '@/components/inbox/actionOperations/actionOperationPresentation';
 import { describeManagedLifecycleState } from '@/components/settings/machines/managed/managedLifecyclePresentation';
-import { describeManagedInstallationFailure } from './managedCreationPresentation';
-import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
+import { describeManagedCreationFailureCode, describeManagedInstallationFailure } from './managedCreationPresentation';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
@@ -66,7 +65,7 @@ export function describeManagedCreationProgress(
     ? describeManagedInstallationFailure(operation.error, operation.progress)
     : progress.kind === 'failed'
       ? resolveActionExecutionErrorMessage({ code: progress.code, failureCause: progress.failureCause },
-        resolveSystemTaskFailureMessage({ code: progress.code }) ?? '') || null
+        describeManagedCreationFailureCode({ code: progress.code }) ?? '') || null
       : null;
   const phaseProgress = operation?.progress?.kind === 'phase' ? operation.progress : null;
   const stageState: ManagedCreationProgressStep['state'] = operation?.state === 'succeeded' ? 'done'
