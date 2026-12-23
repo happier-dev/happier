@@ -98,6 +98,7 @@ describe('resolveExecutionRunResumeBackendOptions', () => {
     try {
       const prepared = await prepareConnectedServices({
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, connectedServices: selection, sessionId: 'sess_1',
+        retentionPolicy: 'resumable',
       });
       if (!prepared) throw new Error('Missing initial connected-service preparation');
       initialCleanup = prepared.cleanup;
@@ -205,7 +206,10 @@ describe('resolveExecutionRunResumeBackendOptions', () => {
     const overrides = { v: 1 as const, updatedAt: 1, overrides: { reasoning_effort: { updatedAt: 1, value: 'high' } } };
 
     const options = await resolveExecutionRunResumeBackendOptions({
-      run: baseRun({ modelId: 'gpt-5.5', sessionConfigOptionOverrides: overrides, connectedServicesSelection: CONNECTED_SELECTION }),
+      run: {
+        ...baseRun({ modelId: 'gpt-5.5', sessionConfigOptionOverrides: overrides, connectedServicesSelection: CONNECTED_SELECTION }),
+        resumeHandle: { kind: 'vendor_session.v1', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, vendorSessionId: 'vendor-1' },
+      },
       resolveAccountSettings: async () => ({ codexBackendMode: 'appServer' }),
       prepareConnectedServices,
     });
@@ -216,6 +220,8 @@ describe('resolveExecutionRunResumeBackendOptions', () => {
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
       connectedServices: CONNECTED_SELECTION,
       sessionId: 'sess_1',
+      retentionPolicy: 'resumable',
+      vendorResumeId: 'vendor-1',
     });
     expect(options.modelId).toBe('gpt-5.5');
     expect(options.sessionConfigOptionOverrides).toEqual(overrides);

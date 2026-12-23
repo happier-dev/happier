@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rmdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
@@ -7,6 +7,8 @@ import { expect, it } from 'vitest';
 import { createGeminiMcpCliEnvironment } from '@/backends/gemini/mcp/createGeminiMcpCliEnvironment';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
+import { createExecutionRunConnectedServicesBridge } from '../runsBridge/materializeConnectedServicesForRun';
+import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { materializeConnectedServicesForSpawn } from './materializeConnectedServicesForSpawn';
 
 const vendorResumeId = '11111111-2222-4333-8444-555555555555';
@@ -14,9 +16,9 @@ const chatPath = join('.gemini', 'tmp', 'project', 'chats', 'session-2026-12-23T
 const chatContents = JSON.stringify({ sessionId: vendorResumeId }) + '\n';
 const credentialsPath = join('.gemini', 'oauth_creds.json');
 
-type MaterializeOptions = Pick<Parameters<typeof materializeConnectedServicesForSpawn>[0],
+type MaterializeOptions = Partial<Pick<Parameters<typeof materializeConnectedServicesForSpawn>[0],
   'vendorResumeId' | 'previousMaterializedRoot' | 'validatePromotedMaterialization'
-  | 'connectedServiceMaterializationIdentityV1'>;
+  | 'connectedServiceMaterializationIdentityV1' | 'materializationKey'>>;
 
 function materializeGemini(root: string, accessToken: string, options: MaterializeOptions = {}) {
   const record = buildConnectedServiceCredentialRecord({
@@ -75,6 +77,44 @@ it('resumes from the same materialization identity and preserves the journal aft
   });
 });
 
+it('retains a resumable execution run journal and imports it into the next run home', async () => {
+  await withTempDir('happier-gemini-run-resume-', async (root) => {
+    const registry = new ConnectedServiceRuntimeRegistry();
+    const connectedServicesBindings = { v: 1 as const, bindingsByServiceId: {
+      gemini: { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' },
+    } };
+    const bridge = createExecutionRunConnectedServicesBridge({
+      runtimeRegistry: registry,
+      resolveAuthForSpawn: async ({ materializationKey, previousMaterializedRoot, vendorResumeId }) => {
+        const materialized = await materializeGemini(root, materializationKey, {
+          connectedServiceMaterializationIdentityV1: null,
+          materializationKey,
+          previousMaterializedRoot,
+          vendorResumeId,
+        });
+        return materialized ? { ...materialized, connectedServicesBindings, runtimeAccountIdentitySelections: [] } : null;
+      },
+    });
+    const request = {
+      runId: 'execution_run:one', materializationKey: 'execution_run:one', pid: 4242, agentId: 'gemini' as const,
+      retentionPolicy: 'resumable' as const, connectedServicesBindingsRaw: connectedServicesBindings,
+    };
+    const initial = await bridge.materialize(request);
+    const firstChat = await writeChat(root, initial.env.GEMINI_CLI_HOME!);
+
+    await expect(bridge.release({ ...request, pid: 4000 })).resolves.toEqual({ released: false });
+    expect(registry.listRefreshTargets().map(target => target.pid)).toEqual([4242]);
+    await expect(bridge.release(request)).resolves.toEqual({ released: true });
+    expect(registry.listRefreshTargets()).toEqual([]);
+    await expect(readFile(firstChat, 'utf8')).resolves.toBe(chatContents);
+
+    const resumed = await bridge.materialize({ ...request, runId: 'execution_run:two', materializationKey: 'execution_run:two',
+      previousMaterializedRoot: initial.registration.materializedRoot!, vendorResumeId });
+    expect(resumed.env.GEMINI_CLI_HOME).not.toBe(initial.env.GEMINI_CLI_HOME);
+    await expect(readFile(join(resumed.env.GEMINI_CLI_HOME!, chatPath), 'utf8')).resolves.toBe(chatContents);
+  });
+});
+
 it('restores the previous credential when validation fails while leaving the active journal reachable', async () => {
   await withTempDir('happier-gemini-failed-refresh-', async (root) => {
     const initial = (await materializeGemini(root, 'initial'))!;
@@ -90,6 +130,21 @@ it('restores the previous credential when validation fails while leaving the act
     })).rejects.toThrow('Rejected by launch validation');
     expect(JSON.parse(await readFile(join(home, credentialsPath), 'utf8'))).toHaveProperty('access_token', 'initial');
     await expect(readFile(chat, 'utf8')).resolves.toBe(chatContents);
+  });
+});
+
+it('recreates a missing credential directory without replacing the existing materialization', async () => {
+  await withTempDir('happier-gemini-repair-credentials-', async (root) => {
+    const materializationRoot = join(root, 'runs', 'csm_live_gemini', 'gemini');
+    await mkdir(materializationRoot, { recursive: true });
+    const existing = join(materializationRoot, 'runtime-state');
+    await writeFile(existing, 'retained state');
+
+    const refreshed = (await materializeGemini(root, 'repaired'))!;
+
+    expect(JSON.parse(await readFile(join(refreshed.env.GEMINI_CLI_HOME!, credentialsPath), 'utf8')))
+      .toHaveProperty('access_token', 'repaired');
+    await expect(readFile(existing, 'utf8')).resolves.toBe('retained state');
   });
 });
 
@@ -112,6 +167,27 @@ it('imports only the resumed Gemini conversation from a previous managed identit
     await expect(readFile(join(dirname(join(targetHome, chatPath)), 'session-unrelated.jsonl'), 'utf8'))
       .rejects.toMatchObject({ code: 'ENOENT' });
     await expect(readFile(originalChat, 'utf8')).resolves.toBe(chatContents);
+  });
+});
+
+it('retries a resume import after a failed project mapping publication', async () => {
+  await withTempDir('happier-gemini-retry-import-', async (root) => {
+    const source = (await materializeGemini(root, 'source', {
+      connectedServiceMaterializationIdentityV1: { v: 1, id: 'csm_previous_gemini', createdAtMs: 1 },
+    }))!;
+    await writeChat(root, source.env.GEMINI_CLI_HOME!);
+    const target = (await materializeGemini(root, 'target'))!;
+    const targetHome = target.env.GEMINI_CLI_HOME!;
+    const projectsPath = join(targetHome, '.gemini', 'projects.json');
+    await mkdir(projectsPath);
+
+    const failed = await materializeGemini(root, 'failed', { previousMaterializedRoot: source.materializationRoot, vendorResumeId });
+    expect(failed?.diagnostics).toEqual([expect.objectContaining({ code: 'gemini_chat_session_import_failed' })]);
+    await rmdir(projectsPath);
+
+    const retried = await materializeGemini(root, 'retried', { previousMaterializedRoot: source.materializationRoot, vendorResumeId });
+    expect(retried?.diagnostics ?? []).toEqual([]);
+    await expect(readFile(join(targetHome, chatPath), 'utf8')).resolves.toBe(chatContents);
   });
 });
 

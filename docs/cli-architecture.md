@@ -1477,9 +1477,10 @@ Resume preparation imports declared state from the previous root through the
 existing preservation owner. Legacy per-session roots may contribute their
 declared private state; moving an isolated Codex conversation between durable
 account homes imports only that resumed conversation, not the other account's
-history or memories. Adoption alone does not authorize deletion. Legacy
-Run cleanup requires explicit ephemeral retention; resumable and unidentified
-hashed roots are kept. The cleanup scheduler checks actual runtime registrations
+history or memories. Resumable Gemini Runs keep their connected home on release and
+reuse the exact native conversation ID to import history before reconnecting.
+Run root cleanup requires explicit ephemeral retention. Adoption alone does not
+authorize deletion. The cleanup scheduler checks actual runtime registrations
 before deleting live Run homes, including pending cleanup after release. Session
 reference lookup remains current-server scoped; retaining an unidentified root
 does not establish that its original Run can resume. Both ordinary and archived

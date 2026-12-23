@@ -6958,6 +6958,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         connectedServicesBindingsRaw: params.connectedServicesBindingsRaw,
         materializationKey: params.materializationKey,
         ...(params.previousMaterializedRoot ? { previousMaterializedRoot: params.previousMaterializedRoot } : {}),
+        ...(params.vendorResumeId ? { vendorResumeId: params.vendorResumeId } : {}),
         activeServerDir: configuration.activeServerDir,
         baseDir: connectedServicesMaterializationBaseDir,
         credentials,
@@ -7094,14 +7095,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       controlToken,
       handleExecutionRunConnectedServiceMaterialize: async (input) => {
         return await executionRunConnectedServicesBridge.materialize({
-          runId: input.runId,
+          ...input,
           agentId: resolveExecutionRunBridgeAgentId(input.agentId),
-          pid: input.pid,
-          materializationKey: input.materializationKey,
-          connectedServicesBindingsRaw: input.connectedServicesBindingsRaw,
-          sessionDirectory: input.sessionDirectory ?? null,
-          ...(input.previousMaterializedRoot ? { previousMaterializedRoot: input.previousMaterializedRoot } : {}),
-          ...(input.sessionId ? { sessionId: input.sessionId } : {}),
         });
       },
       handleExecutionRunConnectedServiceRelease: async (input) => {

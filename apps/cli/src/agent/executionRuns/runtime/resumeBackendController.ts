@@ -4,7 +4,7 @@ import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/Execution
 import { ExecutionRunConnectedServicesUnavailableError } from '@/agent/executionRuns/runtime/prepareExecutionRunConnectedServices';
 import type { ExecutionRunState } from '@/agent/executionRuns/runtime/executionRunTypes';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
-import { areExecutionRunBackendTargetsEqual } from '@/agent/executionRuns/runtime/backendTargets';
+import { readExecutionRunVendorResumeId } from './rehydrateExecutionRunBackendLaunch';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { AcpSendFn } from '@/agent/acp/bridge/acpSessionForwarding';
 import { createBackendControllerMessageHandler } from '@/agent/executionRuns/runtime/createBackendControllerMessageHandler';
@@ -57,10 +57,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     return { ok: false, errorCode: 'execution_run_budget_exceeded', error: 'Execution run budget exceeded' };
   }
 
-  const vendorSessionId =
-    args.run.resumeHandle?.kind === 'vendor_session.v1' && areExecutionRunBackendTargetsEqual(args.run.resumeHandle.backendTarget, args.run.backendTarget)
-      ? args.run.resumeHandle.vendorSessionId
-      : null;
+  const vendorSessionId = readExecutionRunVendorResumeId(args.run);
   if (!vendorSessionId) {
     args.budgetRegistry?.releaseExecutionRun(args.runId);
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Missing resume handle' };

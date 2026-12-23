@@ -37,6 +37,7 @@ import {
   EXECUTION_RUN_CONNECTED_SERVICE_RELEASE_PATH,
   ExecutionRunConnectedServiceMaterializeResponseSchema,
   ExecutionRunConnectedServiceReleaseResponseSchema,
+  type ExecutionRunConnectedServiceMaterializeRequestWire,
   type ExecutionRunConnectedServiceMaterializeResponseWire,
 } from '@/daemon/connectedServices/runsBridge/contract';
 import {
@@ -642,28 +643,10 @@ export function resolveExecutionRunConnectedServiceMaterializeTimeoutMs(
  * fall back to the runner's inherited account; the caller then fires the idempotent reclaim release.
  */
 export async function materializeDaemonConnectedServicesForExecutionRun(
-  body: Readonly<{
-    runId: string;
-    agentId: string;
-    pid: number;
-    materializationKey: string;
-    connectedServicesBindingsRaw: unknown;
-    previousMaterializedRoot?: string;
-    sessionDirectory?: string | null;
-    sessionId?: string;
-  }>,
+  body: Readonly<ExecutionRunConnectedServiceMaterializeRequestWire>,
   options: DaemonControlRequestOptions = {},
 ): Promise<ExecutionRunConnectedServiceMaterializeResponseWire> {
-  const result = await daemonPost(EXECUTION_RUN_CONNECTED_SERVICE_MATERIALIZE_PATH, {
-    runId: body.runId,
-    agentId: body.agentId,
-    pid: body.pid,
-    materializationKey: body.materializationKey,
-    connectedServicesBindingsRaw: body.connectedServicesBindingsRaw,
-    ...(body.previousMaterializedRoot ? { previousMaterializedRoot: body.previousMaterializedRoot } : {}),
-    ...(body.sessionDirectory !== undefined ? { sessionDirectory: body.sessionDirectory } : {}),
-    ...(body.sessionId ? { sessionId: body.sessionId } : {}),
-  }, {
+  const result = await daemonPost(EXECUTION_RUN_CONNECTED_SERVICE_MATERIALIZE_PATH, body, {
     timeoutMs: resolveExecutionRunConnectedServiceMaterializeTimeoutMs(),
     ...options,
     authScope: 'connected-service-run-materialize',

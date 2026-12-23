@@ -244,6 +244,8 @@ export async function prepareExecutionRunConnectedServices(params: Readonly<{
   cwd: string;
   sessionId: string;
   previousMaterializedRoot?: string;
+  retentionPolicy?: Parameters<MaterializeViaDaemon>[0]['retentionPolicy'];
+  vendorResumeId?: string;
   /** Boundary injection points; default to the canonical control client + session defaulting owner. */
   materializeViaDaemon?: MaterializeViaDaemon;
   releaseViaDaemon?: ReleaseViaDaemon;
@@ -310,6 +312,8 @@ export async function prepareExecutionRunConnectedServices(params: Readonly<{
       sessionDirectory: params.cwd,
       sessionId: params.sessionId,
       ...(params.previousMaterializedRoot ? { previousMaterializedRoot: params.previousMaterializedRoot } : {}),
+      ...(params.retentionPolicy ? { retentionPolicy: params.retentionPolicy } : {}),
+      ...(params.vendorResumeId ? { vendorResumeId: params.vendorResumeId } : {}),
     });
   } catch (error) {
     logger.warn('[EXECUTION RUN] connected services: materialization FAILED; failing run start closed', {

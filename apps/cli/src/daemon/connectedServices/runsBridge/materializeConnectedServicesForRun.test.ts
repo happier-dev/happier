@@ -349,7 +349,7 @@ describe('createExecutionRunConnectedServicesBridge', () => {
     });
 
     try {
-      const materialized = await bridge.materialize(buildRequest());
+      const materialized = await bridge.materialize(buildRequest({ retentionPolicy: 'ephemeral' }));
       expect(materialized.registration.materializedRoot).toBe(runRoot);
       const released = await bridge.release({ runId: 'run_codex_1', pid: 4242, materializationKey: RUN_KEY });
       expect(released.released).toBe(true);

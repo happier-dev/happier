@@ -120,6 +120,7 @@ describe('control server execution-run connected-services routes (A2 auth pins)'
   });
 
   it('dispatches to the wired handlers with the run-scope token', async () => {
+    const resumePayload = { ...MATERIALIZE_PAYLOAD, retentionPolicy: 'resumable', vendorResumeId: 'native-session' };
     const handleExecutionRunConnectedServiceMaterialize = vi.fn(async () => ({
       env: { CODEX_HOME: '/run/root/codex/codex-home' },
       proof: MATERIALIZATION_PROOF,
@@ -134,7 +135,7 @@ describe('control server execution-run connected-services routes (A2 auth pins)'
         method: 'POST',
         url: MATERIALIZE_PATH,
         headers: { 'x-happier-daemon-token': RUN_SCOPE_TOKEN },
-        payload: MATERIALIZE_PAYLOAD,
+        payload: resumePayload,
       });
       expect(materialize.statusCode).toBe(200);
       expect(materialize.json()).toMatchObject({
@@ -148,6 +149,8 @@ describe('control server execution-run connected-services routes (A2 auth pins)'
         runId: 'run_1',
         agentId: 'codex',
         pid: 4242,
+        retentionPolicy: 'resumable',
+        vendorResumeId: 'native-session',
         materializationKey: 'execution_run:run_1',
       }));
 

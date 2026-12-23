@@ -43,6 +43,7 @@ import {
   ExecutionRunConnectedServiceMaterializeResponseSchema,
   ExecutionRunConnectedServiceReleaseRequestSchema,
   ExecutionRunConnectedServiceReleaseResponseSchema,
+  type ExecutionRunConnectedServiceMaterializeRequestWire,
   type ExecutionRunConnectedServiceMaterializeResponseWire,
 } from './connectedServices/runsBridge/contract';
 import { resolveBrokerBridgeEffectiveSelection } from './connectedServices/broker/brokerBridgeEffectiveSelectionRegistry';
@@ -818,16 +819,7 @@ export function createDaemonControlApp({
   controlToken: string;
   // Run-materialization bridge: given a run-scoped selection, the daemon (sole CS owner) resolves +
   // materializes + registers the run PID and returns the env map (paths only, no secrets).
-  handleExecutionRunConnectedServiceMaterialize?: (input: Readonly<{
-    runId: string;
-    agentId: string;
-    pid: number;
-    materializationKey: string;
-    connectedServicesBindingsRaw: unknown;
-    previousMaterializedRoot?: string;
-    sessionDirectory?: string | null;
-    sessionId?: string;
-  }>) => Promise<ExecutionRunConnectedServiceMaterializeResponseWire>;
+  handleExecutionRunConnectedServiceMaterialize?: (input: Readonly<ExecutionRunConnectedServiceMaterializeRequestWire>) => Promise<ExecutionRunConnectedServiceMaterializeResponseWire>;
   // Run-end lifecycle: unregister the runtime target and clean only disposable run materialization.
   handleExecutionRunConnectedServiceRelease?: (input: Readonly<{
     runId: string;
@@ -1635,14 +1627,8 @@ export function createDaemonControlApp({
       };
     }
     const result = await handleExecutionRunConnectedServiceMaterialize({
-      runId: request.body.runId,
-      agentId: request.body.agentId,
-      pid: request.body.pid,
-      materializationKey: request.body.materializationKey,
-      connectedServicesBindingsRaw: request.body.connectedServicesBindingsRaw,
-      ...(request.body.previousMaterializedRoot ? { previousMaterializedRoot: request.body.previousMaterializedRoot } : {}),
+      ...request.body,
       sessionDirectory: request.body.sessionDirectory ?? null,
-      ...(request.body.sessionId ? { sessionId: request.body.sessionId } : {}),
     });
     return { ok: true as const, result };
   });
@@ -2304,16 +2290,7 @@ export function startDaemonControlServer({
   beforeShutdown?: () => Promise<void>;
   onHappySessionWebhook: (sessionId: string, metadata: Metadata) => Promise<void> | void;
   controlToken: string;
-  handleExecutionRunConnectedServiceMaterialize?: (input: Readonly<{
-    runId: string;
-    agentId: string;
-    pid: number;
-    materializationKey: string;
-    connectedServicesBindingsRaw: unknown;
-    previousMaterializedRoot?: string;
-    sessionDirectory?: string | null;
-    sessionId?: string;
-  }>) => Promise<ExecutionRunConnectedServiceMaterializeResponseWire>;
+  handleExecutionRunConnectedServiceMaterialize?: (input: Readonly<ExecutionRunConnectedServiceMaterializeRequestWire>) => Promise<ExecutionRunConnectedServiceMaterializeResponseWire>;
   handleExecutionRunConnectedServiceRelease?: (input: Readonly<{
     runId: string;
     pid: number;

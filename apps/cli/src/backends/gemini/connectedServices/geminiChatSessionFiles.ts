@@ -269,12 +269,13 @@ export async function importGeminiChatSessionForResume(params: Readonly<{
     return { imported: false, reason: 'project_slug_unresolved' };
   }
 
+  if (cwd && !targetJournal.cwdSlug) {
+    // Reserve the project before creating its journal so an interrupted copy can be retried.
+    await upsertGeminiProjectMapping({ geminiDir: targetGeminiDir, cwd, slug });
+  }
   const destinationDir = join(targetJournal.tmpDir, slug, 'chats');
   await mkdir(destinationDir, { recursive: true });
   const destinationPath = join(destinationDir, basename(sourceFilePath));
   await copyFile(sourceFilePath, destinationPath, constants.COPYFILE_EXCL);
-  if (cwd && !targetJournal.cwdSlug) {
-    await upsertGeminiProjectMapping({ geminiDir: targetGeminiDir, cwd, slug });
-  }
   return { imported: true, destinationPath };
 }

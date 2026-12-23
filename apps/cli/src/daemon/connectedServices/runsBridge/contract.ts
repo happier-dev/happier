@@ -1,8 +1,7 @@
 import { z } from 'zod';
 import { AGENT_IDS } from '@happier-dev/agents';
-import { ConnectedServiceBindingsV1Schema } from '@happier-dev/protocol';
+import { ConnectedServiceBindingsV1Schema, ExecutionRunRetentionPolicySchema, lazySchema } from '@happier-dev/protocol';
 import { RuntimeAccountIdentitySelectionFactV1Schema } from '../quotas/identity/runtimeAccountIdentityTypes';
-import { lazySchema } from '@happier-dev/protocol';
 
 /**
  * Wire contract for the daemon run-materialization bridge. The runner POSTs here (DEDICATED scoped
@@ -22,6 +21,8 @@ export const ExecutionRunConnectedServiceMaterializeRequestSchema = lazySchema((
   sessionDirectory: z.string().nullable().optional(),
   previousMaterializedRoot: z.string().min(1).optional(),
   sessionId: z.string().min(1).optional(),
+  retentionPolicy: ExecutionRunRetentionPolicySchema.optional(),
+  vendorResumeId: z.string().min(1).optional(),
 }));
 
 export type ExecutionRunConnectedServiceMaterializeRequestWire =

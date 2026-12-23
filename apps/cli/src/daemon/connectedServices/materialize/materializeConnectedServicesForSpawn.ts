@@ -237,10 +237,16 @@ async function resolveRetainedHomeCredential(params: Readonly<{
     throw new Error('Retained connected-service credential must belong to the staged materialization');
   }
   const target = join(params.rootDir, credentialPath);
-  const expectedParent = join(await realpath(params.baseDir), relative(params.baseDir, dirname(target)));
-  if (!root.isDirectory() || relative(expectedParent, await realpath(dirname(target))) !== '') {
+  const parent = dirname(target);
+  let existingAncestor = parent;
+  while (existingAncestor !== params.rootDir && !await statIfPresent(existingAncestor)) {
+    existingAncestor = dirname(existingAncestor);
+  }
+  const expectedAncestor = join(await realpath(params.baseDir), relative(params.baseDir, existingAncestor));
+  if (!root.isDirectory() || relative(expectedAncestor, await realpath(existingAncestor)) !== '') {
     throw new Error('Retained connected-service credential must belong to the session materialization home');
   }
+  if (existingAncestor !== parent) await mkdir(parent, { recursive: true });
   return target;
 }
 
@@ -531,7 +537,9 @@ export async function materializeConnectedServicesForSpawn(params: Readonly<{
       };
       const stagedPath = params.materializationPurpose === 'probe' ? null : materialized.retainedHomeCredentialPath;
       const retainedCredential = stagedPath
-        ? await resolveRetainedHomeCredential({ baseDir: params.baseDir, rootDir, attemptRoot, stagedCredentialPath: stagedPath })
+        ? await writeArtifacts(() => resolveRetainedHomeCredential({
+            baseDir: params.baseDir, rootDir, attemptRoot, stagedCredentialPath: stagedPath,
+          }))
         : null;
       reusedHome = retainedCredential !== null;
       promotion = (stagedPath && retainedCredential
