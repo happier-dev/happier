@@ -533,6 +533,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
     }>) => Promise<void>;
     deleteHostedArchive?: HostedArchiveDeleter;
     destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch; deleteHostedArchive?: HostedArchiveDeleter; now?: () => Date }>) => Promise<boolean>;
+    /** Runs one computer's Start or Stop beside the sweep: a server takes as long as it needs, and nobody else waits for it. */
+    changePower(enrolledMachineId: string, change: () => Promise<void>): void;
     onMachineReady?: (row: Readonly<{
         managedId: string;
         runId: string;
@@ -902,10 +904,10 @@ async function runHostedLifecycleSweep(input: Readonly<{
             await inTx(async tx => {
                 const current = await tx.managedMachine.findUnique({ where: { id: row.id } });
                 if (!current || current.archivedAt !== null) return;
-                // Somebody pressed Start while it was being stopped: it is stopped now, and their Start comes next.
-                const startNext = current.intentRevision !== row.intentRevision && isHomePowerRequest(current);
-                if (!startNext && (row.desired === 'stop' ? current.intentRevision !== row.intentRevision || current.desired !== 'stop'
-                    : current.desired !== 'start')) {
+                // Somebody pressed Start or a Run took it while it was being stopped: it is stopped now, and that start comes next.
+                const startNext = current.intentRevision !== row.intentRevision && current.desired === 'start' && !isFundedHostedMachine(current);
+                // It is off now, whoever asked; only a computer meant to be on for something newer isn't recorded as stopped.
+                if (!startNext && current.desired !== 'stop' && current.desired !== row.desired) {
                     await withdrawHomeManagedStopInTx(tx, row.id);
                     return;
                 }
@@ -974,6 +976,12 @@ async function runHostedLifecycleSweep(input: Readonly<{
         await Promise.all(plans.map(async ({ row, isFunded, decision, leaseWakeAt, privateExpiresAt }) => {
             if (input.signal.aborted) return;
             try {
+                // A Start or Delete asked for while it is being stopped doesn't wait for a system that ignores its shutdown.
+                // The Stop is still watched: when the computer does go off, the Start comes next.
+                const stopping = readManagedAdmissionState(row.admittedInput).submittedEffect;
+                if (row.desired !== 'stop' && stopping?.intent === 'stop' && stopping.expectedIntentRevision !== row.intentRevision) {
+                    await inTx(tx => withdrawHomeManagedStopInTx(tx, row.id));
+                }
                 if (decision.kind === 'delete') {
                     const current = deleteRowsById?.get(row.id);
                     const destroyMachine = input.destroyHostedMachine ?? destroyHostedPresetMachine;
@@ -1135,14 +1143,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     return;
                 }
                 if (decision.kind === 'start' && !('deadline' in decision)) {
-                    try {
-                        await startHostedMachineAndCommit(row, { ...input, now: input.now ?? (() => new Date()) });
-                    } catch (error) {
-                        if (!input.signal.aborted) await withdrawHostedStart(row);
-                        throw error;
-                    }
-                    // Read again at once: how long it may stay on is decided from its new state.
-                    consider(Date.now());
+                    input.changePower(row.enrolledMachineId!, async () => {
+                        try {
+                            await startHostedMachineAndCommit(row, { ...input, now: input.now ?? (() => new Date()) });
+                        } catch (error) {
+                            if (!input.signal.aborted) await withdrawHostedStart(row);
+                            throw error;
+                        }
+                    });
                     return;
                 }
                 if (decision.kind === 'start') {
@@ -1178,16 +1186,21 @@ async function runHostedLifecycleSweep(input: Readonly<{
                             }
                             : buildStoppedHostedLifecycle(endedAtMs)
                     );
-                    await stopHostedMachineAndCommit(row, {
+                    const stop = () => stopHostedMachineAndCommit(row, {
                         ...(isFunded ? { buildHostedLifecycle: buildStopLifecycle } : {}),
                         // A Run that never reached this computer cannot start on it any more: say so instead of leaving it queued.
                         ...(stopReason === 'lease_expired' ? { queuedRunErrorCode: 'lease_unavailable' as const }
                             : stopReason === 'never_connected' || stopReason === 'silent' || stopReason === 'quiet' ? { queuedRunErrorCode: 'provider_unavailable' as const } : {}),
                     });
                     input.nextRenewAt.delete(row.id);
+                    if (!isFunded) {
+                        input.changePower(row.enrolledMachineId!, stop);
+                        return;
+                    }
+                    await stop();
                     if (privateExpiresAt !== undefined) {
                         consider(now + Math.max(0, (stopDeleteAt ?? privateExpiresAt) - leaseNow));
-                    } else if (isFunded) {
+                    } else {
                         const nextWakeDelta = canArchive
                             ? HOSTED_SANDBOX_ARCHIVE_AFTER_MS
                             : (stopDeleteAt !== undefined ? Math.max(0, stopDeleteAt - leaseNow) : HOSTED_SANDBOX_DELETE_AFTER_MS);
@@ -1268,6 +1281,8 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
                 managedId: managed.id, requesterAccountId: job.requesterAccountId, requestId: job.requestId,
                 pluginId: launch.provider.pluginId, localId: launch.provider.localId, resourceId, resourceRevision,
             });
+            // The Home can't install Happier over SSH yet, so it makes no server it couldn't finish.
+            if (target.transport !== 'native') throw new ManagedMachineError('provider_unavailable');
             const { PLUGIN: plugin } = provider;
             // Legacy hosted aliases resolve through the bundled target. Retain its
             // canonical identity with the provider's qualified native result.
@@ -1513,6 +1528,18 @@ export function startHostedPresetWorker(options: Readonly<{
 
     type Candidate = Awaited<ReturnType<typeof readHostedPresetAutomationRunJobsInTx>>['jobs'][number];
     const jobs = new Map<string, { controller: AbortController; completion: Promise<void> }>();
+    /** Starts and Stops that are going on, by enrolled Machine. */
+    const powering = new Map<string, Promise<void>>();
+
+    function changePower(enrolledMachineId: string, change: () => Promise<void>): void {
+        if (powering.has(enrolledMachineId)) return;
+        powering.set(enrolledMachineId, change().then(() => true, (error: unknown) => { onError(error); return false; }).then(changed => {
+            powering.delete(enrolledMachineId);
+            // What comes next for this computer is decided from its new state.
+            if (changed) wake({ kind: 'machine', machineId: enrolledMachineId });
+            else { retryPending = true; scheduleRecovery(); }
+        }));
+    }
 
     function scheduleRecovery(): void {
         const needsRemoteWakeFallback = !redisAvailable
@@ -1660,7 +1687,7 @@ export function startHostedPresetWorker(options: Readonly<{
         await Promise.all(waiting.map(async ({ row, targets }) => {
             // A Run that is already starting this computer brings it up for the other work too.
             if (controller.signal.aborted || erasing.has(row.custodianAccountId) || jobs.has(row.admittedActionRequestId)) return;
-            try {
+            const start = async () => { try {
                 if (isFundedHostedMachine(row)) {
                     // The sweep owns funded Starts, with their hold on the person's credits.
                     await inTx(async tx => {
@@ -1699,7 +1726,9 @@ export function startHostedPresetWorker(options: Readonly<{
                         pendingBlockedCount: failed.pendingBlockedCount, pendingVersion: failed.pendingVersion,
                         recipientCursors: failed.recipientCursors });
                 }
-            }
+            } };
+            if (isFundedHostedMachine(row)) await start();
+            else changePower(row.enrolledMachineId!, start);
         }));
     }
 
@@ -1749,7 +1778,7 @@ export function startHostedPresetWorker(options: Readonly<{
     async function processJob(homeId: string, candidate: Candidate, signal: AbortSignal): Promise<void> {
         let managedId: string | undefined;
         try {
-            const { job, reusableCandidate } = await inTx(async tx => {
+            const { job, reusableCandidate, claimed } = await inTx(async tx => {
                 const issuedJob = await issueHostedPresetControllerJobCapabilityInTx(tx, {
                     homeId, requesterAccountId: candidate.requesterAccountId,
                     requestId: candidate.runId, presetId: candidate.presetId,
@@ -1763,14 +1792,15 @@ export function startHostedPresetWorker(options: Readonly<{
                         now: clockNow(),
                     });
                 // Once claimed, the computer belongs to this Run: admission below replays onto it.
-                if (reusable && reusable.fundingSource !== 'happier_compute_pool') {
-                    await findAndClaimStoppedHostedPresetMachineInTx(tx, {
+                const claim = reusable && reusable.fundingSource !== 'happier_compute_pool'
+                    ? await findAndClaimStoppedHostedPresetMachineInTx(tx, {
                         homeId, requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId,
                         runId: candidate.runId, selection: reusable.selection,
-                    });
-                }
-                return { job: issuedJob, reusableCandidate: reusable };
+                    }) : null;
+                return { job: issuedJob, reusableCandidate: reusable, claimed: claim };
             });
+            // One that is still shutting down goes off first: started now, it would go off under this Run.
+            if (claimed) await powering.get(claimed.enrolledMachineId);
             if (signal.aborted) return;
             if (reusableCandidate) {
                 if (reusableCandidate.fundingSource === 'happier_compute_pool') {
@@ -2293,7 +2323,7 @@ export function startHostedPresetWorker(options: Readonly<{
             canArchiveHostedMachine,
             releaseArchivedMachineVm: options.releaseArchivedMachineVm,
             deleteHostedArchive: options.deleteHostedArchive,
-            destroyHostedMachine: options.destroyHostedMachine, onMachineReady, onError });
+            destroyHostedMachine: options.destroyHostedMachine, changePower, onMachineReady, onError });
         const considerLifecycleAt = (nextAt: number | undefined) => {
             if (nextAt !== undefined && (lifecycleNextAt === undefined || nextAt < lifecycleNextAt)) lifecycleNextAt = nextAt;
         };
@@ -2307,7 +2337,8 @@ export function startHostedPresetWorker(options: Readonly<{
         // After the sweep, so work accepted while a computer was being stopped finds it stopped and starts it again.
         // Only new work asks: a computer that never takes its work isn't stopped and started for ever.
         const acceptedWork = acceptedWorkMachineIds;
-        acceptedWorkMachineIds = new Set();
+        // Work for a computer that is being stopped or started is read again when that is done.
+        acceptedWorkMachineIds = new Set([...powering.keys()].filter(id => !acceptedWork || acceptedWork.has(id)));
         try {
             if (acceptedWork === null || acceptedWork.size > 0) await wakeForAcceptedWork(homeId,
                 acceptedWork ? [...acceptedWork] : undefined, async ids => considerLifecycleAt(await sweep(ids)));
@@ -2355,8 +2386,8 @@ export function startHostedPresetWorker(options: Readonly<{
     }
 
     async function settled(): Promise<void> {
-        while (active || jobs.size > 0) {
-            await Promise.all([active, ...Array.from(jobs.values(), job => job.completion)]);
+        while (active || jobs.size > 0 || powering.size > 0) {
+            await Promise.all([active, ...Array.from(jobs.values(), job => job.completion), ...powering.values()]);
         }
     }
 

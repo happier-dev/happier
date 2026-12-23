@@ -158,7 +158,6 @@ export async function openHostedProvider(
     const targetKey = readHostedMachineProvisionerTargetKey(input.pluginId, input.localId);
     if (!targetKey) throw new ManagedMachineError('provider_unavailable');
     const target = hostedMachineProvisionerTargets[targetKey];
-    if (target.transport !== 'native') throw new ManagedMachineError('provider_unavailable');
     const provider = await target.load();
     const provisioner = provider.PLUGIN.manifest.contributes.machineProvisioners?.find(item => item.id === target.localId);
     if (input.ifSupported && (!provisioner || !input.ifSupported(provisioner))) {

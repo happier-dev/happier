@@ -293,6 +293,19 @@ describe('public digitalocean machine provisioner', () => {
     expect(JSON.stringify(result)).not.toMatch(/captured-private|request content|private-request/);
   });
 
+  it.each([['start', 'power_on', 'active'], ['stop', 'shutdown', 'off']] as const)('reports %s once the Droplet has really changed', async (intent, type, status) => {
+    let looks = 0;
+    const action = (state: string) => ({ body: { action: { id: 7, status: state, type, resource_id: 42, resource_type: 'droplet' } }, status: 200 });
+    const runtime = await activated(undefined, 200, url => {
+      const path = new URL(url).pathname;
+      if (path === '/v2/droplets/42/actions') return action('in-progress');
+      if (path === '/v2/actions/7') return action(looks++ < 2 ? 'in-progress' : 'completed');
+      return { body: { droplet: { id: 42, name: 'server', status, tags: [], networks: { v4: [{ type: 'public', ip_address: '192.0.2.1' }], v6: [] } } }, status: 200 };
+    });
+    expect(await runtime.handlers.get('power')!({ resource, intent }, runtime.context)).toEqual({ kind: 'confirmed' });
+    expect(runtime.requests.filter(request => request.method === 'POST')).toHaveLength(1);
+  });
+
   it.each([[403, 'forbidden', 'rejected'], [500, 'server_error', 'pending']] as const)(
     'retains a documented POST refusal after real discovery and preserves create uncertainty (%s)', async (status, code, kind) => {
       const catalog = {

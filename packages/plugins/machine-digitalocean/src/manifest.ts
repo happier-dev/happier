@@ -226,9 +226,14 @@ export const PLUGIN = definePlugin({
         if (changed.kind === 'failed') return { kind: 'refused' as const, code: 'native_action_failed' };
         if (changed.kind === 'unavailable') return { kind: 'unknown' as const, code: changed.reason,
           ...('nativeCause' in changed && changed.nativeCause ? { nativeCause: changed.nativeCause } : {}) };
-        const observed = await native.observeAction(input.resource, changed.actionId);
+        let observed = await native.observeAction(input.resource, changed.actionId);
+        while (observed.kind === 'pending') {
+          await context.services.machineProvisioners.waitForNativeObservation();
+          observed = await native.observeAction(input.resource, changed.actionId);
+        }
+        if (observed.kind === 'failed') return { kind: 'refused' as const, code: 'native_action_failed' };
         return observed.kind === 'completed' ? { kind: 'confirmed' as const } : { kind: 'unknown' as const, code: 'native_power_pending',
-          ...('nativeCause' in observed && observed.nativeCause ? { nativeCause: observed.nativeCause } : {}) }; } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: 'provider_unavailable' })); }
+          ...('nativeCause' in observed && observed.nativeCause ? { nativeCause: observed.nativeCause } : {}) }; } catch (error) { context.signal.throwIfAborted(); return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: 'provider_unavailable' })); }
       },
     },
     destroy: { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.destroy', fallback: 'Delete exact DigitalOcean resource' }, dangerLevel: 'destructive',
