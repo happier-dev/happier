@@ -3291,6 +3291,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.filesTotalsPartial": "已載入的 {count} 個檔案的部分合計",
   "plugins.github.ui.filesTotalsUnavailable": "無法取得行數合計。",
   "plugins.github.ui.filesUnavailable": "更動檔案不可用",
+  "plugins.github.ui.filesViewedAtLeast": "已檢視至少 {viewed}/{total}",
   "plugins.github.ui.filesViewedCount": "已檢視 {viewed} 個",
   "plugins.github.ui.filesViewedOf": "已檢視 {viewed}/{total}",
   "plugins.github.ui.fileViewed": "已檢視",

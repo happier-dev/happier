@@ -3292,6 +3292,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.filesTotalsPartial'
     | 'plugins.github.ui.filesTotalsUnavailable'
     | 'plugins.github.ui.filesUnavailable'
+    | 'plugins.github.ui.filesViewedAtLeast'
     | 'plugins.github.ui.filesViewedCount'
     | 'plugins.github.ui.filesViewedOf'
     | 'plugins.github.ui.findingCheck'
@@ -9794,6 +9795,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.filesTotalsPartial",
   "plugins.github.ui.filesTotalsUnavailable",
   "plugins.github.ui.filesUnavailable",
+  "plugins.github.ui.filesViewedAtLeast",
   "plugins.github.ui.filesViewedCount",
   "plugins.github.ui.filesViewedOf",
   "plugins.github.ui.findingCheck",

@@ -3291,6 +3291,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.filesTotalsPartial": "Частичные итоги по загруженным файлам ({count})",
   "plugins.github.ui.filesTotalsUnavailable": "Количество изменённых строк недоступно.",
   "plugins.github.ui.filesUnavailable": "Измененные файлы недоступны",
+  "plugins.github.ui.filesViewedAtLeast": "Просмотрено: не менее {viewed} из {total}",
   "plugins.github.ui.filesViewedCount": "Просмотрено: {viewed}",
   "plugins.github.ui.filesViewedOf": "Просмотрено: {viewed} из {total}",
   "plugins.github.ui.fileViewed": "Просмотрено",

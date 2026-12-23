@@ -3291,6 +3291,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.filesTotalsPartial": "読み込んだ {count} ファイルの暫定合計",
   "plugins.github.ui.filesTotalsUnavailable": "行数の合計を取得できません。",
   "plugins.github.ui.filesUnavailable": "変更されたファイルは利用できません",
+  "plugins.github.ui.filesViewedAtLeast": "{total} 件中 {viewed} 件以上を表示済み",
   "plugins.github.ui.filesViewedCount": "{viewed} 件を表示済み",
   "plugins.github.ui.filesViewedOf": "{total} 件中 {viewed} 件を表示済み",
   "plugins.github.ui.fileViewed": "表示済み",

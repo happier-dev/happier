@@ -3291,6 +3291,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.filesTotalsPartial": "Totals parcials de {count} fitxers carregats",
   "plugins.github.ui.filesTotalsUnavailable": "Els totals de línies no estan disponibles.",
   "plugins.github.ui.filesUnavailable": "Els fitxers modificats no estan disponibles",
+  "plugins.github.ui.filesViewedAtLeast": "Almenys {viewed} de {total} vistos",
   "plugins.github.ui.filesViewedCount": "{viewed} vistos",
   "plugins.github.ui.filesViewedOf": "{viewed} de {total} vistos",
   "plugins.github.ui.fileViewed": "Vist",
