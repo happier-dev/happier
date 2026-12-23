@@ -24,7 +24,7 @@ export type DeploymentStageLogWriter = Readonly<{
 }>;
 type Placement = Readonly<{ deploymentRoot: string; environmentInstanceId: string; deploymentId: string }>;
 type StageLogChange = Readonly<{ provenance: DeploymentStageLogProvenance; appended: false }>
-    | Readonly<{ stepId?: string; appended: true }>;
+    | Readonly<{ stepId?: string; appended: true; position: number }>;
 // Subscription cleanup only: no retained bytes or second receipt/log authority.
 const observers = new Map<string, Set<(change: StageLogChange) => void>>();
 function publish(path: string, change: StageLogChange): void {
@@ -158,7 +158,7 @@ export async function openDeploymentStageLog(input: Placement & Readonly<{
                     let offset = 0;
                     while (offset < chunk.byteLength) offset += writeSync(handle.fd, chunk, offset);
                     position += chunk.byteLength;
-                    if (observers.has(path)) publish(path, { stepId: activeStep?.ref, appended: true });
+                    if (observers.has(path)) publish(path, { stepId: activeStep?.ref, appended: true, position });
                 } catch (error) {
                     failure = error;
                     logger.warnLocalFile('[Deployment] Stage log write failed',
@@ -196,11 +196,29 @@ export async function readDeploymentStageLogs(host: LogHost, receipt: Deployment
     if (!observation) return readStageLogPage(host, receipt, options);
     let currentReceipt = receipt;
     let baseline: string | undefined;
+    let sourceRevision: string | undefined;
+    let latestPosition: number | undefined;
     let dirty = false;
     let draining = false;
     let active = false;
     let catchUp = () => {};
     const digestOf = (key: string): string => `sha256:${createHash('sha256').update(key).digest('hex')}`;
+    const inMemoryNextOffset = (position: number): number | null => {
+        if (options.ref === undefined) return position;
+        const provenance = (currentReceipt.content.platform?.stageLogs ?? currentReceipt.content.ownServer?.stageLogs)?.find(
+            log => log.machineId === host.machineId && log.installationId === host.installationId
+                && log.relativePath === DEPLOYMENT_STAGE_LOG_RELATIVE_PATH,
+        );
+        const selected = provenance?.steps?.filter(step => step.ref === options.ref);
+        if (!selected || selected.length === 0) return null;
+        let total = 0;
+        for (const step of selected) {
+            const end = step.range.end ?? position;
+            if (end < step.range.start || end > position) return null;
+            total += end - step.range.start;
+        }
+        return total;
+    };
     const signal = AbortSignal.any([observation.signal, ...(options.signal ? [options.signal] : [])]);
     const path = resolveDeploymentStageLogPathForHost({ deploymentRoot: host.deploymentRoot,
         environmentInstanceId: resolveOwnServerDeploymentEnvironmentInstanceIdForHost(host.serverId, receipt.deployment.environmentId),
@@ -221,10 +239,18 @@ export async function readDeploymentStageLogs(host: LogHost, receipt: Deployment
                 try {
                     while (dirty && !signal.aborted) {
                         dirty = false;
+                        if (sourceRevision !== undefined && latestPosition !== undefined) {
+                            const nextOffset = inMemoryNextOffset(latestPosition);
+                            if (nextOffset !== null) {
+                                invalidate(JSON.stringify({ sourceRevision, token: String(nextOffset) }));
+                                continue;
+                            }
+                        }
                         const raw = await readStageLogPage(host, currentReceipt, {
                             ...options, cursor: undefined, tail: true, observation: undefined, signal,
                         });
                         if (signal.aborted) return;
+                        if (raw.kind === 'page') sourceRevision = raw.page.sourceRevision;
                         const key = raw.kind === 'page' ? JSON.stringify(raw.page.nextCursor) : JSON.stringify(raw);
                         invalidate(key);
                     }
@@ -239,6 +265,7 @@ export async function readDeploymentStageLogs(host: LogHost, receipt: Deployment
                     return;
                 }
                 if (options.ref !== undefined && options.ref !== change.stepId) return;
+                latestPosition = change.position;
                 dirty = true;
                 catchUp();
             };
@@ -257,6 +284,7 @@ export async function readDeploymentStageLogs(host: LogHost, receipt: Deployment
         // Subscribe BEFORE the first page. An append during admission is reconciled from this same sink.
         const value = await readStageLogPage(host, currentReceipt, options);
         if (value.kind !== 'page') { await watch.dispose(); return value; }
+        sourceRevision = value.page.sourceRevision;
         baseline = JSON.stringify(value.page.nextCursor);
         active = true;
         observation.accept(watch);
