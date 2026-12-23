@@ -8,7 +8,7 @@ const STREAM_DESTROYED_RE = /stream was destroyed/i;
 
 export function isClosedNodeStreamWriteError(error: unknown): boolean {
     if (!(error instanceof Error) || !('code' in error)) return false;
-    return error.code === 'EPIPE' || error.code === 'ERR_STREAM_DESTROYED';
+    return error.code === 'EPIPE' || error.code === 'ERR_STREAM_DESTROYED' || error.code === 'ERR_STREAM_WRITE_AFTER_END';
 }
 
 /**
