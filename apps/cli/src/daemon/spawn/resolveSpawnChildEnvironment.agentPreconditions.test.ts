@@ -176,12 +176,15 @@ describe('daemon Agent preconditions', () => {
       [homeKey]: nativeHome, OPENAI_API_KEY: 'synthetic-ambient-credential',
       [overrideKey]: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath,
     };
+    const profileEnvironmentVariables: Record<string, string> = agentId === 'gemini'
+      ? { GEMINI_API_KEY: 'synthetic-selected-gemini-key' }
+      : {};
     const params = {
       happyHomeDir: fixture.happyHomeDir,
       pluginRuntimeRegistry: fixture.registry,
       options: { directory: fixture.happyHomeDir, backendTarget: { kind: 'backend', backendId: agentId, sourceKind: 'built_in' } },
       resolvedAgentId: agentId,
-      profileEnvironmentVariables: agentId === 'gemini' ? { GEMINI_API_KEY: 'synthetic-selected-gemini-key' } : {},
+      profileEnvironmentVariables,
       daemonSpawnHooks: null,
       processEnv,
       nativeAccountSettings: {},
