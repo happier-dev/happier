@@ -626,7 +626,9 @@ it.each(['https-origin', 'native-iroh-origin', 'browser-iroh-carrier'] as const)
         ...(transportKind === 'browser-iroh-carrier' ? { homeCarrier } : { runtimeOrigin }),
     })).toBe(true);
     runtimeFetchSpy.mockClear();
-    runtimeFetchSpy.mockImplementation(async (...args: unknown[]) => new Response(JSON.stringify(createPlainAccountEncryptionCurrentnessFixture()), {
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } } });
+    runtimeFetchSpy.mockImplementation(async (...args: unknown[]) => new Response(JSON.stringify(
+        String(args[0]).endsWith('/v1/features') ? features : createPlainAccountEncryptionCurrentnessFixture()), {
         status: String(args[0]).startsWith(runtimeOrigin) ? 200 : 503,
         headers: { 'content-type': 'application/json' },
     }));

@@ -6,6 +6,7 @@ import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopS
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { adoptHomeProfile, getActiveServerId, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -25,7 +26,7 @@ installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('auth-home-return', { preserveGenerations: true });
 const boundary = vi.hoisted(() => ({ request: vi.fn(), params: {
     provider: 'github', flow: 'auth', pending: 'provider-handle', purpose: '', admissionReference: '', accountMode: 'plain', code: 'mtls-code', error: '', error_description: '',
-    teamId: '', target: '', mode: '', credentialTarget: '', endpointUrl: '', endpointServerIdentityId: '', canonicalServerUrl: '',
+    status: '', username: '', teamId: '', target: '', mode: '', credentialTarget: '', endpointUrl: '', endpointServerIdentityId: '', canonicalServerUrl: '',
 } }));
 vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harness/serverAccountConnectionHarness'))
     .createSocketIoClientBoundary(original));
@@ -74,7 +75,7 @@ afterEach(async () => {
     boundary.params.error_description = '';
     boundary.params.teamId = '';
     boundary.params.target = '';
-    Object.assign(boundary.params, { mode: '', credentialTarget: '', endpointUrl: '', endpointServerIdentityId: '', canonicalServerUrl: '' });
+    Object.assign(boundary.params, { status: '', username: '', mode: '', credentialTarget: '', endpointUrl: '', endpointServerIdentityId: '', canonicalServerUrl: '' });
     vi.unstubAllGlobals();
     vi.clearAllMocks();
 });
@@ -388,6 +389,29 @@ it.each([
     }
     // Nothing but the public question left this device.
     expect([...new Set(asked.map(({ origin, path }) => `${origin}${path}`))]).toEqual([`${keptAddress}/v1/features`]);
+});
+
+it.each([
+    { step: 'link', focused: true }, { step: 'link', focused: false }, { step: 'withdrawal', focused: false },
+] as const)('sends a returning provider $step and the saved sign-in to nobody but the saved Home (focused: $focused)', async ({ step, focused }) => {
+    const { home, keptAddress, asked } = await adoptHomeAtKeptAddress('srv_another_machine');
+    if (!focused) {
+        const other = createDirectoryHttpFixture();
+        const elsewhere = await adoptHomeProfile({ descriptor: other.home.connectionDescriptor,
+            source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+        await setActiveServerId(elsewhere.id, { scope: 'device' });
+    }
+    createdCredentialTarget = { serverUrl: home.serverUrl, serverId: 'srv_kept_home' };
+    await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: 'srv_kept_home' }, { token: createAccountTokenForTests('kept-account') });
+    await TokenStorage.setPendingExternalConnect({ provider: 'github', returnTo: '/settings/account', serverId: home.id, serverUrl: home.serverUrl });
+    Object.assign(boundary.params, { flow: 'connect', username: 'octocat', status: step === 'link' ? 'connected' : 'username_required' });
+    vi.mocked(Modal.prompt).mockResolvedValue(null);
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith('/settings/account'));
+    // Nothing but the public question went there.
+    const reached = asked.filter(({ origin }) => origin === keptAddress).map(({ path }) => path);
+    expect([...new Set(reached)]).toEqual(['/v1/features']);
+    expect(Modal.alert).toHaveBeenCalledWith(t('common.error'), t('errors.homeIdentityMismatch', { home: 'http://kept-home.localhost:3033' }));
 });
 
 it('starts a provider sign-in at the address the person kept and keeps its return', async () => {

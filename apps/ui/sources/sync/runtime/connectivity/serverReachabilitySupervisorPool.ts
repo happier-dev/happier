@@ -648,16 +648,19 @@ export async function recheckPlainHttpHomeForDial(params: Readonly<{
 }
 
 /**
- * For a signed request that does not wait for readiness. While the connection to this Home is unbroken it
- * adds nothing; once it is lost or being rechecked, the machine is asked who it is before the sign-in leaves.
+ * For a signed request that does not wait for readiness. While a watched connection to this Home is unbroken it
+ * adds nothing. Without one (lost, being rechecked, or not opened: right after a page load, or a Home that is not
+ * in focus) the machine is asked who it is before the sign-in leaves.
  */
 export async function holdSignInWhileHomeReconnects(params: Readonly<{
     serverUrl: string; runtimeOrigin: string; signal?: AbortSignal;
 }>): Promise<void> {
     if (!readPlainHttpHomeIdentity(params)) return;
     const serverUrl = canonicalizeServerUrl(params.serverUrl);
-    const watched = [...entriesByScopeKey.values()].filter((entry) => entry.token !== null && entry.serverUrl === serverUrl);
-    if (watched.length === 0 || watched.some((entry) => entry.state.phase === 'online' && !entry.invalidateInFlight && entryAnswersFor(entry, params))) return;
+    for (const entry of entriesByScopeKey.values()) {
+        if (entry.token !== null && entry.serverUrl === serverUrl && entry.state.phase === 'online'
+            && !entry.invalidateInFlight && entryAnswersFor(entry, params)) return;
+    }
     await assertSameHomeAnswers(params);
 }
 

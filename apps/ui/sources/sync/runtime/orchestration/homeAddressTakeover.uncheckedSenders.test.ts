@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ANSWERS, createAddressTakeoverHarness, credentials, HOME } from '@/dev/testkit/harness/addressTakeoverHarness';
@@ -9,6 +10,7 @@ const takeover = await createAddressTakeoverHarness();
 const serverRuntime = await import('@/sync/domains/server/serverRuntime');
 const { prepareSessionOrganizationDisplayEnvelope } =
     await import('@/sync/ops/sessionOrganization/sessionOrganizationDisplayEnvelope');
+const { createServerFetchAtEndpoint, ServerFetchWriteTimeoutError } = await import('@/sync/http/client');
 const { apiSocket } = await import('@/sync/api/session/apiSocket');
 
 describe('senders that used a saved plain-HTTP address without its check', () => {
@@ -26,6 +28,36 @@ describe('senders that used a saved plain-HTTP address without its check', () =>
         }
         expect([...new Set(machine.requestedPaths())]).toEqual(['/v1/features']);
         expect(outcome).toBeInstanceOf(Error);
+    });
+
+    it.each(ANSWERS)('checks a Home without an open connection before any signed request (%s answers)', async (answers) => {
+        // Right after a page load, or for a Home that is not in focus, nothing watches the address yet.
+        const { address, machine } = await takeover.saveHome(answers);
+        const outcome = await createServerFetchAtEndpoint({ endpointUrl: address, serverId: HOME, credentials })('/v1/account/profile', undefined, { retry: 'none' })
+            .then(({ status }) => status, (error: unknown) => error);
+        if (answers === 'the Home') {
+            expect(outcome).toBe(200);
+            expect(machine.requestedPaths()).toEqual(['/v1/features', '/v1/account/profile']);
+            return;
+        }
+        expect([...new Set(machine.requestedPaths())]).toEqual(['/v1/features']);
+        expect(outcome).toMatchObject({ code: 'home-identity-mismatch' });
+    });
+
+    it.each(['POST', 'GET'])('reports a deadline that ends while the App still asks who answers as a timeout (%s)', async (method) => {
+        const { address, machine } = await takeover.saveHome('the Home');
+        await machine.close();
+        const received: string[] = [];
+        const silent = createServer((request) => { received.push(request.url ?? ''); });
+        await new Promise<void>((resolve) => silent.listen(Number(new URL(address).port), '127.0.0.1', resolve));
+        try {
+            await expect(createServerFetchAtEndpoint({ endpointUrl: address, serverId: HOME, credentials })(
+                '/v1/account/profile', { method }, { retry: 'none', timeoutMs: 400 })).rejects.toBeInstanceOf(ServerFetchWriteTimeoutError);
+            expect([...new Set(received)]).toEqual(['/v1/features']);
+        } finally {
+            silent.closeAllConnections();
+            await new Promise<void>((resolve) => silent.close(() => resolve()));
+        }
     });
 
     it('does not resume the focused socket at an address withdrawn while it was disconnected', async () => {

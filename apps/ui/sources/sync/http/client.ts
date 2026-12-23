@@ -836,7 +836,6 @@ async function requestAtEndpoint<T>(
     const signsHomeRequest = Boolean(usedToken) && !isCrossOrigin && !homeCarrier;
     const homeAddress = { serverUrl: context.endpointUrl, runtimeOrigin: context.runtimeOrigin, signal: requestController.signal };
     try {
-        if (signsHomeRequest && !(isSupervisedOrigin && retryMode !== 'none')) await holdSignInWhileHomeReconnects(homeAddress);
         // A write cannot be retried after a 401: the server may already have
         // acted on it. Renew a bearer nearing expiry before issuing that write.
         if (usedToken && !idempotentRead && mayRecoverUsedCredential
@@ -909,9 +908,9 @@ async function requestAtEndpoint<T>(
                         }
                         throw error;
                     }
-                    // The wait ends once this Home is online, at whichever address it is by then.
-                    if (signsHomeRequest) await holdSignInWhileHomeReconnects(homeAddress);
                 }
+                // A wait ends once this Home is online, at whichever address it is by then.
+                if (signsHomeRequest) await holdSignInWhileHomeReconnects(homeAddress);
 
                 const probeReportScope = isSupervisedOrigin
                     ? peekServerReachabilityScope(context.endpointUrl, tokenForReachability, context.certificateEndpoint)

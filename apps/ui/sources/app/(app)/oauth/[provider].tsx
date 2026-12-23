@@ -184,6 +184,10 @@ function mapUsernameErrorToMessage(code: string): string {
     }
 }
 
+function isAnotherHomeAnswer(error: unknown): boolean {
+    return error instanceof Error && 'code' in error && error.code === HOME_IDENTITY_MISMATCH_AUTH_CODE;
+}
+
 function mapFinalizeErrorToMessage(code: string): string {
     switch (code) {
         case 'username-taken':
@@ -531,7 +535,7 @@ function OAuthProviderReturnBody() {
                     } catch (error) {
                         if (signal?.aborted) return;
                         // Asking another Home again can't help, so its card leads back to choosing how to sign in.
-                        await showFinalizeFailure(error instanceof Error && 'code' in error && error.code === HOME_IDENTITY_MISMATCH_AUTH_CODE ? {
+                        await showFinalizeFailure(isAnotherHomeAnswer(error) ? {
                             title: describeOAuthSignInFailure({ source: 'oauth_callback', code: 'token_exchange_failed' }).title,
                             body: t('errors.homeIdentityMismatch', { home: resolveHomeDisplayAddressForUrl(base) }),
                             action: { kind: 'leave', label: t('common.done') },
@@ -1670,6 +1674,12 @@ function OAuthProviderReturnBody() {
                 });
                 return lifecycle.kind === 'completed';
             };
+            const describeConnectFailure = (error: unknown): string => {
+                if (isAnotherHomeAnswer(error)) {
+                    return t('errors.homeIdentityMismatch', { home: resolveHomeDisplayAddressForUrl(connectTarget?.serverUrl ?? getActiveServerSnapshot().serverUrl) });
+                }
+                return error instanceof HappyError ? mapFinalizeErrorToMessage(error.message) : t('errors.operationFailed');
+            };
             const presentTeamConnectFailure = async (error: unknown): Promise<boolean> => {
                 if (!(error instanceof HappyError) || !isTeamAuthenticationFailureCode(error.message)) return false;
                 await TokenStorage.clearPendingExternalConnect();
@@ -1695,12 +1705,7 @@ function OAuthProviderReturnBody() {
                     if (!await finalizeConnectAndAdoptCredential({ pending, username })) return;
                 } catch (e) {
                     if (await presentTeamConnectFailure(e)) return;
-                    await Modal.alert(
-                        t('common.error'),
-                        e instanceof HappyError
-                            ? mapFinalizeErrorToMessage(e.message)
-                            : t('errors.operationFailed'),
-                    );
+                    await Modal.alert(t('common.error'), describeConnectFailure(e));
                 } finally {
                     safeSetBusy(false);
                 }
@@ -1740,8 +1745,8 @@ function OAuthProviderReturnBody() {
                 if (next == null) {
                     try {
                         await provider.cancelConnectPending(credentials, pending, connectRequestContext);
-                    } catch {
-                        await Modal.alert(t('common.error'), t('errors.operationFailed'));
+                    } catch (error) {
+                        await Modal.alert(t('common.error'), isAnotherHomeAnswer(error) ? describeConnectFailure(error) : t('errors.operationFailed'));
                     } finally {
                         await finalizeConnectNavigation();
                     }
@@ -1771,12 +1776,12 @@ function OAuthProviderReturnBody() {
                             await finalizeConnectNavigation();
                             return;
                         }
-                        await Modal.alert(t('common.error'), mapFinalizeErrorToMessage(e.message));
+                        await Modal.alert(t('common.error'), describeConnectFailure(e));
                         await finalizeConnectNavigation();
                         return;
                     }
 
-                    await Modal.alert(t('common.error'), t('errors.operationFailed'));
+                    await Modal.alert(t('common.error'), describeConnectFailure(e));
                     await finalizeConnectNavigation();
                     return;
                 } finally {
