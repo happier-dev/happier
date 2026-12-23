@@ -14,7 +14,6 @@ function declaredAction(id: string) {
 describe('Channels management confirmation through the host policy owner', () => {
     it.each([
         'connection/create-v1',
-        'connection/update-v1',
         'connection/poll-retry-v1',
         'connection/setup-remediate-v1',
         'ingress/retry-v1',
@@ -38,6 +37,7 @@ describe('Channels management confirmation through the host policy owner', () =>
         ['binding/create-v1', {}],
         ['binding/create-v1', { enabled: false }],
         ['binding/update-v1', { enabled: false }],
+        ['connection/update-v1', { enabled: false }],
     ] as const)('saves a paused %s without a second own-UI decision (%j)', (id, input) => {
         const action = declaredAction(id);
         expect(pluginActionRequiresPresentUserIntent(action, 'ui', input, 'present_user')).toBe(false);
@@ -47,8 +47,16 @@ describe('Channels management confirmation through the host policy owner', () =>
             'ui', input, 'present_user')).toBe(true);
     });
 
-    it.each(['binding/create-v1', 'binding/update-v1'])('uses the in-flow own-UI decision for %s while automation and Ask remain held', (id) => {
-        const action = declaredAction(id);
+    it.each([
+        ['connection/update-v1', { enabled: true }],
+        ['binding/update-v1', { enabled: true }],
+        ['binding/set-enabled-v1', { bindingId: 'binding-1', expectedRevision: 1, enabled: true }],
+    ] as const)('asks a person again when %s starts routing outside messages', (id, input) => {
+        expect(pluginActionRequiresPresentUserIntent(declaredAction(id), 'ui', input, 'present_user')).toBe(true);
+    });
+
+    it('uses the in-flow own-UI decision for a new binding while automation and Ask remain held', () => {
+        const action = declaredAction('binding/create-v1');
         const input = { enabled: true };
         expect(pluginActionRequiresPresentUserIntent(action, 'ui', input, 'present_user')).toBe(false);
         expect(pluginActionRequiresPresentUserIntent(action, 'ui', undefined, 'present_user')).toBe(false);
@@ -60,12 +68,10 @@ describe('Channels management confirmation through the host policy owner', () =>
             'ui', input, 'present_user')).toBe(true);
     });
 
-    it('changes own-UI binding enablement directly while automation and Ask remain held', () => {
+    it('pauses a binding from the own UI directly while automation and Ask remain held', () => {
         const action = declaredAction('binding/set-enabled-v1');
         const input = { bindingId: 'binding-1', expectedRevision: 1, enabled: false };
         expect(pluginActionRequiresPresentUserIntent(action, 'ui', input, 'present_user')).toBe(false);
-        expect(pluginActionRequiresPresentUserIntent(action, 'ui', { ...input, enabled: true }, 'present_user')).toBe(false);
-        expect(pluginActionRequiresPresentUserIntent(action, 'ui', undefined, 'present_user')).toBe(false);
         expect(pluginActionRequiresPresentUserIntent(action, 'ui', { ...input, enabled: true }, 'account_automation')).toBe(true);
         expect(pluginActionRequiresPresentUserIntent(action, 'agent', input, 'account_automation')).toBe(true);
         expect(pluginActionRequiresPresentUserIntent({ ...action, approvalRequiredByActionSettings: true },

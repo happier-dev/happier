@@ -110,7 +110,8 @@ describe('Coder public authoring entry and portable authentication', () => {
       expect(error.message).toContain('matching your Coder deployment');
       expect(JSON.stringify(error)).not.toContain('private-token');
     }
-    expect(h.paths).toEqual(state === 'ready' ? ['/api/v2/users/me', '/api/v2/users/me', '/api/v2/workspaces/workspace'] : ['/api/v2/users/me', '/api/v2/users/me']);
+    // Bootstrap reads the account and the workspace together; a missing CLI is still the refusal it reports.
+    expect(h.paths).toEqual(['/api/v2/users/me', '/api/v2/users/me', '/api/v2/workspaces/workspace']);
   });
   it('runs the existing options action through the loaded declaration and selected account', async () => {
     const h = await deployment(); let materializations = 0;

@@ -1217,6 +1217,7 @@ describe('Channels core manifest', () => {
     expect(Object.values(CHANNEL_STATE_RECORD_KIND)).toEqual([
       'connection',
       'binding',
+      'pull-request-relation',
       'connection-identity-key',
       'connection-reservation',
       'ingress-obligation',
