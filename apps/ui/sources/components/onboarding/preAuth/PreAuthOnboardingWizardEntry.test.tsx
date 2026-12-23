@@ -364,9 +364,11 @@ describe('PreAuthOnboardingWizardEntry', () => {
         expect(wizardControllerMock.lastProps?.initialServerUrl).toBe('https://home.example.test');
         expect(wizardControllerMock.lastProps?.initialStepId).toBe('connect_home');
         expect(screen.findAllByType('OnboardingWizardSurfacePresentation' as never)).toHaveLength(1);
-        expect(replaceState).not.toHaveBeenCalled();
+        // The App may note its place in the history, but the address stays until the Home is connected.
+        expect(browser.window.location.search).toBe('?server=https%3A%2F%2Fhome.example.test');
+        expect(replaceState.mock.calls.filter(([, , url]) => url)).toEqual([]);
         (wizardControllerMock.lastProps?.onInitialServerUrlConnected as (() => void) | undefined)?.();
-        expect(replaceState).toHaveBeenCalledWith(retainedEntry, '', '/');
+        expect(replaceState).toHaveBeenCalledWith(expect.objectContaining(retainedEntry), '', '/');
     });
 
     it('renders the unauth split shell on Tauri desktop with a fullscreen desktop-shell wizard', async () => {

@@ -923,16 +923,14 @@ describe('WelcomeDecisionPanel', () => {
         const subtitle = screen.findByTestId('welcome-primary-start-subtitle');
         expect(primary?.props['aria-describedby']).toBe(subtitle?.props.nativeID);
 
-        let pressPromise: Promise<void> | null = null;
-        act(() => { pressPromise = screen.pressByTestIdAsync('welcome-primary-start'); });
+        // A press that is still waiting must not hold an open `act`: every later render would stay empty.
+        await act(async () => { screen.pressByTestId('welcome-primary-start'); });
         await vi.waitFor(() => expect(screen.findByTestId('welcome-primary-start')?.props.accessibilityState.busy).toBe(true));
         // Its words change with the wait (the next case), not with the press.
         expect(screen.findByTestId('welcome-primary-start-title')?.props.children).toBe(t('welcome.welcomePrimaryButton'));
         expect(screen.findByTestId('welcome-scan-existing-home')?.props.accessibilityState.busy).toBe(false);
-        await act(async () => {
-            resolveAction?.();
-            await pressPromise;
-        });
+        await act(async () => { resolveAction?.(); await pending; });
+        expect(screen.findByTestId('welcome-primary-start')?.props.accessibilityState.busy).toBe(false);
     });
 
     it('carries the wait for Home on the pressed door: its own words, what it does, the slow line, then Try again in place', async () => {

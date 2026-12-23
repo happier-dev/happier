@@ -204,7 +204,7 @@ beforeEach(() => {
                 accountId: home.accountId, teamId: 'team-1' }));
         }
         if (url.pathname === '/v1/auth/entry' || url.pathname.startsWith('/v1/team-invitations/')
-            || url.pathname === '/v1/features' && !homeBoundary.findByServerUrl(url.origin)) {
+            || (url.pathname === '/v1/features' || url.pathname === '/health') && !homeBoundary.findByServerUrl(url.origin)) {
             return runtimeFetchMock(String(input), init);
         }
         return homeBoundary.request(input, init);
@@ -877,6 +877,7 @@ describe('TeamJoinScreen', () => {
     function freshHomeJoinFetch(observedIdentity: string) {
         return async (input: string | Readonly<{ url: string }>) => {
             const path = typeof input === 'string' ? input : input.url;
+            if (path.endsWith('/health')) return Response.json({});
             if (path.includes('/v1/features')) return featureProbeResponse(observedIdentity);
             if (path.includes('/v1/team-invitations/preview')) return new Response(JSON.stringify(TeamInvitationPreviewResultV1Schema.parse({
                 outcome: 'ok',
@@ -971,6 +972,8 @@ describe('TeamJoinScreen', () => {
 
         await waitForTestId(rendered, 'team-join-unreachable-home');
         expect(rendered.getTextContent()).toContain('https://fresh-home.example');
+        // The Home answered and named itself; only that made it the wrong one.
+        expect(runtimeFetchMock.mock.calls.map(([url]) => String(url))).toContain('https://fresh-home.example/v1/features');
         // Only the unauthenticated identity probe was made; the bearer stayed here.
         for (const call of runtimeFetchMock.mock.calls) {
             expect(String(call[0])).not.toContain('/v1/team-invitations');

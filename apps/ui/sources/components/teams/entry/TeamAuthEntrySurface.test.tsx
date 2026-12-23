@@ -65,8 +65,10 @@ function expectEntryAccount(accountScope: { serverId: string; accountId: string 
     expect(request).toMatchObject({ serverUrl: 'https://home.example.test', path: ENTRY_PATH });
     expect(request?.token && parseToken(request.token)).toBe(accountScope.accountId);
 }
-function expectAcceptedAs(accountScope: { serverId: string; accountId: string }, admission: object) {
-    const request = home.requestsFor(ACCEPT_PATH).at(-1);
+/** One Join press sends one admission, after the App has read what applies to it. */
+async function expectAcceptedAs(accountScope: { serverId: string; accountId: string }, admission: object) {
+    await waitForHomeGovernance(() => expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(1));
+    const [request] = home.requestsFor(ACCEPT_PATH);
     expect(request).toMatchObject({ serverUrl: 'https://home.example.test', input: { v: 1, ...admission } });
     expect(request?.token && parseToken(request.token)).toBe(accountScope.accountId);
 }
@@ -886,7 +888,7 @@ describe('TeamAuthEntrySurface', () => {
         expect(screen.getTextContent()).not.toContain(t('teams.entry.readyStatus'));
 
         await screen.pressByTestIdAsync('team-auth-entry-join');
-        expectAcceptedAs(accountScope, { token });
+        await expectAcceptedAs(accountScope, { token });
 
         // Success does not navigate on the person's behalf: opening the Team is
         // an explicit transition they choose from the success state.
@@ -926,7 +928,8 @@ describe('TeamAuthEntrySurface', () => {
         expect(entryRequest.scope).toEqual({ kind: 'invitation', continuation });
 
         await screen.pressByTestIdAsync('team-auth-entry-join');
-        expectAcceptedAs(accountScope, { continuation });
+        await expectAcceptedAs(accountScope, { continuation });
+        await waitForTestId(screen, 'team-auth-entry-admission-complete');
     });
 
     it.each([
@@ -946,6 +949,7 @@ describe('TeamAuthEntrySurface', () => {
         await waitForTestId(screen, `team-auth-entry-admission-${outcome}`);
         expect(screen.getTextContent()).toContain(t(title));
         expect(screen.findByTestId(`team-auth-entry-admission-${outcome}-reason`)).toBeTruthy();
+        expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(1);
         await screen.pressByTestIdAsync(`team-auth-entry-admission-${outcome}-action`);
         if (outcome === 'feature_unavailable') {
             expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(1);
@@ -1046,7 +1050,7 @@ describe('TeamAuthEntrySurface', () => {
 
         await screen.pressByTestIdAsync('team-auth-entry-join');
 
-        expectAcceptedAs(accountScope, { token });
+        await expectAcceptedAs(accountScope, { token });
         expect(await waitForTestId(screen, 'team-auth-entry-admission-complete')).toBeTruthy();
     });
 
