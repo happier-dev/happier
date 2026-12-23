@@ -75,6 +75,7 @@ export function ProviderConnectionBatchRows({ connectionId, machineId, serverId,
         if (!hints) return;
         const description = resolveActionDescription(spec);
         const form = createActionInputForm({
+            hostAction: true,
             presentation: { title: titleFor(operation), description, inputHints: {
                 ...hints, title: titleFor(operation), description: description ?? undefined, fields: hints.fields.filter(field => field.path.startsWith('batch.')),
             } },

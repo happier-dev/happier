@@ -1,4 +1,5 @@
 import type { SessionVisualCopyApprovalSummaryInput } from '@happier-dev/protocol/actions/specs/definition';
+import { actionFieldLabelsEn } from './actionFieldLabels/en';
 
 // Localized UI titles, including shorter labels for first-party Actions.
 const englishOptionLabels = {
@@ -7,6 +8,7 @@ const englishOptionLabels = {
 };
 
 const en = {
+    fieldLabels: actionFieldLabelsEn,
     ...copy({ named: name => `Create a public link for “${name}”?` }, {
         change: ({ name, kind }) => `Change “${name}” (${kind}) for all your work.`,
         reset: ({ name, kind }) => `Remove your changes to “${name}” (${kind}) and use its original settings.`,

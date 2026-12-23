@@ -7,6 +7,7 @@ import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/ac
 import { resolveApprovalRequestApproveAdmission, resolveApprovalVisualPreview } from './approvalFieldValues';
 import { resolveApprovalExecutor, type ApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -95,6 +96,7 @@ function resolveReviewApproveAdmission(request: ApprovalRequest, retainedOperati
 export function useActionApprovalReview(request: ApprovalRequest, serverId?: string | null): ActionApprovalReview;
 export function useActionApprovalReview(request: ApprovalRequest | null, serverId?: string | null): ActionApprovalReview | null;
 export function useActionApprovalReview(request: ApprovalRequest | null, serverId?: string | null): ActionApprovalReview | null {
+    const language = usePreferredLanguage(request !== null);
     const subject = request?.status === 'open' ? readActionApprovalSubject(request) : undefined;
     const signInReading = useApprovalAccountSignInReading(subject?.kind === 'accountSignIn' ? subject : undefined,
         serverId ?? (request?.v === 2 ? request.executionOriginV1?.serverId : null) ?? null);
@@ -108,7 +110,7 @@ export function useActionApprovalReview(request: ApprovalRequest | null, serverI
     const effectiveRetained = setup ? retained : null;
     return React.useMemo(
         () => (request ? readActionApprovalReview(request, effectiveRetained, unnamedSubject) : null),
-        [request, effectiveRetained, unnamedSubject],
+        [request, effectiveRetained, language, unnamedSubject],
     );
 }
 

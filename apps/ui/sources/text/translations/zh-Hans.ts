@@ -18,6 +18,7 @@ import { deploymentPreparationTranslations } from './deploymentPreparationTransl
 import { deploymentReceiptTranslations } from './deploymentReceiptTranslations';
 import { workflowPreviewTranslations } from './workflowPreviewTranslations';
 import { zhHans as actionTitlesZhHans, zhHansDescriptions as actionDescriptionsZhHans } from './actionTitles/zh-Hans';
+import { actionFieldLabelsZhHans } from './actionFieldLabels/zh-Hans';
 import { newAppTranslations } from './newAppTranslations.shared';
 
 import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.shared';
@@ -2227,7 +2228,7 @@ export const zhHans: TranslationStructure = {
   },
   capabilities: capabilityKitTranslations.zhHans,
     resourceProposal: resourceProposalTranslations.zhHans,
-    actionPresentation: { ...actionPresentationTranslations.zhHans, titles: actionTitlesZhHans, descriptions: actionDescriptionsZhHans },
+    actionPresentation: { ...actionPresentationTranslations.zhHans, fieldLabels: actionFieldLabelsZhHans, titles: actionTitlesZhHans, descriptions: actionDescriptionsZhHans },
     conversationSearch: {
         noneFound: ({ machine, query }: { machine: string; query: string }) => `${machine} 上没有对话提到“${query}”。`,
         noneFoundAllMachines: ({ query }: { query: string }) => `没有对话提到“${query}”。`,

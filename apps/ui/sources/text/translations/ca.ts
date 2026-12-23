@@ -18,6 +18,7 @@ import { deploymentPreparationTranslations } from './deploymentPreparationTransl
 import { deploymentReceiptTranslations } from './deploymentReceiptTranslations';
 import { workflowPreviewTranslations } from './workflowPreviewTranslations';
 import { ca as actionTitlesCa, caDescriptions as actionDescriptionsCa } from './actionTitles/ca';
+import { actionFieldLabelsCa } from './actionFieldLabels/ca';
 import { newAppTranslations } from './newAppTranslations.shared';
 
 import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.shared';
@@ -2197,7 +2198,7 @@ export const ca: TranslationStructure = {
   },
   capabilities: capabilityKitTranslations.ca,
     resourceProposal: resourceProposalTranslations.ca,
-    actionPresentation: { ...actionPresentationTranslations.ca, titles: actionTitlesCa, descriptions: actionDescriptionsCa },
+    actionPresentation: { ...actionPresentationTranslations.ca, fieldLabels: actionFieldLabelsCa, titles: actionTitlesCa, descriptions: actionDescriptionsCa },
     conversationSearch: {
         noneFound: ({ machine, query }: { machine: string; query: string }) => `Cap conversa a ${machine} esmenta “${query}”.`,
         noneFoundAllMachines: ({ query }: { query: string }) => `Cap conversa esmenta “${query}”.`,

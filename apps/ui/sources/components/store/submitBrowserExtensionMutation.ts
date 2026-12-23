@@ -62,6 +62,7 @@ export function presentBrowserExtensionInstallForm(params: Readonly<{
     // The sheet's title is a name, so its primary button carries the verb.
     const { description: _agentFacingDescription, title: _actionTitle, ...inputHints } = spec.inputHints!;
     const form = createActionInputForm({
+        hostAction: true,
         presentation: { title: params.title, description: params.description,
             inputHints: { ...inputHints, submitLabel: t('capabilities.store.add'), fields: inputHints.fields.filter(field =>
                 field.path === 'machineId' || field.path === 'profileId') } },

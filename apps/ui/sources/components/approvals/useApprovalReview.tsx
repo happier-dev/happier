@@ -20,6 +20,7 @@ import { ApprovalAutomaticChecks, readApprovalAutomaticChecksCarryRefusal, readA
 import { Modal } from '@/modal';
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useTargetActionApprovalPresentation } from './useTargetActionApprovalPresentation';
 import { useApprovalArtifact } from './useApprovalArtifact';
 import {
@@ -130,6 +131,7 @@ export type ApprovalReviewInput = Readonly<{
  * same pieces in their own chrome, so a request is read and decided the same way wherever it opens.
  */
 export function useApprovalReview(props: ApprovalReviewInput) {
+  const language = usePreferredLanguage();
   const { theme } = useUnistyles();
   const router = useRouter();
   const presentationCommands = useCurrentUiContextLocalCommands(props.confidentialTray ? [] : [{
@@ -380,7 +382,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const actionFields = React.useMemo(() => approveAdmission?.presentation
     ?? (parsed?.kind === 'built_in' || parsed?.kind === 'target'
       ? describeApprovalRequestFields(reviewedBindingRequest ?? parsed.request, undefined, undefined, targetPresentation.fieldPresentation)
-      : null), [approveAdmission, parsed, reviewedBindingRequest, targetPresentation.fieldPresentation]);
+      : null), [approveAdmission, language, parsed, reviewedBindingRequest, targetPresentation.fieldPresentation]);
   const approvalWithheld = approveAdmission?.status === 'unavailable';
   const invocationUnavailable = approveAdmission?.status === 'unavailable' && approveAdmission.reason === 'live_invocation_unavailable';
   // A request that can never run says why here too, in the card's words (owner ruling C3).

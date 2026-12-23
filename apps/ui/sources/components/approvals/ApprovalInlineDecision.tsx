@@ -1,7 +1,6 @@
 import * as React from 'react';
 import type { ApprovalRequest} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import { describeApprovalRequestFields } from '@happier-dev/protocol/actions';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -9,6 +8,7 @@ import { presentApprovalFailure, readApprovalDecisionFailure, useApprovalDecisio
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { ActionApprovalFieldsCard } from './ActionApprovalFieldsCard';
+import { describeApprovalRequestFields } from './approvalFieldValues';
 import { useActionApprovalReview } from './actionApprovalReview';
 import { ApprovalDecisionBar } from './ApprovalDecisionBar';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';

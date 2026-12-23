@@ -23,6 +23,8 @@ import { getGenericPermissionModeOptions, getPermissionModeOptionsForAgentType }
 import { extractExecutionRunProfilesFromMachineCapabilitiesState } from '@/sync/domains/executionRuns/extractExecutionRunsBackendsFromMachineCapabilities';
 import type { ExecutionRunsBackendSnapshotEntry } from '@/sync/domains/reviews/reviewEngineCatalog';
 import { normalizeActionInputPatch } from '@/sync/domains/actions/normalizeActionInputPatch';
+import { localizeBuiltinInputFieldTitles } from '@/text/builtinInputPrompts';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { resolveExecutionRunActionAllowedPermissionModes } from '@/sync/domains/actions/resolveExecutionRunActionAllowedPermissionModes';
 import { resolveExecutionRunActionDefaultPermissionMode } from '@/sync/domains/actions/resolveExecutionRunActionDefaultPermissionMode';
 import { toExecutionRunActionPermissionMode } from '@/sync/domains/actions/executionRunActionPermissionMode';
@@ -95,9 +97,13 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         backendChoices,
     }), [backendChoices, params.intent, profiles]);
     const actionSpec = React.useMemo(() => getActionSpec(actionId), [actionId]);
+    const language = usePreferredLanguage();
     const fields = React.useMemo(
-        () => resolveEffectiveActionInputFields(actionSpec, { sessionId: params.sessionId, ...params.actionInput }),
-        [actionSpec, params.actionInput, params.sessionId],
+        () => localizeBuiltinInputFieldTitles(
+            resolveEffectiveActionInputFields(actionSpec, { sessionId: params.sessionId, ...params.actionInput }),
+            language,
+        ),
+        [actionSpec, language, params.actionInput, params.sessionId],
     );
     const backendOptions = React.useMemo<readonly ActionFieldOption[]>(() => backendChoices.map((choice) => ({
         value: params.intent === 'review' ? choice.reviewEngineId ?? choice.backendId : choice.targetKey,

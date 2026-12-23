@@ -5,6 +5,10 @@ import { Modal } from '@/modal';
 import { getPreferredLanguage, getTranslationValue, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { SUPPORTED_LANGUAGE_CODES } from '@/text/_all';
+import { REVIEW_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { resolveActionInputValidationError } from '@/sync/domains/actions/resolveActionInputValidationError';
+import { describeApprovalRequestFields } from '@/components/approvals/approvalFieldValues';
+import { createActionInputForm } from '@/components/plugins/actions/actionInputForm';
 
 // Resolve the real presentation graph during collection, outside the interaction's timeout.
 await Promise.all([
@@ -127,6 +131,32 @@ it('has a line for every Action the command palette can open, in every language'
         .filter(language => typeof getTranslationValue(`actionPresentation.descriptions.${spec.id.replaceAll('.', '_')}`, language) !== 'string')
         .map(language => `${language} ${spec.id}`));
     expect(missing).toEqual([]);
+});
+
+it('uses the same German field label when opening, validating and reviewing a host Action', async () => {
+    const before = getPreferredLanguage();
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    try {
+        const spec = getActionSpec(REVIEW_IMPORT_ACTION_ID_V1);
+        const source = spec.inputHints!.fields.find(field => field.path === 'engineId')!;
+        await openCatalogAction({ spec, context: {}, targetMode: 'ask', execute: async () => null });
+        const shown = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
+        const form = (shown as unknown as { props: { form: import('@/components/plugins/actions/actionInputForm').ActionInputForm } }).props.form;
+        const request = describeApprovalRequestFields({ actionId: spec.id, actionArgs: { engineId: 'codex' }, preview: null });
+        expect.soft(form.getFields().find(field => field.path === source.path)?.title).toBe('Prüfer');
+        expect.soft(resolveActionInputValidationError({ spec, fields: [source], input: {}, sessionId: null }))
+            .toBe(t('session.actionsDraft.validation.requiredField', { field: 'Prüfer' }));
+        expect.soft(request.rows.find(row => row.path === source.path)?.title).toBe('Prüfer');
+        expect(source.title).toBe('Reviewer');
+        const contributedForm = createActionInputForm({
+            presentation: { title: 'Review', description: null, inputHints: { fields: [source] } },
+            submit: async () => ({ ok: true }),
+        });
+        expect(contributedForm.getFields()[0]?.title).toBe('Reviewer');
+        contributedForm.retire();
+        form.retire();
+    } finally { setPreferredLanguageFromSettings(before); }
 });
 
 it('names the form and its line in the language the person chose, for palette and selection Actions', async () => {

@@ -6,6 +6,7 @@ import type { PluginActionExecutionV2 } from '@happier-dev/protocol/plugins/acti
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { localizeBuiltinInputFieldTitles } from '@/text/builtinInputPrompts';
 
 export type ActionInputFormPresentation = Readonly<{
     title: string;
@@ -186,6 +187,8 @@ export function createActionInputForm<
     TStaleReason extends string = 'presentation_retired',
 >(params: Readonly<{
     presentation: ActionInputFormPresentation;
+    /** The source is a host Action declaration. Contributed forms carry their author's chosen copy. */
+    hostAction?: true;
     initialInput?: Readonly<Record<string, unknown>>;
     submit: (
         candidate: Readonly<Record<string, unknown>>,
@@ -206,6 +209,11 @@ export function createActionInputForm<
     /** Called once for every retirement path, including cancel and outer abort. */
     onRetire?: () => void;
 }>): ActionInputForm<TResult, TUnavailableReason, TStaleReason> {
+    const presentation = params.hostAction ? {
+        ...params.presentation,
+        inputHints: { ...params.presentation.inputHints,
+            fields: localizeBuiltinInputFieldTitles(params.presentation.inputHints.fields) },
+    } : params.presentation;
     let input: Readonly<Record<string, unknown>> = seedInputByFieldHints(
         { inputHints: params.presentation.inputHints },
         params.initialInput ?? {},
@@ -280,7 +288,7 @@ export function createActionInputForm<
     }
 
     return {
-        presentation: params.presentation,
+        presentation,
         getInput: () => {
             retireIfNoLongerCurrent();
             return input;
@@ -301,7 +309,7 @@ export function createActionInputForm<
         getFields: () => {
             if (retireIfNoLongerCurrent()) return [];
             return resolveEffectiveActionInputFields(
-                { inputHints: params.presentation.inputHints },
+                { inputHints: presentation.inputHints },
                 input,
             );
         },

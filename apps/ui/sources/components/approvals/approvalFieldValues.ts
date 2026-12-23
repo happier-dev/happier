@@ -7,8 +7,9 @@ import {
     type WorkflowTriggerApprovalLabels,
     resolveApprovalRequestApproveAdmission as resolveProtocolApprovalRequestApproveAdmission,
     type ApprovalRequestApproveAdmission,
+    type ApprovalActionFieldsPresentation,
 } from '@happier-dev/protocol/actions';
-import type { ApprovalPresentationContext } from '@happier-dev/protocol/actions/actionSpecs';
+import { findActionSpec, type ApprovalPresentationContext } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -25,6 +26,7 @@ import { getTranslationValue, t } from '@/text';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { describePermissionChoice, type PermissionChoiceDescription } from '@/sync/domains/permissions/permissionModeOptions';
+import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 
 /** The argument a request keeps its permission mode in, whichever Action carries it. */
 export function isPermissionModeFieldPath(path: string): boolean {
@@ -106,12 +108,27 @@ export function presentTriggerUpdateAutomationName(
     ] };
 }
 
+/** Keep domain-authored review labels and contributed fields. Only localize the host form's declared titles. */
+function localizeHostApprovalFieldTitles(actionId: string, presentation: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
+    if (actionId === ACTION_INVOKE_ACTION_ID_V1 || presentation.rows.length === 0) return presentation;
+    const fields = findActionSpec(actionId)?.inputHints?.fields;
+    if (!fields?.length) return presentation;
+    const byPath = new Map(fields.map(field => [field.path, field.title]));
+    const rows = presentation.rows.map(row => {
+        if (byPath.get(row.path) !== row.title) return row;
+        const title = localizeBuiltinInputFieldTitle(row.title);
+        return title === row.title ? row : { ...row, title };
+    });
+    return rows.some((row, index) => row !== presentation.rows[index]) ? { ...presentation, rows } : presentation;
+}
+
 /** All UI readings use the program's quantity formatter; Protocol still owns the fields. */
 export function describeApprovalActionFields(input: Parameters<typeof describeProtocolApprovalActionFields>[0]) {
-    return describeProtocolApprovalActionFields({ ...input, context: { ...input.context,
+    const presentation = describeProtocolApprovalActionFields({ ...input, context: { ...input.context,
         formatFieldChoice,
         readSettingDeclaration: readVoiceSettingsDeclaration,
         formatDataBytes: formatHappierDataBytes, workflowTriggerLabels: workflowTriggerLabels() } });
+    return localizeHostApprovalFieldTitles(input.actionId, presentation);
 }
 
 /** Immediate and retained reviews disclose the same evaluated facts with the UI's quantity formatter. */
@@ -124,7 +141,10 @@ export function describeApprovalRequestFields(input: Parameters<typeof describeP
         readSettingDeclaration: readVoiceSettingsDeclaration,
         formatDataBytes: formatHappierDataBytes, workflowTriggerLabels: workflowTriggerLabels(environmentName),
     });
-    return presentTriggerUpdateAutomationName(presentation, automationName);
+    const localized = 'actionId' in input && typeof input.actionId === 'string'
+        ? localizeHostApprovalFieldTitles(input.actionId, presentation)
+        : presentation;
+    return presentTriggerUpdateAutomationName(localized, automationName);
 }
 
 /** Keep Protocol's admission decision and adapt its disclosure through the same UI presenter. */
@@ -134,10 +154,13 @@ export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest 
     ReturnType<typeof resolveProtocolApprovalRequestApproveAdmission>;
 export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest | TargetActionApprovalRequestV1,
     targetActionFieldPresentation?: ApprovalPresentationContext['targetActionFieldPresentation']) {
-    return resolveProtocolApprovalRequestApproveAdmission(request, {
+    const admission = resolveProtocolApprovalRequestApproveAdmission(request, {
         formatFieldChoice,
         resolvePluginConfirmationText, targetActionFieldPresentation,
         readSettingDeclaration: readVoiceSettingsDeclaration, workflowTriggerLabels: workflowTriggerLabels() });
+    if (!('actionId' in request)) return admission;
+    const presentation = localizeHostApprovalFieldTitles(request.actionId, admission.presentation);
+    return presentation === admission.presentation ? admission : { ...admission, presentation };
 }
 
 export {
