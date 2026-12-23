@@ -11,7 +11,7 @@ import type { createCredentialedAccountArtifactStore, ArtifactRequestAuthorizati
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
 import { normalizeDeploymentTargetLinkOriginV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
-import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
+import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
 
 type LinkIntent = (DeploymentTargetLinkIntentInputV1 & { provider?: never; contentArtifactId?: never })
     | (DeploymentTargetLinkProviderIntentInputV1 & { contentArtifactId?: never })
@@ -116,10 +116,10 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
         let title = 'title' in input ? input.title ?? '' : '';
         if (input.contentArtifactId !== undefined) {
             step = 'provider_content_read';
-            const opened = readDeploymentTargetLinkArtifactV1(input,
+            const opened = readDeploymentTargetLinkForHost(input,
                 await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => host.artifacts.read(input.contentArtifactId, {
                     signal: context.signal, prepareRecipients: false, includeSharedAudience: false,
-                    authorizationHeaders: host.artifactAuthorization(context) })));
+                    authorizationHeaders: host.artifactAuthorization(context) })), context, current.environment.owner);
             if (!opened.ok) throw createActionExecuteFailureError({ ok: false, errorCode: opened.error, error: opened.error });
             if (opened.content.providerResourceOrigin === undefined) return input;
             content = normalizeDeploymentTargetLinkOriginV1(opened.content);

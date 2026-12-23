@@ -87,7 +87,7 @@ export async function readCompactPendingDeploymentRecovery(request: Omit<Pending
     const retained = await readPendingDeploymentRecoveryAdmission(request);
     if (!retained?.current.pendingDeploy) return undefined;
     const pendingDeploy = retained.current.pendingDeploy;
-    const captured = await readPendingDeploymentIntentForHost({ environment: retained.current.environment, pendingDeploy }, request);
+    const captured = await readPendingDeploymentIntentForHost({ environment: retained.current.environment, pendingDeploy, context }, request);
     // Recovery consumes the admitted pin, including native intents without a platform method.
     const sourceMethod = input.sourceMethod ?? captured.sourceMethod;
     const refuse = (code: string): never => { throw new RpcError(code, code); };

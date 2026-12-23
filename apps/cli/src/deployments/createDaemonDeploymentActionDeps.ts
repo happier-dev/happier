@@ -78,12 +78,13 @@ import { readCurrentGithubPreviewSourceForHost } from '@/plugins/runtime/automat
 import { readPreviewDomainForHost, preparePreviewDomainFactForHost } from './previewDomainForHost';
 import { createDeploymentCandidatePublicationV1, createDeploymentDomainContentArtifactIdV1, createDeploymentEnvironmentContentArtifactIdV1,
     isDeploymentDomainNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { readDeploymentTargetLinkArtifactV1, readDeploymentReceiptArtifactV1,
+import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
+import { readDeploymentReceiptArtifactV1,
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
 } from '@happier-dev/deployment-protocol';
 import { hasNativeDeploymentCommitStartedV1, readDeploymentReceiptActionFactsV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentContentV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1, type DeploymentSourceIntentV1, DeploymentContentV1Schema, DeploymentEnvironmentContentV1Schema, DeploymentDataTeardownContentV1Schema, DeploymentOwnServerContentV1Schema, DeploymentPlatformContentV1Schema, DeploymentProviderTeardownContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkCustodyLineageV1, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
-import { readDeploymentEnvironmentArtifactV1, createDeploymentReceiptArtifactHeaderV1, resolveStatelessDeploymentMoveSourceV1 } from '@happier-dev/deployments';
+import { createDeploymentReceiptArtifactHeaderV1, resolveStatelessDeploymentMoveSourceV1 } from '@happier-dev/deployments';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 import { findExistingNativeComposeTargetLinkV1, isCurrentManagedDataLinkV1, isManagedPostgresqlDataLinkV1,
     readCreatedPlatformResourceName, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
@@ -163,7 +164,7 @@ import { executePreviewTemplateCreationForHost, type PreviewTemplateCreationPlan
 import type { HostReviewedChildInvocationV1, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readDeploymentTemplateDeployIntentV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { openEnvironmentArtifactWithCustodianFallback } from './openEnvironmentArtifactForHost';
-import { executeOpenedDeploymentEnvironmentGetForHost, readDeploymentEnvironmentForHost, requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from './readEnvironmentForHost';
+import { executeOpenedDeploymentEnvironmentGetForHost, readDeploymentEnvironmentContentForHost, readDeploymentEnvironmentForHost, requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from './readEnvironmentForHost';
 import {
     readDeploymentEnvironmentListPreviewHeadsForHost,
     readDeploymentPreviewHeadForHost,
@@ -457,15 +458,17 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             });
             return (await Promise.all([current, ...predecessors])).flat();
         });
-    const readTargetLink = async (targetLink: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext) => {
-        const content = readDeploymentTargetLinkArtifactV1(targetLink, await open(targetLink.contentArtifactId, context));
+    const readTargetLink = async (targetLink: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext,
+        owner?: DeploymentEnvironmentDetailV1['environment']['owner']) => {
+        const content = readDeploymentTargetLinkForHost(targetLink, await open(targetLink.contentArtifactId, context), context, owner);
         if (!content.ok) return refuse(failure(content.error, content));
         return { targetLink, content: content.content };
     };
-    const readTargetLinks = async (targetLinks: readonly DeploymentTargetLinkHeaderV1[], context: ActionExecutorContext) => {
+    const readTargetLinks = async (targetLinks: readonly DeploymentTargetLinkHeaderV1[], context: ActionExecutorContext,
+        owner: DeploymentEnvironmentDetailV1['environment']['owner']) => {
         if (targetLinks.length === 0) return [];
         if (targetLinks.length === 1 || context.externalActionExecutionAuthorization) {
-            return Promise.all(targetLinks.map(link => readTargetLink(link, context)));
+            return Promise.all(targetLinks.map(link => readTargetLink(link, context, owner)));
         }
         const artifactIds = [...new Set(targetLinks.map(link => link.contentArtifactId))];
         const documentsById = new Map<string, Awaited<ReturnType<typeof open>>>();
@@ -482,7 +485,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         }
         await assertCurrent(context);
         return targetLinks.map(targetLink => {
-            const content = readDeploymentTargetLinkArtifactV1(targetLink, documentsById.get(targetLink.contentArtifactId) ?? null);
+            const content = readDeploymentTargetLinkForHost(targetLink, documentsById.get(targetLink.contentArtifactId) ?? null, context, owner);
             if (!content.ok) return refuse(failure(content.error, content));
             return { targetLink, content: content.content };
         });
@@ -553,7 +556,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     assertCurrent,
                 }),
                 Promise.all(resolvedMetadata.targetLinks.filter(link => lineage.has(link.id))
-                    .map(link => readTargetLink(link, context))),
+                    .map(link => readTargetLink(link, context, resolvedMetadata.environment.owner))),
             ]);
             if (detailOutcome.status === 'rejected') throw detailOutcome.reason;
             if (linksOutcome.status === 'rejected') throw linksOutcome.reason;
@@ -2090,7 +2093,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         },
         readEnvironment: request => readDeploymentEnvironmentForHost(request, { readMetadata: readEnvironmentMetadata, open, assertCurrent }),
         async readRuntimeTargetLinkContent(link, context) {
-            const opened = readDeploymentTargetLinkArtifactV1(link, await open(link.contentArtifactId, context));
+            const opened = readDeploymentTargetLinkForHost(link, await open(link.contentArtifactId, context), context);
             return opened.ok ? opened.content : null;
         },
         async readProject(environment, context, readDefault) {
@@ -2430,7 +2433,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     if (detail.environment.revision !== expectedRevision || link?.id !== builds.targetLinkId
                         || link.revision !== builds.expectedTargetLinkRevision) return failure('deployment_conflict');
                     if (link.targetKind !== 'cloudflare-workers') return failure('target_mismatch');
-                    const selected = await readTargetLink(link, context);
+                    const selected = await readTargetLink(link, context, detail.environment.owner);
                     if (selected.content?.sourceMethod === 'upload' || !selected.content?.preparedNative?.triggerUuid)
                         return failure('unsupported_action');
                     return await contributedTarget.withTargetRole({ environmentId, targetLinkId: link.id, context },
@@ -2522,7 +2525,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             if (input.data.findPreview.environmentId && envHeader.id !== input.data.findPreview.environmentId) continue;
                             const linkHeader = runtimeLinkById.get(envHeader.runtimeTargetLinkId);
                             if (!linkHeader || linkHeader.source.kind !== 'plugin') continue;
-                            const linkRow = await readTargetLink(linkHeader, request.context);
+                            const linkRow = await readTargetLink(linkHeader, request.context, envHeader.owner);
                             if (!linkRow.content) continue;
                             const access = linkRow.content.repositoryAccess;
                             if (access && !sameScmHostingRepositoryIdentity(access.repository, selectedRepository)) continue;
@@ -2660,7 +2663,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 if (copy.success && copy.data.preview) {
                     try {
                         const prepared = copy.data;
-                        const opened = readDeploymentEnvironmentArtifactV1(prepared, await open(prepared.contentArtifactId, request.context));
+                        const opened = readDeploymentEnvironmentContentForHost(prepared, await open(prepared.contentArtifactId, request.context), request.context);
                         if (!opened.ok) return failure(opened.error, opened);
                         // Approved replay reconstructs the same invocation-local template continuation.
                         const previewHost = previewCreateHost(request.context);
@@ -3106,7 +3109,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         const environment = await readDeploymentEnvironmentForHost({ environmentId: request.environmentId, context }, {
                             readMetadata: async () => detail, open, assertCurrent,
                         });
-                        const targetLinks = await readTargetLinks(environment.targetLinks.filter(isCurrentManagedDataLinkV1), context);
+                        const targetLinks = await readTargetLinks(environment.targetLinks.filter(isCurrentManagedDataLinkV1), context,
+                            environment.environment.owner);
                         return host.runtime.prepareBackupSourceChoices({ environment: { ...environment, targetLinks }, context });
                     }) : undefined;
                     return { ...preview,
@@ -3242,7 +3246,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 custody: { serverId: host.serverId, installationId: identity.installationId },
                 read: () => readEnvironmentMetadata({ environmentId: parsed.data.environmentId, context }),
                 async validate(currentInput, current, operationId) {
-                    await validatePendingDeploymentInputForHost({ input: currentInput, current, operationId }, pendingDeploymentContent(context));
+                    await validatePendingDeploymentInputForHost({ input: currentInput, current, operationId, context }, pendingDeploymentContent(context));
                 },
             });
         },
@@ -3357,7 +3361,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                 // This is observation, not a new receipt claim. The original
                                 // runner input intentionally retains its pre-pending CAS.
                                 await validatePendingDeploymentInputForHost({ input: { ...original, pendingDeploy: current.pendingDeploy },
-                                    current: current.current, operationId: pending.admission.actionOperationId }, pendingDeploymentContent(context));
+                                    current: current.current, operationId: pending.admission.actionOperationId, context }, pendingDeploymentContent(context));
                             },
                         });
                         if (observe) return { observePendingOperation: async context => {
@@ -3504,9 +3508,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                 return failure(reviewedReentry ? 'approval_stale' : 'target_mismatch');
                             }
                         } else {
-                            const retained = readDeploymentEnvironmentArtifactV1(request.input.destinationContent,
+                            const retained = readDeploymentEnvironmentContentForHost({ ...request.input.destinationContent,
+                                environmentId: destination.environment.id, owner: destination.environment.owner },
                                 await open(request.input.destinationContent.contentArtifactId, request.context,
-                                    reviewedReentry ? candidateArtifactAuthorization(request.context) : undefined));
+                                    reviewedReentry ? candidateArtifactAuthorization(request.context) : undefined), request.context);
                             if (!retained.ok) return failure(reviewedReentry && retained.error === 'deployment_conflict'
                                 ? 'approval_stale' : 'target_mismatch', retained);
                             if (!isDeepStrictEqual(retained.content, candidateEnvironmentContent)) return failure('target_mismatch');

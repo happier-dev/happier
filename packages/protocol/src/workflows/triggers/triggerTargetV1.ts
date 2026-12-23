@@ -1,8 +1,9 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
+import { parseWorkflowDefinitionRefV1, WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
 import { WorkflowDefinitionV1Schema } from '../workflowV1.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
+import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 
 export const TriggerTargetV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('workflow'), ref: WorkflowAutomationDefinitionRefV1StringSchema }),
@@ -14,14 +15,17 @@ export function isKeepGoingTriggerTargetV1(target: TriggerTargetV1 | undefined):
   return target?.kind === 'workflow' && target.ref === 'builtin:keep-going';
 }
 
-export type ReadTriggerTargetV1Result =
-  | Readonly<{ kind: 'available'; target: TriggerTargetV1 }>
-  | Readonly<{ kind: 'unavailable'; code: 'source_unavailable' }>;
+export const WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 = 'workflow_trigger_target_save_required';
 
-/** The row selects the target arm; the sealed payload owns only inline content and run context. */
+export type ReadTriggerTargetV1Result =
+  | Readonly<{ kind: 'available'; target: TriggerTargetV1; expectedOwner?: ArtifactOwnerV1 }>
+  | Readonly<{ kind: 'unavailable'; code: 'source_unavailable' | typeof WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 }>;
+
+/** The sealed payload chooses the target. An editor may reopen a retained row for an explicit save. */
 export function readTriggerTargetV1(
   automation: Readonly<{ workflowDefinitionId?: string | null; scopeSessionId?: string | null }>,
   openedPayload: unknown,
+  options?: Readonly<{ forEditing: true }>,
 ): ReadTriggerTargetV1Result {
   const payload = AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(openedPayload);
   if (!payload.success || (payload.data.onComplete !== undefined && !automation.scopeSessionId)) {
@@ -29,13 +33,21 @@ export function readTriggerTargetV1(
   }
   const ref = automation.workflowDefinitionId;
   const inlineDefinition = payload.data.inlineDefinition;
+  const binding = payload.data.workflowTarget;
   if (ref !== null && ref !== undefined) {
     if (inlineDefinition !== undefined || !WorkflowAutomationDefinitionRefV1StringSchema.safeParse(ref).success) {
       return { kind: 'unavailable', code: 'source_unavailable' };
     }
-    return { kind: 'available', target: { kind: 'workflow', ref } };
+    if (!binding) return options?.forEditing
+      ? { kind: 'available', target: { kind: 'workflow', ref } }
+      : { kind: 'unavailable', code: WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 };
+    if (binding.workflowDefinitionId !== ref || (binding.owner !== null) !== (parseWorkflowDefinitionRefV1(ref)?.kind === 'artifact')) {
+      return { kind: 'unavailable', code: 'source_unavailable' };
+    }
+    return { kind: 'available', target: { kind: 'workflow', ref },
+      ...(binding.owner ? { expectedOwner: binding.owner } : {}) };
   }
-  return inlineDefinition === undefined || payload.data.visibleTeamId != null
+  return inlineDefinition === undefined || binding !== undefined || payload.data.visibleTeamId != null
     ? { kind: 'unavailable', code: 'source_unavailable' }
     : { kind: 'available', target: { kind: 'inline', definition: inlineDefinition } };
 }

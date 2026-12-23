@@ -515,7 +515,7 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
             ...signedRecipient?.projection });
         if (target.pathname === '/v1/artifacts') {
             if (init?.method !== 'POST') return createArtifactListHttpResponse(target, [...artifacts.values()]);
-            const input = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+            const { expectedOwnerContentPublicKeyFingerprint: _expectedFingerprint, ...input } = JSON.parse(String(init.body)) as ArtifactCreateRequest;
             const row: Artifact = { ...input, ...projectArtifactStoredKind(input.kind), ownerAccountId: accountId, access: 'owner', encryptionMode: mode,
                 publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
             artifacts.set(input.id, row);
@@ -3089,14 +3089,15 @@ describe('UI Workflow Action front door', () => {
             const created = await h.execute('workflow.definition.create', { definitionId, definition, metadata: { title: 'Workflow' } }, h.context);
             expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
             const added = await h.execute('workflow.trigger.add', { workflow: definitionId, project, trigger: scheduleTrigger }, h.context);
-            expect(added).toMatchObject({ ok: true, result: { set: { health: 'available', project, target: { kind: 'workflow', ref: definitionId } } } });
+            expect(added, added.ok ? undefined : JSON.stringify(added)).toMatchObject({ ok: true, result: { set: { health: 'available', project, target: { kind: 'workflow', ref: definitionId } } } });
             const automationId = (added as { result: { set: { automationId: string } } }).result.set.automationId;
             const triggerId = (added as { result: { triggerId: string } }).result.triggerId;
             const stored = h.automationRows.get(automationId)!;
             // The set context is sealed with the caller Account's current material.
             expect(stored.executionRecipe).toMatchObject({ v: 2, workflow: { t: mode === 'plain' ? 'plain' : 'encrypted' } });
             await expect(h.execute('workflow.trigger.list', { workflow: definitionId }, h.context)).resolves.toMatchObject({ ok: true,
-                result: { sets: [{ automationId, health: 'available', triggers: [{ id: triggerId, enabled: true }] }] } });
+                result: { sets: [{ automationId, health: 'available', triggers: [{ id: triggerId, enabled: true }],
+                    context: { workflowTarget: { workflowDefinitionId: definitionId, owner: { kind: 'account', accountId } } } }] } });
             await expect(h.execute('workflow.trigger.update', { automationId, triggerId, expectedRevision: 1, patch: { enabled: false } }, h.context))
                 .resolves.toMatchObject({ ok: true, result: { set: { automationId, triggers: [{ id: triggerId, enabled: false }] } } });
             await expect(h.execute('workflow.trigger.remove', { automationId, triggerId }, h.context))

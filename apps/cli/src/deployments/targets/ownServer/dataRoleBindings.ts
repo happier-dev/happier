@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
-import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
+import { readDeploymentEnvironmentContentForHost, requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { randomUUID } from 'node:crypto';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -10,7 +10,6 @@ import type { ActionExecutorContext, DeploymentChildRpcV1 } from '@happier-dev/p
 import { DeploymentDataRoleChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { environmentSecretBindingIdentityV1, type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
-import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { machineSecretGrantSubjectKey, MachineSecretGrantV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import type { AccountArtifact } from '@/api/artifacts/accountArtifactStore';
@@ -46,7 +45,8 @@ export function createOwnServerDataRoleBindingsForHost(host: OwnServerDataServic
                 bindings: applyEnvironmentSecretBindingsPatchV1(current.content.bindings, job.input, randomUUID,
                     { railpack: definition.kind === 'repository' && definition.railpack !== undefined }) } }
                 : 'contentArtifactId' in job.input
-                    ? readDeploymentEnvironmentArtifactV1(job.input, await host.open(job.input.contentArtifactId, context))
+                    ? readDeploymentEnvironmentContentForHost({ ...job.input, owner: current.environment.owner },
+                        await host.open(job.input.contentArtifactId, context), context)
                     : refuse('invalid_action_transport_input');
             if (!candidate.ok) return refuseDeploymentArtifactRead(candidate);
             environment = { ...current, content: candidate.content };

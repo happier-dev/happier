@@ -4,10 +4,14 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { type DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentEnvironmentCreateInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
-import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
+import { admitForkPreviewDeploymentForHost } from './forkPreviewCreateForHost';
+import { readDeploymentEnvironmentContentForHost, readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 
 function fixture() {
     const detail = createDeploymentEnvironmentDetailV1();
@@ -62,6 +66,53 @@ describe('Environment backup occurrence projection', () => {
         }
         await expect(readDeploymentEnvironmentForHost({ ...f.request, context: { authority: 'present_user' } }, host))
             .resolves.toMatchObject({ environment: { id: f.request.environmentId } });
+    });
+
+    it('requires an automatic prepared Create to open the Environment it selected', async () => {
+        const f = fixture();
+        const opened = await f.host.open(f.detail.environment.contentArtifactId, {});
+        if (!opened) throw new Error('Expected the prepared Environment');
+        const artifact = { ...opened, encryptionMode: 'e2ee' as const, access: 'owner' as const, authoredBy: 'account' as const,
+            header: { ...opened.header, environmentId: f.detail.environment.id } };
+        const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = f.detail.environment;
+        const reference = { contentArtifactId, contentHeaderVersion, contentBodyVersion };
+        const automatic = { authority: 'account_automation' as const };
+        expect(readDeploymentEnvironmentContentForHost({ ...reference, preparedEnvironmentId: f.detail.environment.id },
+            artifact, automatic)).toMatchObject({ ok: true });
+        expect(() => readDeploymentEnvironmentContentForHost({ ...reference, preparedEnvironmentId: 'other-environment' },
+            artifact, automatic)).toThrow(expect.objectContaining({ code: 'saved_content_authorship_required' }));
+        expect(() => readDeploymentEnvironmentContentForHost(reference, artifact, automatic))
+            .toThrow(expect.objectContaining({ code: 'saved_content_authorship_required' }));
+    });
+
+    it('authenticates a reviewed fork Create candidate when the preview already exists', async () => {
+        const { detail } = fixture();
+        const preparedEnvironmentId = 'c843663e-bca7-4654-8fdb-d7a40d869a83';
+        const sha = 'a'.repeat(40);
+        const input = DeploymentEnvironmentCreateInputV1Schema.parse({ serverId: 'home', requestKey: 'preview-sync',
+            preparedEnvironmentId, projectSourceId: detail.environment.projectSourceId,
+            contentArtifactId: 'preview-candidate', contentHeaderVersion: 1, contentBodyVersion: 1,
+            protection: 'nonProduction', purpose: 'preview', deployerMode: 'managers', controllerMachineId: 'host',
+            preview: { templateEnvironmentId: 'template', expectedTemplateRevision: 1, pullRequestId: '17', runtimeTargetLinkId: 'link' } });
+        const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/app' };
+        const content = { ...detail.content,
+            definition: { kind: 'repository' as const, ref: sha, compose: { path: 'compose.yaml', profiles: [], services: [] } },
+            previewProvenance: { v: 1 as const, templateEnvironmentId: 'template', runtimeTargetLinkId: 'link',
+                repository, headRepository: { ...repository, repository: 'contributor/app' }, pullRequestId: '17',
+                pullRequestNumber: 17, author: { id: 'contributor', login: 'contributor' } },
+        };
+        const environment = { ...detail.environment, id: 'existing-preview', protection: 'nonProduction' as const,
+            previewTemplateEnvironmentId: 'template', previewPullRequestId: '17' };
+        const context = { authority: 'account_automation' as const, hostReviewedChild: createHostReviewedChildPortV1({
+            actionId: DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, input, context: {}, reviewAdmitted: true }) };
+        const open = async (id: string, environmentId: string) => ({ artifactId: id,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name, environmentId },
+            body: JSON.stringify(content), revision: { headerVersion: 1, bodyVersion: 1 },
+            access: 'owner' as const, encryptionMode: 'e2ee' as const, authoredBy: 'account' as const });
+        await expect(admitForkPreviewDeploymentForHost({ environment: { environment, content }, context, sha },
+            id => open(id, preparedEnvironmentId))).resolves.toBeUndefined();
+        await expect(admitForkPreviewDeploymentForHost({ environment: { environment, content }, context, sha },
+            id => open(id, environment.id))).rejects.toMatchObject({ errorCode: 'saved_content_authorship_required' });
     });
 
     it('resolves each occurrence from the current Environment and retains the actual destination policy', async () => {

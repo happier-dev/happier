@@ -22,9 +22,10 @@ import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_DATABASE_READ_ACCESS_B
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, DeploymentActionIdV1, DeploymentBindingsSetInputV1 } from '@happier-dev/protocol';
 type DeploymentEnvironmentGetResultV1 = ReturnType<typeof DeploymentEnvironmentGetResultV1Schema.parse>;
-import { readDeploymentTargetLinkArtifactV1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { readDeploymentTargetLinkForHost } from '../readTargetLinkForHost';
 import { isDeploymentEnvironmentBindingsOnlyUpdateV1, isEnvironmentSecretBindingManagedByBindingsWriterV1, readRetainedOperationalEnvironmentBindingGrantsV1, type DeploymentTargetLinkContentV1, type DeploymentTargetLinkHeaderV1, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
-import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
+import { readDeploymentEnvironmentContentForHost } from '../readEnvironmentForHost';
 import { machineSecretGrantSubjectKey, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
@@ -178,7 +179,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 // installation through the same seal owner. Content, captures and every other grant stay unchanged.
                 if (child || request.buildMachineId || request.environmentUpdate || !targetLinkId || !runtimeLink)
                     return refuse('deployment_invalid');
-                const opened = readDeploymentEnvironmentArtifactV1(loaded.environment, await open(loaded.environment.contentArtifactId));
+                const opened = readDeploymentEnvironmentContentForHost(loaded.environment, await open(loaded.environment.contentArtifactId), context);
                 if (!opened.ok) return refuseDeploymentArtifactRead(opened);
                 const backupBindings = opened.content.bindings.filter(binding => binding.purpose === 'backupDestination');
                 if (!backupBindings.length) return refuse('backup_required');
@@ -239,7 +240,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             const currentDocument = currentSettled.value;
             const candidateDocument = candidateSettled.value;
             const current = request.bindingContent ? { ok: true as const, content: request.bindingContent.currentContent }
-                : readDeploymentEnvironmentArtifactV1(loaded.environment, currentDocument);
+                : readDeploymentEnvironmentContentForHost(loaded.environment, currentDocument, context);
             if (!current.ok) return refuseDeploymentArtifactRead(current);
             const { telemetryCollector: _previousPin, ...unpinned } = current.content;
             const definition = current.content.definition;
@@ -261,7 +262,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                         railpack: definition.kind === 'repository' && definition.railpack !== undefined,
                         upgradeRetainedVariableRefs: !managedPlatformBindings,
                     }) } }
-                : readDeploymentEnvironmentArtifactV1(input, candidateDocument);
+                : readDeploymentEnvironmentContentForHost({ ...input, owner: loaded.environment.owner }, candidateDocument, context);
             if (!candidate.ok) return refuseDeploymentArtifactRead(candidate);
             if ('set' in input && input.eventsPublicKey !== undefined) {
                 if (input.eventsPublicKey === null) delete candidate.content.eventsPublicKey;
@@ -325,7 +326,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 if (readRetainedOperationalEnvironmentBindingGrantsV1({ previousBindings: current.content.bindings,
                     bindings: candidate.content.bindings, existingGrants: [], writer: 'variables' }) === null) return refuse('deployment_invalid');
                 if (platformLinkSettled.status === 'rejected') throw platformLinkSettled.reason;
-                const opened = readDeploymentTargetLinkArtifactV1(platformLink, platformLinkSettled.value);
+                const opened = readDeploymentTargetLinkForHost(platformLink, platformLinkSettled.value, context, loaded.environment.owner);
                 if (!opened.ok) return refuseDeploymentArtifactRead(opened);
                 const synchronized = await host.preparePlatformBindings({ input, environment: loaded, content: candidate.content,
                     previousContent: current.content, targetLink: platformLink, linkContent: opened.content, context,

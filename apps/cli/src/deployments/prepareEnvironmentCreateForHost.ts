@@ -12,8 +12,8 @@ import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/source
 import { DeploymentEnvironmentContentV1Schema, createOwnServerEnvironmentConfigurationV1, DeploymentOwnServerTargetLinkContentV1Schema,
     type DeploymentEnvironmentContentV1, type DeploymentNativeComposeOriginV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
-    DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
-    readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
 import { ArtifactEncryptionMaterialUnavailableError, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
@@ -147,7 +147,7 @@ export async function resolveEnvironmentCreatePreviewForHost(
                 }))));
             for (let index = 0; index < managedTargetLinks.length; index += 1) {
                 const targetLink = managedTargetLinks[index]!;
-                const opened = readDeploymentTargetLinkArtifactV1(targetLink, readArtifacts[index] ?? null);
+                const opened = readDeploymentTargetLinkForHost(targetLink, readArtifacts[index] ?? null, context, template.environment.owner);
                 if (!opened.ok) return refuseDeploymentArtifactRead(opened);
                 const provider = DeploymentTargetLinkProviderContentV1Schema.safeParse(opened.content);
                 if (!provider.success) return refuse('deployment_content_unavailable');

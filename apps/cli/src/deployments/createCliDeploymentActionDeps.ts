@@ -10,7 +10,7 @@ import { deploymentOutputValidationFailure } from './outputValidation';
 import { projectDeploymentException, readHomeStorageRefusal, refuseDeploymentArtifactRead } from './deploymentFailure';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListHttpResultV1Schema,
   type DeploymentEnvironmentListInputV1, DeploymentPreviewArtifactReadAdmissionsV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
+import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import axios from '@/api/client/credentialAxios';
@@ -546,7 +546,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         const open = params.openLinkArtifact;
         if (!open) return failure('client_required');
         const targetLinkCoordinates = await Promise.all(liveLinks.map(async link => {
-          const opened = readDeploymentTargetLinkArtifactV1(link, await open(link.contentArtifactId, context));
+          const opened = readDeploymentTargetLinkForHost(link, await open(link.contentArtifactId, context), context, detail.environment.owner);
           if (!opened.ok) return refuseDeploymentArtifactRead(opened);
           const { providerIdentity } = opened.content;
           if (!providerIdentity) return refuseDeploymentArtifactRead({ ok: false, error: 'deployment_content_unavailable',

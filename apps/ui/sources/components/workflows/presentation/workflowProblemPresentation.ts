@@ -25,6 +25,7 @@ import { formatExactTurnAutomationError } from '@/components/automations/automat
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { describeActionExecutionPrerequisite, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 /**
@@ -488,6 +489,9 @@ export function describeKnownWorkflowRunFailure(code: string): WorkflowProblemPr
     });
     if (code === SAVED_CONTENT_AUTHORSHIP_REQUIRED) return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'errors.workflowAuthorshipRequired',
+    });
+    if (code === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1) return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'errors.workflowTriggerTargetSaveRequired',
     });
     const cause = presentSessionStartupFailureCause(code) ?? describeActionExecutionPrerequisite(code)?.message;
     return cause ? { ...present(null, GENERIC_RUN_FAILURE), message: cause } : null;

@@ -6,7 +6,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
+import { readDeploymentTargetLinkForHost } from '../readTargetLinkForHost';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -335,7 +335,7 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
                 const settled = openedLinks.get(targetLink.id);
                 if (!settled) return { targetLink };
                 if (settled.status === 'rejected') throw settled.reason;
-                const content = readDeploymentTargetLinkArtifactV1(targetLink, settled.value);
+                const content = readDeploymentTargetLinkForHost(targetLink, settled.value, context, detail.environment.owner);
                 if (!content.ok) return refuse(content.error, undefined, content.failureCause);
                 return { targetLink, content: content.content };
             });

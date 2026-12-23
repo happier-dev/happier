@@ -2112,6 +2112,7 @@ function refuseWorkflowTriggerAdmission(reason: string, blockId?: string): Workf
 /** Resolves current source bytes through the existing Artifact/definition owner; E7 owns materialization. */
 export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
   target: TriggerTargetV1;
+  expectedOwner?: import('@happier-dev/protocol/artifacts/artifactOwnerV1').ArtifactOwnerV1;
   credentials: StoredCredentials;
   encryption: AvailableAutomationAccountEncryptionV1;
   event?: WorkflowTriggerEventIdentityV1;
@@ -2129,7 +2130,7 @@ export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
       ...artifactStore,
       // Trigger execution reads saved content. Artifact sharing owns recipient delivery.
       read: (id, options) => artifactStore.read(id, { ...options, prepareRecipients: false, allowHostedDeploymentRead: false,
-        ownerAuthorshipRecovery: 'workflow' }),
+        ownerAuthorshipRecovery: 'workflow', expectedOwner: params.expectedOwner }),
     },
   });
   return resolveWorkflowDefinitionRefV1(params.target.ref, {
@@ -2404,7 +2405,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const storedDefinition = AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(definitionContent);
       const target = readTriggerTargetV1({ workflowDefinitionId: frozen.success ? null : claim.workflowDefinitionId,
         scopeSessionId }, definitionContent);
-      if (!storedDefinition.success || target.kind !== 'available') return refuse('definition_payload', 'source_unavailable');
+      if (target.kind !== 'available') return refuse('definition_payload', target.code);
+      if (!storedDefinition.success) return refuse('definition_payload', 'source_unavailable');
       const actionEvidence = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'action'
         ? claim.automationCause.evidence : undefined;
       const storedWorkspace = storedDefinition.data.workspace;
@@ -2578,7 +2580,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           source = { kind: 'inline', definition: preview.definition };
         } else {
           source = accountEncryption ? await resolveWorkflowTriggerClaimSource({
-            target: target.target, credentials: params.execution.credentials, encryption: accountEncryption,
+            target: target.target, expectedOwner: target.expectedOwner, credentials: params.execution.credentials, encryption: accountEncryption,
             ...(pluginEventOccurrence ? { event: pluginEventOccurrence.event } : {}),
             ...(claim.signal ? { signal: claim.signal } : {}),
           }) : null;

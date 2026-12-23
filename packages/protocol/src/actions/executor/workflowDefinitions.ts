@@ -237,6 +237,8 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     }
     const definition = openDefinitionBody(artifact.body);
     return { definitionId, revision: artifact.revision, definition, metadata: parsedHeader.data.metadata, access: artifact.access,
+      ...(artifact.owner ? { owner: artifact.owner }
+        : artifact.ownerAccountId ? { owner: { kind: 'account' as const, accountId: artifact.ownerAccountId } } : {}),
       ...(artifact.provenance ? { savedBy: artifact.provenance.savedBy } : {}),
       ...(artifact.updatedAt === undefined ? {} : { savedAt: artifact.updatedAt }) };
   };
@@ -260,10 +262,10 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     }
   });
   // A write receipt describes committed root content; execution discovery is a read concern.
-  const receipt = (value: Awaited<ReturnType<typeof read>>) => ({ ...value,
+  const receipt = ({ owner: _owner, ...value }: Awaited<ReturnType<typeof read>>) => ({ ...value,
     destinations: deriveWorkflowDestinationsV1({ definition: value.definition }) });
   const get = async (input: WorkflowDefinitionRead, options?: Readonly<{ includeDestinations?: boolean }>) => {
-    const value = await read(input);
+    const { owner: _owner, ...value } = await read(input);
     const { definition, editability } = prepareEditableWorkflowDefinitionV1(value.definition);
     return { ...value, definition, ...(editability ? { editability } : {}),
       destinations: options?.includeDestinations === false ? deriveWorkflowDestinationsV1({ definition }) : await destinations(definition, input.signal ? { signal: input.signal } : {}) };
@@ -622,7 +624,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       if (input.schedule) {
         try {
           await saveWorkflowSchedule?.({ ...input.schedule, definitionId: input.definitionId,
-            definition: accepted.definition, metadata: accepted.metadata }, caller);
+            definition: accepted.definition, metadata: accepted.metadata, owner: input.owner }, caller);
         } catch (error) {
           if (!isConfirmedActionWriteRefusal(error)) throw error;
           const failure = normalizeWorkflowActionThrownError(error, undefined, false, 'workflow.definition.create');

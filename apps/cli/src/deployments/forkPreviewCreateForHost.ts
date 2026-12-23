@@ -13,8 +13,7 @@ import type { DeploymentDomainContentV1 } from '@happier-dev/protocol/deployment
 import { readHostAdmittedReviewedParentV1, readHostAdmittedReviewedRootV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
-import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
-import type { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
+import { readDeploymentEnvironmentContentForHost, type readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { preparePreviewForkEligibilityForHost } from './previewAdmissionForHost';
 import type { EnvironmentVariableBindingInputV1 } from '@happier-dev/protocol';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -23,7 +22,7 @@ import type { AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/prot
 
 const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
 type Storage = NonNullable<ActionExecutorDeps['deploymentAction']>;
-type Open = Parameters<typeof readDeploymentEnvironmentArtifactV1>[1];
+type Open = Parameters<typeof readDeploymentEnvironmentContentForHost>[1];
 /** Admission reads only the Environment header and content, from either detail projection. */
 type Environment = Pick<Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>, 'environment' | 'content'>;
 
@@ -40,7 +39,7 @@ export async function admitForkPreviewDeploymentForHost(input: Readonly<{
         || prepared.preview.templateEnvironmentId !== input.environment.environment.previewTemplateEnvironmentId
         || prepared.preview.pullRequestId !== input.environment.environment.previewPullRequestId
         || input.environment.environment.protection !== 'nonProduction') return refuse('credential_scope_denied');
-    const opened = readDeploymentEnvironmentArtifactV1(prepared, await open(prepared.contentArtifactId));
+    const opened = readDeploymentEnvironmentContentForHost(prepared, await open(prepared.contentArtifactId), input.context);
     if (!opened.ok) return refuseDeploymentArtifactRead(opened);
     if (opened.content.definition.kind !== 'repository' || !input.sha
         || opened.content.definition.ref !== input.sha

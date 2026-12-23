@@ -32,7 +32,8 @@ import { DeploymentDomainNativeSetupObservationV1Schema, DeploymentDomainPrepare
     type DeploymentDomainAddPreparedInputV1, type DeploymentDomainNativeSetupReviewV1, type DeploymentDomainPlacementV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { getDeploymentTargetLinkLineageV1, type DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
-import { readDeploymentDomainArtifactV1, readDeploymentEnvironmentArtifactV1,
+import { readDeploymentEnvironmentContentForHost } from '../../readEnvironmentForHost';
+import { readDeploymentDomainArtifactV1,
     type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import type { StoredCredentials } from '@/persistence';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -503,7 +504,8 @@ export function createOwnServerDomainContentWriter(host: Readonly<{
                 const reference = capture.environmentContent;
                 if (!reference) return refuse('deployment_content_unavailable');
                 const resource = await readResource(reference.contentArtifactId);
-                const opened = readDeploymentEnvironmentArtifactV1(reference, resource?.artifact ?? null);
+                const opened = readDeploymentEnvironmentContentForHost({ ...reference, environmentId: domain.environmentId },
+                    resource?.artifact ?? null, context);
                 if (!opened.ok) return refuseDeploymentArtifactRead(opened);
                 if (!resource) return refuse('deployment_content_unavailable');
                 const tunnels = opened.content.cloudflareTunnels ?? [];

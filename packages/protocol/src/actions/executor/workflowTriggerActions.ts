@@ -25,6 +25,7 @@ import {
   type AutomationObservationOnlyDefinitionV1, type AutomationStoredWorkflowDefinitionRecipeV2, type WorkflowTriggerContextV1,
 } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { isKeepGoingTriggerTargetV1, readTriggerTargetV1, type TriggerTargetV1 } from '../../workflows/triggers/triggerTargetV1.js';
+import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '../../artifacts/artifactListSelectionV1.js';
 import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
@@ -218,7 +219,7 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
   /** One authorized current-definition read supplies both execution content and display provenance. */
   resolveWorkflow: (ref: string, selection?: Readonly<{ project?: WorkflowProjectTargetV1; caller?: Caller }>) => Promise<Readonly<{
     definition: WorkflowDefinitionV1; revision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
-    savedBy?: WorkflowDefinitionSavedByV1; savedAt?: number;
+    savedBy?: WorkflowDefinitionSavedByV1; savedAt?: number; owner?: ArtifactOwnerV1;
   }>>;
   /** Optional batched current-definition read; list() prefers this for unique saved workflow refs. */
   resolveWorkflows?: (refs: readonly string[]) => Promise<ReadonlyMap<string, PromiseSettledResult<Readonly<{
@@ -297,6 +298,7 @@ export interface WorkflowTriggerActions {
   /** Called by definition Create with the accepted Artifact data. */
   saveWorkflowSchedule: (input: NonNullable<WorkflowDefinitionCreateRequestV1['schedule']> & Readonly<{
     definitionId: string; definition: WorkflowDefinitionV1; metadata: WorkflowDefinitionCreateRequestV1['metadata'];
+    owner?: ArtifactOwnerV1;
   }>, caller?: Caller) => Promise<void>;
   add: (raw: WorkflowTriggerAddRequestV1, caller?: Caller) => Promise<WorkflowTriggerWriteResult>;
   update: (raw: WorkflowTriggerUpdateRequestV1, caller?: Caller) => Promise<WorkflowTriggerWriteResult>;
@@ -649,7 +651,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       return deps.convertLegacy(row, caller);
     }
     const context = AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(await deps.openContext(row));
-    const target = readTriggerTargetV1(row, context.success ? context.data : null);
+    const target = readTriggerTargetV1(row, context.success ? context.data : null, { forEditing: true });
     if (!context.success || target.kind !== 'available') refuse('source_unavailable');
     const { hostedWorkflowSiteId } = row;
     const storedContext = context.data;
@@ -702,6 +704,15 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (!checked.valid) refuse('invalid_input', { code: 'invalid_trigger_target', issues: checked.issues });
     }
     return source;
+  };
+  const bindSavedTarget = (context: WorkflowTriggerContextV1, target: TriggerTargetV1, owner: ArtifactOwnerV1 | undefined) => {
+    if (target.kind === 'inline') {
+      delete context.workflowTarget;
+      return;
+    }
+    const expectedOwner = parseWorkflowDefinitionRefV1(target.ref)?.kind === 'artifact'
+      ? owner ?? refuse('source_unavailable') : null;
+    context.workflowTarget = { workflowDefinitionId: target.ref, owner: expectedOwner };
   };
   const cacheWorkflowSources = (resolveWorkflow: WorkflowTriggerActionsDependencies['resolveWorkflow']): typeof resolveWorkflow => {
     const pendingBySource = new Map<string, ReturnType<typeof resolveWorkflow>>();
@@ -807,6 +818,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   };
   const assertWrite = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1, targetProject: WorkflowProjectTargetV1 | undefined, caller?: Caller, sessionId?: string, creatingSession = false, runNow = false, admittedSession?: AdmittedSessionWrite, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites?: readonly TriggerWrite[], sessionContentPlacement?: WorkflowSessionContentPlacementV1, acceptedDefinition?: WorkflowDefinitionV1) => {
     const source = await assertTargetAccess(target, context, triggerEvents, triggerWrites, caller, targetProject, sessionContentPlacement, acceptedDefinition);
+    if (!acceptedDefinition && !runNow) bindSavedTarget(context, target, source.owner);
     const useScheduledRoleAgentDefaults = hasEnabledSchedule(triggerWrites);
     const managed = readManagedMachineTriggerAction(target);
     if (managed) {
@@ -1461,6 +1473,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const triggerId = input.saved?.triggerId ?? AutomationTriggerIdSchema.parse(deps.newId('trigger'));
       const context: WorkflowTriggerContextV1 = { ...(input.project ? { workspace: { directory: input.project.directory } } : {}),
         executionTarget: { kind: 'detached_run' } };
+      bindSavedTarget(context, { kind: 'workflow', ref: input.workflow }, source.owner);
       const projected = await readWorkflowTriggerActorConsentSteps({ definition: source.definition, context,
         placement: input, project, triggerId, resolveWorkflow, materializer: await deps.resolveMaterializer?.(project, caller) });
       context.actorConsent = { ...actorConsentMatching(input), agentSteps: projected.agentSteps, actionStepRefs: projected.actionStepRefs,
@@ -1765,7 +1778,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       return { sets };
     },
     saveWorkflowSchedule: async (
-      { definitionId, definition, metadata, project, triggers }: Parameters<WorkflowTriggerActions['saveWorkflowSchedule']>[0],
+      { definitionId, definition, metadata, owner, project, triggers }: Parameters<WorkflowTriggerActions['saveWorkflowSchedule']>[0],
       caller?: Caller,
     ) => {
       const target = { kind: 'workflow' as const, ref: definitionId };
@@ -1774,6 +1787,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         target, targetProject, caller);
       await assertWrite(target, context, targetProject, caller, undefined, false, false, undefined,
         undefined, triggers, undefined, definition);
+      const accountId = caller?.runtimeAccountId ?? deps.nativeAccount?.accountId;
+      bindSavedTarget(context, target, owner ?? (accountId ? { kind: 'account', accountId } : undefined));
       // Both owners already admit stable caller-supplied creation identities.
       await createTriggerSet({ automationId: definitionId, workflowDefinitionId: definitionId, scopeSessionId: null,
         name: metadata.title, description: metadata.description ?? null, enabled: true,
@@ -2095,6 +2110,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         && !current.context.actionApprovals?.some(approval => input.triggerId === undefined
           || approval.triggerId === input.triggerId || disabledSiblings.has(approval.triggerId))
         && Object.keys(contextPatch).length === 0 && approvalProfileChoice === undefined
+        && (current.target.kind === 'inline' || current.context.workflowTarget !== undefined)
         && nextTarget === undefined && nextProject === undefined && deployment === undefined
         && actionApproval === undefined && registrationRepository === undefined && cloudGrowth === undefined) {
         let prepared: PreparedTriggerProjection;

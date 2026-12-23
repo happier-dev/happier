@@ -20,6 +20,8 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { createResourceDataKey, openResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { readDeploymentTargetLinkForHost } from '@/deployments/readTargetLinkForHost';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createArtifactOwnerRecipientFixture } from './accountArtifactStore.testkit';
 import { createCredentialedAccountArtifactStore } from './accountArtifactStore';
 
@@ -47,7 +49,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain', paired = false) 
   let writes = 0;
   let storedWrites = 0;
   let migrationRequired = false;
-  let created: { id: string; dataEncryptionKey: string; provenanceDataEncryptionKey?: string } | undefined;
+  let created: { id: string; header: string; body: string; dataEncryptionKey: string; provenanceDataEncryptionKey?: string } | undefined;
   app.addHook('onRequest', async request => { if (request.method === 'POST') writes++; });
   // The genuine HTTP boundary mirrors the server's terminal transaction refusal;
   // server owner suites separately prove the Account-mode storage decision.
@@ -281,6 +283,28 @@ it('seals an executable archive as authored by the publishing Account', async ()
     .toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
   await expect(f.run(() => f.store.openStoredEnvelope(envelope, { requireAccountAuthorship: true })))
     .resolves.toEqual({ ...content, authoredBy: 'account' });
+});
+
+it('opens a saved personal deployment target link automatically after sealing with the authoring Account root', async () => {
+  const f = await fixture('e2ee');
+  const header = { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Target link' };
+  const ref = { contentArtifactId: f.stored.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+  const open = async (sealAsOwner?: false) => {
+    await f.run(() => f.store.create({ artifactId: ref.contentArtifactId, header, body: '{}', sealAsOwner }));
+    const created = f.created();
+    if (!created) throw new Error('Expected stored target link');
+    Object.assign(f.stored, created, { kindHint: header.kind });
+    return await f.run(() => f.store.read(ref.contentArtifactId, { prepareRecipients: false }));
+  };
+  const older = await open(false);
+  expect(readDeploymentTargetLinkForHost(ref, older, { authority: 'present_user' })).toMatchObject({ ok: true });
+  expect(() => readDeploymentTargetLinkForHost(ref, older, { authority: 'account_automation' }))
+    .toThrow(expect.objectContaining({ code: 'saved_content_authorship_required' }));
+  const saved = await open();
+  expect(readEncryptedDataKeyEnvelopeV1Base64Tag(f.created()?.dataEncryptionKey ?? '')).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+  expect(readDeploymentTargetLinkForHost(ref, saved, { authority: 'account_automation' })).toMatchObject({ ok: true });
+  await expect(f.run(() => f.store.read(ref.contentArtifactId, { prepareRecipients: false,
+    expectedOwner: { kind: 'account', accountId: 'another-account' } }))).resolves.toBeNull();
 });
 
 it('keeps an older encrypted archive readable but requires authorship for execution', async () => {

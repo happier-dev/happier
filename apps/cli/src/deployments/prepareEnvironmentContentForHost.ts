@@ -13,7 +13,6 @@ import type { ActionExecutorContext, DeploymentActionIdV1, DeploymentEnvironment
     DeploymentEnvironmentUpdateInputV1 } from '@happier-dev/protocol';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveDeploymentStoredDefinitionRevisionV1, applyOwnServerEnvironmentConfigurationPatchV1, reconcileDeploymentRemovedDataServicesV1, type DeploymentEnvironmentDefinitionV1, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
-import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
@@ -22,7 +21,7 @@ import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeD
 import { admitPreviewEnvironmentForHost, prepareProposedPreviewForkEligibilityForHost,
     readAdmittedPreviewForkEligibilityForHost, refusePreviewForkEligibilityForHost } from './previewAdmissionForHost';
 import type { DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
+import { readDeploymentEnvironmentContentForHost, readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
 import { projectDeploymentException, projectDeploymentFailure, readHomeStorageRefusal } from './deploymentFailure';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -96,7 +95,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 return loaded;
             };
             const artifact = await open(request.input.contentArtifactId);
-            let candidate = readDeploymentEnvironmentArtifactV1(request.input, artifact);
+            let candidate = readDeploymentEnvironmentContentForHost(request.input, artifact, request.context);
             if (!candidate.ok) return projectDeploymentFailure(candidate.error, candidate);
             // Create cannot bypass the existing binding and backup update writers,
             // including in E2EE mode where the server cannot inspect these leaves.
@@ -136,8 +135,8 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     && request.input.contentHeaderVersion === loaded.environment.contentHeaderVersion
                     && request.input.contentBodyVersion === loaded.environment.contentBodyVersion;
                 const previous = currentReference ? candidate
-                    : readDeploymentEnvironmentArtifactV1(loaded.environment, loaded.environment.contentArtifactId === request.input.contentArtifactId
-                        ? artifact : await open(loaded.environment.contentArtifactId));
+                    : readDeploymentEnvironmentContentForHost(loaded.environment, loaded.environment.contentArtifactId === request.input.contentArtifactId
+                        ? artifact : await open(loaded.environment.contentArtifactId), request.context);
                 if (!previous.ok) return projectDeploymentFailure(previous.error, previous);
                 currentContent = previous.content;
                 previousDefinition = previous.content.definition;

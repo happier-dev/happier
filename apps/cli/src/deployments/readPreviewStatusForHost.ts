@@ -7,7 +7,6 @@ import {
     selectDeploymentEnvironmentListPreviewHeadsV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
-    readDeploymentEnvironmentArtifactV1,
     type DeploymentArtifactDocumentV1,
 } from '@happier-dev/deployments';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
@@ -15,7 +14,7 @@ import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { readDeploymentDomainArtifactV1, readDeploymentDomainServingUrlV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { z } from 'zod/mini';
-import type { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
+import { readDeploymentEnvironmentContentForHost, type readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { openDeploymentReceiptForHost } from './readReceiptForHost';
 
 type Receipt = Extract<z.infer<typeof DeploymentReceiptGetResultV1Schema>, { ok: true }>;
@@ -132,7 +131,7 @@ export async function readDeploymentEnvironmentListPreviewHeadsForHost(
     }
     const servingDeployments = [...page.servingDeployments];
     for (const { servingIndex, child, serving } of eligible) {
-        const envContent = readDeploymentEnvironmentArtifactV1(child, documentsById.get(child.contentArtifactId) ?? null);
+        const envContent = readDeploymentEnvironmentContentForHost(child, documentsById.get(child.contentArtifactId) ?? null, context);
         if (!envContent.ok) return refuseDeploymentArtifactRead(envContent);
         const preview = envContent.content.previewProvenance;
         if (!preview || child.previewTemplateEnvironmentId !== preview.templateEnvironmentId

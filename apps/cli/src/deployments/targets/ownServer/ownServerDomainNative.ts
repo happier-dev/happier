@@ -19,9 +19,10 @@ import type { ActionExecutorContext, DeploymentDomainChildRpcV1, DeploymentDomai
 import type { DeploymentDomainDnsChildRpcV1, DeploymentDomainReviewChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { isDeploymentDomainAddActionIdV1, isDeploymentDomainRemoveActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createActionExecuteFailureError, readActionFailureCauseV1, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
+import { readDeploymentTargetLinkForHost } from '../../readTargetLinkForHost';
 import { environmentSecretBindingIdentityV1, type DeploymentEnvironmentDetailV1, type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
-import { readDeploymentDomainArtifactV1, readDeploymentEnvironmentArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
+import { readDeploymentDomainArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
+import { readDeploymentEnvironmentContentForHost } from '../../readEnvironmentForHost';
 import { ApiClient } from '@/api/api';
 import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -280,11 +281,11 @@ export function createOwnServerDomainNative(host: Readonly<{
             // fresh Source ACL, mutable head reference or target membership.
             const { environmentContent: environmentRef, targetLinkContent: linkRef } = job.capture;
             if (!environmentRef || !linkRef || !job.topology) return refuse('target_mismatch');
-            const environment = readDeploymentEnvironmentArtifactV1(environmentRef,
-                prefetched ? unwrapSettled(prefetched[1]!) : await host.open(environmentRef.contentArtifactId, context));
+            const environment = readDeploymentEnvironmentContentForHost({ ...environmentRef, environmentId: job.input.environmentId },
+                prefetched ? unwrapSettled(prefetched[1]!) : await host.open(environmentRef.contentArtifactId, context), context);
             if (!environment.ok) return refuse(environment.error, undefined, environment.failureCause);
-            const link = readDeploymentTargetLinkArtifactV1(linkRef,
-                prefetched ? unwrapSettled(prefetched[2]!) : await host.open(linkRef.contentArtifactId, context));
+            const link = readDeploymentTargetLinkForHost(linkRef,
+                prefetched ? unwrapSettled(prefetched[2]!) : await host.open(linkRef.contentArtifactId, context), context);
             if (!link.ok) return refuse(link.error, undefined, link.failureCause);
             environmentContent = environment.content;
             members = job.topology.members.map(member => ({ ...member, state: 'active' }));

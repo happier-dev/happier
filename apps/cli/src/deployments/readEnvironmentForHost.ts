@@ -12,6 +12,25 @@ import type { AccountArtifact } from '@/api/artifacts/accountArtifactStore';
 
 type OpenedEnvironmentArtifact = DeploymentArtifactDocumentV1 & Pick<AccountArtifact, 'authoredBy' | 'encryptionMode'>
     & Partial<Pick<AccountArtifact, 'access'>> & Readonly<{ finishDeviceUpdate?: true }>;
+type EnvironmentReference = Parameters<typeof readDeploymentEnvironmentArtifactV1>[0] & Readonly<{
+    id?: string;
+    environmentId?: string;
+    preparedEnvironmentId?: string;
+    owner?: DeploymentEnvironmentDetailV1['environment']['owner'];
+}>;
+
+/** The content reader checks the bytes returned by this open, including batched and retained reads. */
+export function readDeploymentEnvironmentContentForHost(reference: EnvironmentReference, opened: OpenedEnvironmentArtifact | null,
+    context: Pick<ActionExecutorContext, 'authority'>) {
+    const result = readDeploymentEnvironmentArtifactV1(reference, opened);
+    if (result.ok && context.authority === 'account_automation' && reference.owner?.kind !== 'team'
+        && opened?.encryptionMode === 'e2ee' && opened.access === 'owner') {
+        const selectedId = reference.environmentId ?? reference.preparedEnvironmentId ?? reference.id;
+        const bound = selectedId !== undefined && opened.header.environmentId === selectedId;
+        requireSavedContentAuthorship(bound ? opened.authoredBy : undefined, 'environment', opened.finishDeviceUpdate);
+    }
+    return result;
+}
 
 /** Environment detail whose private content artifact has been opened and verified non-null. */
 export type OpenedDeploymentEnvironmentDetailV1<
@@ -57,13 +76,8 @@ export async function readDeploymentEnvironmentForHost(
         throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' });
     }
     const opened = await host.open(detail.environment.contentArtifactId, request.context);
-    const content = readDeploymentEnvironmentArtifactV1(detail.environment, opened);
+    const content = readDeploymentEnvironmentContentForHost(detail.environment, opened, request.context);
     if (!content.ok) return refuseDeploymentArtifactRead(content);
-    if (request.context.authority === 'account_automation' && detail.environment.owner.kind === 'account'
-        && opened?.encryptionMode === 'e2ee' && opened.access === 'owner') {
-        requireSavedContentAuthorship(opened.header.environmentId === request.environmentId ? opened.authoredBy : undefined,
-            'environment', opened.finishDeviceUpdate);
-    }
     await host.assertCurrent(request.context);
     const backup = content.content.backup;
     const backupTarget = request.backupPolicy && backup && !('notNeeded' in backup)

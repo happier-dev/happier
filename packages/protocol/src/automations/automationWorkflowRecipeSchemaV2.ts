@@ -13,6 +13,8 @@ import {
 } from '../workflows/workflowDefinitionV1.js';
 import { WorkflowDefinitionV1Schema, WorkflowStepSchema } from '../workflows/workflowV1.js';
 import { WorkflowVisibleTeamIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflows/workflowDefinitionRefV1.js';
+import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { AutomationActionTriggerSchema } from './automationActionTriggerV1.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { SessionPlacementSelectionV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
@@ -150,6 +152,11 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
     sessionPlacement: z.optional(SessionPlacementSelectionV1Schema),
   })),
   inlineDefinition: zMini.optional(WorkflowDefinitionV1Schema),
+  /** Named target selected when this Trigger was saved. Catalog entries have no Artifact owner. */
+  workflowTarget: z.optional(z.strictObject({
+    workflowDefinitionId: WorkflowAutomationDefinitionRefV1StringSchema,
+    owner: z.nullable(ArtifactOwnerV1Schema),
+  })),
   deploymentTriggers: z.optional(z.array(AutomationDeploymentTriggerV1Schema)),
   /** Host-produced person consent; never an authored trigger operand. */
   actionApprovals: z.optional(z.array(z.strictObject({

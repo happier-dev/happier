@@ -29,7 +29,7 @@ import type { StoredCredentials } from '@/persistence';
 import { DeploymentPendingDeployIntentV1Schema, DeploymentPendingDeployStoredIntentV1Schema, DeploymentPendingDeployV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { DeploymentPendingDeployIntentV1 } from '@happier-dev/protocol';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
-import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
+import { readDeploymentEnvironmentContentForHost } from './readEnvironmentForHost';
 import type { AccountArtifact, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { ActionOperationCancellation, ActionOperationCancellationContext } from '@/daemon/actionOperations/actionOperationTypes';
 import { DEFAULT_DEPLOYMENT_ON_FAILURE_V1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -40,10 +40,10 @@ const resourceBinding = (environment: DeploymentEnvironmentHeaderV1) => ({ artif
     expectedRevision: { headerVersion: environment.contentHeaderVersion, bodyVersion: environment.contentBodyVersion } });
 
 async function readPendingResource(environment: DeploymentEnvironmentHeaderV1,
-    read: (artifactId: string) => Promise<Resource | null>) {
+    read: (artifactId: string) => Promise<Resource | null>, context: ActionExecutorContext) {
     const resource = await read(environment.contentArtifactId);
     if (!resource) return refuse('deployment_content_unavailable');
-    const opened = readDeploymentEnvironmentArtifactV1(environment, resource.artifact);
+    const opened = readDeploymentEnvironmentContentForHost(environment, resource.artifact, context);
     if (!opened.ok) return refuseDeploymentArtifactRead(opened);
     return resource;
 }
@@ -51,8 +51,9 @@ async function readPendingResource(environment: DeploymentEnvironmentHeaderV1,
 /** Open the explicit envelope with the exact owning Environment resource key. */
 export async function readPendingDeploymentIntentForHost(request: Readonly<{
     environment: DeploymentEnvironmentHeaderV1; pendingDeploy: import('@happier-dev/protocol').DeploymentPendingDeployV1;
+    context: ActionExecutorContext;
 }>, host: Readonly<{ readResource(artifactId: string): Promise<Resource | null> }>): Promise<DeploymentPendingDeployIntentV1> {
-    const resource = await readPendingResource(request.environment, host.readResource);
+    const resource = await readPendingResource(request.environment, host.readResource, request.context);
     const intent = DeploymentPendingDeployStoredIntentV1Schema.safeParse(resource.openAssociatedContent({
         ...resourceBinding(request.environment), content: request.pendingDeploy }));
     return intent.success ? intent.data : refuse('deployment_content_unavailable');
@@ -73,13 +74,13 @@ export async function preparePendingDeploymentForHost(request: Readonly<{
     if (!operation || operation.actionId !== 'deployments.deploy') return refuse('operation_unavailable');
     await host.assertCurrent();
     const current = await host.readEnvironment();
-    return validatePendingDeploymentInputForHost({ input, current, operationId: operation.operationId }, host);
+    return validatePendingDeploymentInputForHost({ input, current, operationId: operation.operationId, context }, host);
 }
 
 /** The active invocation and cold re-admission validate the same opened intent
  * and candidate before either may spend or restore its operation identity. */
 export async function validatePendingDeploymentInputForHost(request: Readonly<{
-    input: DeploymentDeployInputV1; current: EnvironmentMetadata; operationId: string;
+    input: DeploymentDeployInputV1; current: EnvironmentMetadata; operationId: string; context: ActionExecutorContext;
 }>, host: Readonly<{
     readResource(artifactId: string): Promise<Resource | null>;
     open(artifactId: string): Promise<AccountArtifact | null>;
@@ -90,7 +91,7 @@ export async function validatePendingDeploymentInputForHost(request: Readonly<{
     if (environment.id !== input.environmentId || !environment.capabilities.deploy) return refuse('deployment_access_denied');
     const [openedCandidate, loadedResource] = await Promise.allSettled([
         host.open(input.contentArtifactId),
-        readPendingResource(environment, host.readResource),
+        readPendingResource(environment, host.readResource, request.context),
     ]);
     if (openedCandidate.status === 'rejected') throw openedCandidate.reason;
     const candidate = readDeploymentReceiptArtifactV1(input, openedCandidate.value);

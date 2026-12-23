@@ -4,7 +4,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentObservationGetInputV1Schema,
     DeploymentObservationGetResultV1Schema, DeploymentReceiptGetResultV1Schema,
     hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
+import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
 import { type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import type { z } from 'zod/mini';
 import { openDeploymentReceiptForHost } from './readReceiptForHost';
@@ -60,7 +60,7 @@ export async function readDeploymentObservationForHost(
             reason => ({ status: 'rejected' as const, reason }),
         )];
     if (linkOutcome?.status === 'rejected') throw linkOutcome.reason;
-    const link = readDeploymentTargetLinkArtifactV1(targetLink, linkOutcome?.value ?? null);
+    const link = readDeploymentTargetLinkForHost(targetLink, linkOutcome?.value ?? null, context);
     if (!link.ok) return link;
     if (!link.content.credentialPrincipal) return { ok: false, error: 'deployment_content_unavailable' };
     const opened = receipt && await openDeploymentReceiptForHost(receipt, context, {

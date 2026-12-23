@@ -61,6 +61,7 @@ import { createSavedHealthTransitionSourceInstanceIdV1 } from '../../deployments
 
 import type { ArtifactRevisionProvenanceV1, ArtifactSavedByV1 } from '../../artifacts/artifactBinaryV1.js';
 import { createNightlyBackupsWorkflowV1 } from '../../workflows/builtins/backupExamples.js';
+import { readTriggerTargetV1 } from '../../workflows/triggers/triggerTargetV1.js';
 import { prepareActionCompletionV1 } from '../actionCompletion.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { normalizePluginJsonSchema } from '../../plugins/actions/protocolComposableSchema.js';
@@ -96,7 +97,7 @@ it('arms a Project schedule on definition creation, preserving Home refusal and 
     schedule: { project, triggers: [{ triggerId, trigger }] },
   });
   const { deps, rows } = fixture();
-  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const caller = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner', actionCaller: { kind: 'host' } } as const;
   const refusal = Object.assign(new Error('Home schedule conflicts with an existing create'), { code: 'automation_create_conflict', status: 409 });
   let homeFailure = true;
   let incumbent: AutomationDefinitionDetail | undefined;
@@ -716,7 +717,7 @@ function fixture(savedDefinition = definition) {
       retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }),
     resolveRunSource: async () => ({ terminal: true }),
     resolveWorkflow: async (ref) => {
-      const source = await resolveWorkflowDefinitionRefV1(ref, { readArtifact: (definitionId) => definitions.get({ definitionId }) });
+      const source = await resolveWorkflowDefinitionRefV1(ref, { readArtifact: (definitionId) => definitions.read({ definitionId }) });
       if (!source) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
       return source;
     },
@@ -1858,6 +1859,28 @@ describe('trigger source display provenance', () => {
 });
 
 describe('person-saved exact-input trigger consent', () => {
+  it('binds a retained named target on an explicit Trigger save', async () => {
+    const f = fixture();
+    const saved = await f.actions.add({ workflow, project, trigger });
+    const row = f.rows.get(saved.set.automationId)!;
+    const recipe = row.executionRecipe;
+    if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain Trigger fixture');
+    const { workflowTarget: _binding, ...context } = recipe.workflow.v;
+    f.rows.set(row.id, { ...row, executionRecipe: { ...recipe, workflow: { t: 'plain', v: context } } });
+
+    expect(readTriggerTargetV1(row, context)).toMatchObject({ code: 'workflow_trigger_target_save_required' });
+    await f.actions.update({ automationId: row.id, triggerId: saved.triggerId, expectedRevision: row.templateVersion,
+      patch: { enabled: true } });
+
+    const updated = f.rows.get(row.id)!;
+    const stored = updated.executionRecipe;
+    if (stored?.v !== 2 || stored.workflow.t !== 'plain') throw new Error('Expected the saved Trigger');
+    expect(readTriggerTargetV1(updated, stored.workflow.v)).toMatchObject({
+      kind: 'available', target: { kind: 'workflow', ref: workflow },
+      expectedOwner: { kind: 'account', accountId: 'owner' },
+    });
+  });
+
   it('retains an inherited trigger profile through deferred review by a person with another profile', async () => {
     const f = fixture();
     let approval: ApprovalRequest | null = null;

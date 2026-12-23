@@ -11,6 +11,7 @@ import axios from '@/api/client/credentialAxios';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { prepareCrewArtifactUpdateV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import type { ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { sameArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { artifactAccessUrl as accessUrl, requireArtifactAccessResponse as requireAccessResponse,
   reportArtifactTemplateAcceptedVersion } from './artifactAccessHttp';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
@@ -38,7 +39,7 @@ import { type UsageNoticeArtifactHeaderV1,
   type ServiceHealthNoticeNotificationV1, type AccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1,
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1,
   isHostedDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { createResourceDataKey, hasResourceContentRoot, openResourceDataKey, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient,
@@ -1220,8 +1221,18 @@ export function createAccountArtifactStore(params: Readonly<{
     if (!parsed.success || parsed.data.bodyVersion !== bodyVersion) throw new ArtifactEncryptionMaterialUnavailableError();
     return parsed.data;
   };
-  type ReadOptions = Parameters<typeof projectStoredArtifact>[1] & Readonly<{ ownerOnly?: boolean; bodyVersion?: number }>;
-  const canReadStoredArtifact = (stored: StoredArtifact, options?: ReadOptions) => !options?.ownerOnly || stored.access === 'owner';
+  type ReadOptions = Parameters<typeof projectStoredArtifact>[1] & Readonly<{
+    ownerOnly?: boolean; bodyVersion?: number; expectedOwner?: ArtifactOwnerV1;
+  }>;
+  const canReadStoredArtifact = (stored: StoredArtifact, options?: ReadOptions) => {
+    if (options?.ownerOnly && stored.access !== 'owner') return false;
+    const expected = options?.expectedOwner;
+    if (!expected) return true;
+    const actual = stored.owner ?? (stored.ownerAccountId ? { kind: 'account' as const, accountId: stored.ownerAccountId } : undefined);
+    if (!actual || !sameArtifactOwnerV1(expected, actual)) return false;
+    const expectedOwnArtifact = expected.kind === 'account' && expected.accountId === contentAccountId;
+    return expectedOwnArtifact === (stored.access === 'owner');
+  };
   const selectArtifactRevision = async (artifactId: string, options?: ReadOptions & Readonly<{
     headerVersion?: number; minimumHeaderVersion?: number;
   }>): Promise<StoredArtifact | null> => {
@@ -1827,7 +1838,7 @@ export function createAccountArtifactStore(params: Readonly<{
         purpose: resolveArtifactDataKeyPurposeV1(input.header.kind),
         sealAsOwner: input.sealAsOwner !== false
           && (!input.owner || (input.owner.kind === 'account' && input.owner.accountId === contentAccountId)) && (input.header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1
-          || input.header.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1),
+          || input.header.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 || input.header.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1),
         readAccountRecipient: readCreateOwnerSealRecipient });
     let artifactId: string;
     let idScope = input.idScope;

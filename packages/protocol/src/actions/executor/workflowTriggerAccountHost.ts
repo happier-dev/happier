@@ -375,7 +375,7 @@ export async function backfillAutomationManagedTargetsV1(params: WorkflowCodecPa
         const workflow = row.executionRecipe.workflow;
         const context = await withRetainedAccountHistory(readHistory => openRetainedAccountDefinition(readHistory, openedEncryption,
           history => AutomationStoredWorkflowDefinitionV2ReadSchema.parse(openWorkflowEnvelope(workflow, openedEncryption, history))));
-        if (readTriggerTargetV1(row, context).kind !== 'available') unavailable('source_unavailable');
+        if (readTriggerTargetV1(row, context, { forEditing: true }).kind !== 'available') unavailable('source_unavailable');
         const sameAuthority = (current: AdmittedAutomationAccountEncryptionV1) => {
           assertCurrent();
           assertSameAccountEncryption(openedEncryption, current);

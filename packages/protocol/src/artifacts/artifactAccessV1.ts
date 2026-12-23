@@ -232,7 +232,7 @@ export const ArtifactCreateHttpResponseV1Schema = lazyZodSchema(() => z.extend(A
 }));
 
 /** Keep the two-arm owner identity structural; JSON serialization is not an identity rule. */
-function sameArtifactOwnerV1(left: ArtifactOwnerV1, right: ArtifactOwnerV1): boolean {
+export function sameArtifactOwnerV1(left: ArtifactOwnerV1, right: ArtifactOwnerV1): boolean {
   if (left.kind === 'account') return right.kind === 'account' && left.accountId === right.accountId;
   return right.kind === 'team' && left.teamId === right.teamId;
 }

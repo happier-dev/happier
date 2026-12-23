@@ -5316,7 +5316,8 @@ describe('production workflow coordinator', () => {
           run: { id: runId, automationId: 'automation-1', attempt: 3, leaseExpiresAt: Date.now() + 120_000,
             revision: 4, recipeKind: 'workflow-v2', triggerId: null, cause: { kind: 'manual', invokedAt: 1 },
             causeWorkDepth: 0, resultDelivery: { kind: 'none' }, executionInputEnvelope: JSON.stringify({ t: 'plain', v: {
-              ...(fault === 'workflow_http_500' ? {} : { inlineDefinition: { version: 1, inputs: [],
+              ...(fault === 'workflow_http_500' ? { workflowTarget: { workflowDefinitionId: runId,
+                owner: { kind: 'account', accountId } } } : { inlineDefinition: { version: 1, inputs: [],
                 defaults: nested ? {} : { roleId: roleId },
                 blocks: nested ? [{ kind: 'workflow', id: 'nested', workflowRef: runId, input: {} }] : [onlyStep] } }),
               workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },

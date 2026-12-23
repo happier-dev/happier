@@ -805,7 +805,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         resolveWorkflow: async (ref) => {
             const resolved = await resolveWorkflowDefinitionRefV1(ref, {
                 readPluginWorkflows: definitions.readPluginWorkflows,
-                readArtifact: (definitionId, signal) => definitions.get({ definitionId, ...(signal ? { signal } : {}) }),
+                readArtifact: (definitionId, signal) => definitions.read({ definitionId, ...(signal ? { signal } : {}) }),
             });
             if (!resolved) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
             return resolved;

@@ -134,6 +134,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
                 input,
                 current: { ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(r => r.targetLink) },
                 operationId: 'op-1',
+                context: { authority: 'present_user' },
             },
             {
                 async open() {
