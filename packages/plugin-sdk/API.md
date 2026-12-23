@@ -1219,6 +1219,7 @@
 | `./agents/runtime` | `AgentConnectedAccountSwitchContinuityV1` | type | daemon |
 | `./agents/runtime` | `AgentConnectedAccountSwitchTransitionV1` | type | daemon |
 | `./agents/runtime` | `AgentConnectedAccountTransitionVerificationResultV1` | type | daemon |
+| `./agents/runtime` | `AgentConversationOpener` | type | daemon |
 | `./agents/runtime` | `AgentDaemonResolvedToolV1` | type | daemon |
 | `./agents/runtime` | `AgentDaemonRunToolResultV1` | type | daemon |
 | `./agents/runtime` | `AgentDaemonSpawnConnectedServiceBindingV1` | type | daemon |
@@ -1612,6 +1613,7 @@
 | `./agents/runtime` | `projectAgentSessionModelsSnapshot` | value | daemon |
 | `./agents/runtime` | `projectAgentSessionRollbackReceipt` | value | any |
 | `./agents/runtime` | `publishAgentSessionInputCustody` | value | daemon |
+| `./agents/runtime` | `readAgentExecutionRunConversationFactory` | value | daemon |
 | `./agents/runtime` | `readAgentInputImageReferences` | value | any |
 | `./agents/runtime` | `readAgentSessionRuntimeRetryAttempt` | value | daemon |
 | `./agents/runtime` | `readAgentStartupFailureCode` | value | daemon |

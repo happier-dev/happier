@@ -1692,6 +1692,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/machines/machineServiceWatchesV1': () => import('../../machines/machineServiceWatchesV1.js'),
     '@happier-dev/protocol/machines/machineSpawnReadinessV1': () => import('../../machines/machineSpawnReadinessV1.js'),
     '@happier-dev/protocol/machines/machineStoredContent': () => import('../../machines/machineStoredContent.js'),
+    '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1': () => import('../../machines/machineTargetNotCurrentReasonV1.js'),
     '@happier-dev/protocol/machines/machineWorkSummaryV1': () => import('../../machines/machineWorkSummaryV1.js'),
     '@happier-dev/protocol/machines/maintenanceWindowV1': () => import('../../machines/maintenanceWindowV1.js'),
     '@happier-dev/protocol/machines/managed/acquireActionIdV1': () => import('../../machines/managed/acquireActionIdV1.js'),

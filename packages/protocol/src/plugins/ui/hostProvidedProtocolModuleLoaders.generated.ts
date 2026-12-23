@@ -1691,6 +1691,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/machines/machineServiceWatchesV1': () => require('@happier-dev/protocol/machines/machineServiceWatchesV1'),
     '@happier-dev/protocol/machines/machineSpawnReadinessV1': () => require('@happier-dev/protocol/machines/machineSpawnReadinessV1'),
     '@happier-dev/protocol/machines/machineStoredContent': () => require('@happier-dev/protocol/machines/machineStoredContent'),
+    '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1': () => require('@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1'),
     '@happier-dev/protocol/machines/machineWorkSummaryV1': () => require('@happier-dev/protocol/machines/machineWorkSummaryV1'),
     '@happier-dev/protocol/machines/maintenanceWindowV1': () => require('@happier-dev/protocol/machines/maintenanceWindowV1'),
     '@happier-dev/protocol/machines/managed/acquireActionIdV1': () => require('@happier-dev/protocol/machines/managed/acquireActionIdV1'),

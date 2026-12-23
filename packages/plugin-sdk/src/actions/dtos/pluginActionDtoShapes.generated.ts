@@ -5700,6 +5700,9 @@ export type ActionDtoShape_165fae10d981caed = [
         allowPrivateNetwork?: boolean | undefined;
     }
 ][0];
+export type ActionDtoShape_165ffa88826ec446 = [
+    undefined | ActionDtoShape_792e9d7af8f8c0b2
+][0];
 export type ActionDtoShape_1669cc49dc63ac01 = [
     {
         kind: 'uncertain';
@@ -29387,6 +29390,12 @@ export type ActionDtoShape_79289d3a8e512ca2 = [
         op: 'eq';
         path: string;
         value: boolean | null | number | string;
+    }
+][0];
+export type ActionDtoShape_792e9d7af8f8c0b2 = [
+    {
+        workflowDefinitionId: string;
+        owner: ActionDtoShape_4506e2095c01f5e9;
     }
 ][0];
 export type ActionDtoShape_79363a0d0cdea17f = [
