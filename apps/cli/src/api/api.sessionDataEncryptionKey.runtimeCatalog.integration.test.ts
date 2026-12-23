@@ -207,8 +207,11 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
         await writeStoredCredentialsForServerId(testHome.serverId, { token, encryption: { type: 'dataKey', publicKey, machineKey: secret } });
         const predecessor = await readStoredCredentialsForServerId(testHome.serverId);
         if (!predecessor) throw new Error('Expected installed predecessor credentials');
-        api = await ApiClient.create(predecessor);
         expect(await commitMachineContentRootToCredentials(testHome.serverId, predecessor, contentRoot)).toBe(true);
+        // The computer that received the key only saves it. A fresh daemon starts with it.
+        const upgraded = await readStoredCredentialsForServerId(testHome.serverId);
+        if (!upgraded) throw new Error('Expected upgraded Machine credentials');
+        api = await ApiClient.create(upgraded);
       } else if (kind === 'rotated requester') {
         api = await ApiClient.create({ token, encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32) } });
       } else if (unrotatedRequester) {
