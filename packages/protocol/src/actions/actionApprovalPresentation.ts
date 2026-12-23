@@ -894,7 +894,9 @@ function appendApprovalStructuredEntries(
     appendApprovalStructuredMembers(value, depth + 1, output, widgetStructure, references);
     return;
   }
-  const principal = !widgetStructure ? readApprovalPrincipalReference(value) ?? readApprovalEngineReference(value) : undefined;
+  // Beside other members, an Agent and its model still read by name.
+  const named = key === 'agentTarget' ? readApprovalAgentReference(value) : key === 'modelSelection' ? readApprovalModelReference(value) : undefined;
+  const principal = !widgetStructure ? readApprovalPrincipalReference(value) ?? readApprovalEngineReference(value) ?? named : undefined;
   if (principal) {
     output.push({ label, value: principal.id, depth, reference: principal });
     return;

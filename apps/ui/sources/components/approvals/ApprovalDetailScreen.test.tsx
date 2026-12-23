@@ -2755,6 +2755,39 @@ describe('ApprovalDetailScreen', () => {
     expect(artifactWrites()).toHaveLength(0);
   });
 
+  it('shows a Workflow step’s permission mode and tools beside the Agent it names', async () => {
+    const artifact = createApprovalArtifact();
+    const { preview: _preview, ...request } = defaultApprovalArtifactBody;
+    currentArtifact = { ...artifact, header: { ...artifact.header, title: 'Save a Workflow', actionId: 'workflow.definition.create' },
+      body: JSON.stringify({ ...request, summary: 'Save a Workflow', actionId: 'workflow.definition.create',
+        actionArgs: { definitionId: 'nightly-definition', metadata: { title: 'Nightly' }, definition: { steps: [{ id: 'nightly', execution: {
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+          permissionMode: 'yolo', allowedTools: ['Bash'] } }] } } }) };
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="artifact-1" />);
+    const text = await readRenderedTextWithRowContent(screen);
+    expect(text).toContain('Permission mode YOLO');
+    expect(text).toContain('Allowed tools Bash');
+  });
+
+  it('names a plain engine alone, and lists everything a named design or engine carries besides', async () => {
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const review = async (input: Record<string, unknown>) => {
+      const base = createTargetActionApprovalArtifact();
+      const request = TargetActionApprovalRequestV1Schema.parse({ ...JSON.parse(base.body), input,
+        inputFields: Object.keys(input).map(path => ({ path, title: path })) });
+      currentArtifact = { ...base, header: buildTargetActionApprovalArtifactHeaderV1(request), body: JSON.stringify(request) };
+      const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="target-artifact-1" />);
+      const text = await readRenderedTextWithRowContent(screen);
+      await screen.unmount();
+      return text;
+    };
+    expect(await review({ engine: { agentTarget } })).not.toContain('Plugin id');
+    expect(await review({ engine: { agentTarget, permissionMode: 'yolo' } })).toContain('yolo');
+    const design = await review({ design: { ref: { serverId: 'home', artifactId: 'work' }, revision: { headerVersion: 1, bodyVersion: 7 }, frameId: 'checkout-frame' } });
+    expect(design).toContain('Body version');
+    expect(design).toContain('checkout-frame');
+  });
+
   it('renders the exact plugin target input and updates only that artifact', async () => {
     currentArtifact = createTargetActionApprovalArtifact();
     const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');

@@ -176,15 +176,38 @@ describe('Action arguments read by meaning', () => {
     expect(row('maxUses')?.valueFormat).toBeUndefined();
   });
 
+  it.each([
+    ['an engine', { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }],
+    ['an engine with its model', { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      modelSelection: { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.claude/claude',
+        providerConnectionId: 'pc-router', modelId: 'flash' } } }],
+    ['an older Agent target', { agentTarget: { kind: 'builtInAgent', agentId: 'claude' } }],
+    ['a design', { ref: { serverId: 'home', artifactId: 'work' } }],
+    ['an address', { serverId: 'home', artifactId: 'work' }],
+  ] as const)('reads %s by name only while it holds nothing the name leaves out', (_kind, plain) => {
+    const review = (step: unknown) => describeApprovalRequestFields({ kind: 'plugin_target_action', input: { step }, secretInputPaths: [],
+      inputFields: [{ path: 'step', title: 'Step' }] }).rows.filter(row => row.kind !== 'value' || !row.technical);
+    expect(review(plain)).toEqual([expect.objectContaining({ title: 'Step', reference: expect.anything() })]);
+    // The extra member is visible wherever it sits, not only at the top.
+    const carriers = [{ ...plain, permissionMode: 'yolo' },
+      ...Object.entries(plain).filter(([, member]) => typeof member === 'object')
+        .map(([key, member]) => ({ ...plain, [key]: { ...(member as object), permissionMode: 'yolo' } }))];
+    for (const carrier of carriers) {
+      const [row] = review(carrier);
+      expect(row).not.toHaveProperty('reference');
+      expect(JSON.stringify(row?.kind === 'value' && row.entries)).toMatch(/yolo/i);
+    }
+  });
+
   it('reads a contributed Action\'s declared engines and design by name, never as JSON', () => {
     const engine = (modelId: string) => ({ agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       modelSelection: { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.claude/claude',
         providerConnectionId: 'pc-router', modelId } } });
-    const target = { ref: { serverId: 'home', artifactId: 'library-home' }, revision: { headerVersion: 1, bodyVersion: 1 },
+    const target = { ref: { serverId: 'home', artifactId: 'library-home' }, revision: { headerVersion: 1, bodyVersion: 7 },
       frames: [{ frameId: 'phone', frameRevision: 1 }] };
     const { rows } = describeApprovalRequestFields({ kind: 'plugin_target_action', input: { brief: 'Calmer', engines: [engine('flash'), engine('pro')], target },
       secretInputPaths: [],
-      inputFields: [{ path: 'target', title: 'Design' }, { path: 'brief', title: 'Brief' }, { path: 'engines', title: 'Engines' }] });
+      inputFields: [{ path: 'target.ref', title: 'Design' }, { path: 'brief', title: 'Brief' }, { path: 'engines', title: 'Engines' }] });
     const shown = rows.filter(row => row.kind !== 'value' || !row.technical);
     expect(shown).toEqual([
       expect.objectContaining({ title: 'Design', reference: { kind: 'artifact', id: 'library-home' } }),
