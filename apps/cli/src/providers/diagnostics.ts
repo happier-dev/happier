@@ -10,6 +10,7 @@ type RunPreparationPhase =
   | 'provider_materialization' | 'endpoint_currentness' | 'provider_commit'
   | 'engine_resolution' | 'connected_services_selection' | 'provider_features'
   | 'account_snapshot' | 'provider_launch' | 'connected_services_materialization'
+  | 'requester_home'
   | 'secret_reference_snapshot' | 'runtime_provider_commit' | 'runtime_create';
 
 /** One completion record per preparation step, including both clock endpoints.
