@@ -1556,11 +1556,11 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             && sourceAuthority.sourceMachineId === executionTarget.machineId,
         });
         if (!recipeResult.ok) {
-          // The two recipe failures — an unhydratable source and an empty seed —
-          // are not distinguishable at this owner, and neither created a child.
-          // Report the retryable form so a transient source read does not strand
-          // an otherwise valid authoring attempt.
-          return { type: 'error', code: 'spawn_failed', retryable: true };
+          // No child was created. A source this computer holds no key for stays unreadable on a retry.
+          if (sourceAuthority.sourceKeyUnavailable) return { type: 'error', code: 'session_data_key_unavailable', retryable: false };
+          // Any other failure can be a transient source read, so it stays retryable and keeps the recipe owner's cause.
+          return { type: 'error', code: 'spawn_failed', retryable: true, launchError: recipeResult.errorDetail
+            ?? { kind: 'launch_error', code: recipeResult.errorCode, message: recipeResult.errorMessage } };
         }
         replaySeededCreation = {
           tag: sessionCreationTag,

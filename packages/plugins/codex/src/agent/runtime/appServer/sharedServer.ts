@@ -8,7 +8,6 @@ import { resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
 import { SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH } from '@happier-dev/plugin-sdk/sessions';
 
 import type { ExecService, PluginProcessHandle, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
-import type { AgentSessionNativeHomeService } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
 
 import { parseCodexCliStableVersion } from '../../cli/detect.js';
@@ -380,7 +379,6 @@ export async function createCodexSharedAppServer(params: Readonly<{
     disableUserMcpServers: boolean;
     toolRestrictionRequired?: boolean;
     toolRestrictionAllowedMcpServerKeys?: readonly string[];
-    nativeHome?: AgentSessionNativeHomeService;
   }>) => Promise<DisposableCodexAppServerClient>;
   dispose: () => Promise<void>;
 }> | null> {
@@ -443,7 +441,6 @@ export async function createCodexSharedAppServer(params: Readonly<{
     disableUserMcpServers: boolean;
     toolRestrictionRequired?: boolean;
     toolRestrictionAllowedMcpServerKeys?: readonly string[];
-    nativeHome?: AgentSessionNativeHomeService;
   }>): Promise<ManagedExecutableRef> => {
     if (request.toolRestrictionRequired) {
       assertCodexToolRestrictionRuntimeSupported();
@@ -564,7 +561,6 @@ export async function createCodexSharedAppServer(params: Readonly<{
         processEnv: request.processEnv,
         toolRestrictionRequired: request.toolRestrictionRequired,
         toolRestrictionAllowedMcpServerKeys: request.toolRestrictionAllowedMcpServerKeys,
-        nativeHome: request.nativeHome,
         configOverrides: request.configOverrides,
         signal: params.signal,
         launchPreparation,
