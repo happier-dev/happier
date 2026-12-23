@@ -2276,7 +2276,8 @@ function SessionRowDraftPreviewLine(props: Readonly<{
 } & Omit<React.ComponentProps<typeof CollectionRowLine>, 'children' | 'testID'>>) {
     const { source, rowTestID, ...lineProps } = props;
     const preview = useSessionListRowDraftPreview(source);
-    return <CollectionRowLine {...lineProps} testID={rowTestID}>{`${t('sessionDrafts.badge')} · ${preview}`}</CollectionRowLine>;
+    // The row's detail line is one line tall at every text size; a second line would run into the title.
+    return <CollectionRowLine {...lineProps} numberOfLines={1} testID={rowTestID}>{`${t('sessionDrafts.badge')} · ${preview}`}</CollectionRowLine>;
 }
 
 function SessionItemFromRowViewModel(props: SessionItemProps) {

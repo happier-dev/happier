@@ -6,9 +6,11 @@ import { resolveSessionRowLayout } from '@/components/ui/lists/collection/collec
 import { SessionItem } from '@/components/sessions/shell/SessionItem';
 import { createSessionItemRowViewModel } from '@/components/sessions/shell/sessionItemRowViewModelTestFixture';
 import type { SessionListRowContextPresentation, SessionListRowViewModel } from '@/components/sessions/shell/sessionListRowViewModels';
+import type { SessionListRowDraftPreviewSource } from '@/components/sessions/shell/useSessionListRowExistingDraft';
 import { Text } from '@/components/ui/text/Text';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { ALWAYS_ACTIVE } from '@/utils/react/activeGatedExternalStore';
 
 /**
  * Dev-only specimen of Session row status (lab ideas-1118-shell scene 7): the real `SessionItem` at Lines 1, 2 and 3
@@ -26,6 +28,7 @@ type RowState = Readonly<{
     activityMinutesAgo?: number;
     nowLine?: string;
     nowLineKind?: 'note' | 'task' | 'goal';
+    draft?: string;
     noteSetDaysAgo?: number;
     progress?: Readonly<{ done: number; total: number; label?: string; dim: boolean; complete: boolean }>;
     reports?: NonNullable<Session['managedSessions']>;
@@ -49,10 +52,11 @@ const STATES: readonly RowState[] = [
     { id: 'opened', name: 'Release notes draft', flavor: 'claude', activityMinutesAgo: 60 },
     { id: 'lead', name: 'Ship reconnect backoff', flavor: 'claude', working: true, nowLine: 'Merge the jitter branch into main', nowLineKind: 'task', progress: { done: 3, total: 5, dim: false, complete: false }, reports: { total: 5, finished: 3, working: 1, needsYou: 1, stalled: 0, attentionPrimary: 'permission_required' } },
     { id: 'goal', name: 'Docs search index', flavor: 'gemini', activityMinutesAgo: 35, nowLine: 'rebuild the index without downtime', nowLineKind: 'goal' },
+    { id: 'draft', name: 'Project handoff for the release week', flavor: 'codex', activityMinutesAgo: 3, draft: 'Please summarise the open points of the handoff and name who owns each' },
     { id: 'calm', name: 'Dark mode toggle', flavor: 'gemini', activityMinutesAgo: 24 * 60, branch: 'feat/dark-toggle' },
 ];
 
-function buildRow(state: RowState): Readonly<{ session: Session; rowViewModel: SessionListRowViewModel }> {
+function buildRow(state: RowState): Readonly<{ session: Session; rowViewModel: SessionListRowViewModel; draftPreview?: SessionListRowDraftPreviewSource }> {
     const activeAt = NOW - (state.activityMinutesAgo ?? 0) * MINUTE;
     const session = createSessionFixture({
         id: `row-status-${state.id}`,
@@ -75,8 +79,10 @@ function buildRow(state: RowState): Readonly<{ session: Session; rowViewModel: S
     };
     return {
         session,
+        ...(state.draft ? { draftPreview: { gate: ALWAYS_ACTIVE, subscribe: () => () => undefined, getPreview: () => state.draft! } } : {}),
         rowViewModel: {
             ...base,
+            ...(state.draft ? { draft: { hasPreview: true } } : {}),
             sessionStatus: { ...base.sessionStatus!, awareness },
             hasUnreadMessages: state.unread === true,
             activityAt: activeAt,
@@ -109,11 +115,12 @@ export function SessionRowStatusSpecimen(props: Readonly<{ only: string | null }
                 {columns.map((column) => (
                     <View key={column.lines} style={props.only === 'phone' ? styles.phoneColumn : styles.column} testID={`row-status-lines-${column.lines}`}>
                         <Text variant="label" style={styles.heading}>{column.label}</Text>
-                        {rows.map(({ session, rowViewModel }) => (
+                        {rows.map(({ session, rowViewModel, draftPreview }) => (
                             <SessionItem
                                 key={session.id}
                                 session={session}
                                 rowViewModel={rowViewModel}
+                                {...(draftPreview ? { draftPreview } : {})}
                                 serverId="row-status-specimen"
                                 rowLayout={resolveSessionRowLayout({ preset: column.preset })}
                                 sidebarRow
