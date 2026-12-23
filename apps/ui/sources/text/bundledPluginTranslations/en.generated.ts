@@ -6052,6 +6052,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.row.staleSince": "Stale, last seen",
   "plugins.triage.surface.row.state.active": "Active",
   "plugins.triage.surface.row.state.closed": "Closed",
+  "plugins.triage.surface.row.state.ignored": "Ignored",
   "plugins.triage.surface.row.state.resolved": "Resolved",
   "plugins.triage.surface.row.state.suppressed": "Suppressed",
   "plugins.triage.surface.row.state.unknown": "State unknown",

@@ -2774,6 +2774,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/serverConfig/registry',
     '@happier-dev/protocol/serverConfig/serverConfigCodec',
     '@happier-dev/protocol/serverConfig/serverConfigEntry',
+    '@happier-dev/protocol/serverConfig/serverOnlyEnvironment',
     '@happier-dev/protocol/sessionStop',
     '@happier-dev/protocol/sessions',
     '@happier-dev/protocol/sessions/access/index',

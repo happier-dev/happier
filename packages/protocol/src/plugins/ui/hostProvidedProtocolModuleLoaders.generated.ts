@@ -2775,6 +2775,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/serverConfig/registry': () => require('@happier-dev/protocol/serverConfig/registry'),
     '@happier-dev/protocol/serverConfig/serverConfigCodec': () => require('@happier-dev/protocol/serverConfig/serverConfigCodec'),
     '@happier-dev/protocol/serverConfig/serverConfigEntry': () => require('@happier-dev/protocol/serverConfig/serverConfigEntry'),
+    '@happier-dev/protocol/serverConfig/serverOnlyEnvironment': () => require('@happier-dev/protocol/serverConfig/serverOnlyEnvironment'),
     '@happier-dev/protocol/sessionStop': () => require('@happier-dev/protocol/sessionStop'),
     '@happier-dev/protocol/sessions': () => require('@happier-dev/protocol/sessions'),
     '@happier-dev/protocol/sessions/access/index': () => require('@happier-dev/protocol/sessions/access/index'),

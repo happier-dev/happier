@@ -6052,6 +6052,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.row.staleSince": "已過期，最後一次讀取於",
   "plugins.triage.surface.row.state.active": "進行中",
   "plugins.triage.surface.row.state.closed": "已關閉",
+  "plugins.triage.surface.row.state.ignored": "已忽略",
   "plugins.triage.surface.row.state.resolved": "已解決",
   "plugins.triage.surface.row.state.suppressed": "已忽略",
   "plugins.triage.surface.row.state.unknown": "狀態未知",

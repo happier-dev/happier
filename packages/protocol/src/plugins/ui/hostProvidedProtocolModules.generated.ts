@@ -2776,6 +2776,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/serverConfig/registry': () => import('../../serverConfig/registry.js'),
     '@happier-dev/protocol/serverConfig/serverConfigCodec': () => import('../../serverConfig/serverConfigCodec.js'),
     '@happier-dev/protocol/serverConfig/serverConfigEntry': () => import('../../serverConfig/serverConfigEntry.js'),
+    '@happier-dev/protocol/serverConfig/serverOnlyEnvironment': () => import('../../serverConfig/serverOnlyEnvironment.js'),
     '@happier-dev/protocol/sessionStop': () => import('../../sessionStop.js'),
     '@happier-dev/protocol/sessions': () => import('../../sessions/index.js'),
     '@happier-dev/protocol/sessions/access/index': () => import('../../sessions/access/index.js'),

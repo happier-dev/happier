@@ -6050,6 +6050,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.row.staleSince'
     | 'plugins.triage.surface.row.state.active'
     | 'plugins.triage.surface.row.state.closed'
+    | 'plugins.triage.surface.row.state.ignored'
     | 'plugins.triage.surface.row.state.resolved'
     | 'plugins.triage.surface.row.state.suppressed'
     | 'plugins.triage.surface.row.state.unknown'
@@ -12540,6 +12541,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.row.staleSince",
   "plugins.triage.surface.row.state.active",
   "plugins.triage.surface.row.state.closed",
+  "plugins.triage.surface.row.state.ignored",
   "plugins.triage.surface.row.state.resolved",
   "plugins.triage.surface.row.state.suppressed",
   "plugins.triage.surface.row.state.unknown",
