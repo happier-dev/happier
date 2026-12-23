@@ -3485,7 +3485,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
             const readRecipientPicker = () => showModal.mock.calls.map(([modal]) => 'props' in modal ? modal.props as Pick<
                 Parameters<typeof presentActionInputForm>[0], 'form' | 'pickerContext'> : undefined)
                 .find(props => props?.form?.presentation.inputHints.fields.some(field =>
-                    field.inputType?.pluginId === NOTIFICATION_DESTINATION_INPUT_TYPE_V1.pluginId
+                    field.inputType && 'pluginId' in field.inputType && field.inputType.pluginId === NOTIFICATION_DESTINATION_INPUT_TYPE_V1.pluginId
                     && field.inputType.localId === NOTIFICATION_DESTINATION_INPUT_TYPE_V1.localId));
             await waitForHomeGovernance(() => expect(readRecipientPicker(), 'Email must open the Channels recipient picker').toBeDefined());
             const picker = readRecipientPicker()!;

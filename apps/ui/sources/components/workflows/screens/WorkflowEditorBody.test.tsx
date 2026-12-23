@@ -52,7 +52,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installDisconnectedServerSocketBoundary();
 
-type BrowserDocumentBoundary = Readonly<{ window: Readonly<{ document: Document; close(): void }> }>;
+type BrowserDocumentBoundary = Readonly<{ window: Readonly<{ document: Document; HTMLElement: typeof HTMLElement; close(): void }> }>;
 const { createRequire } = getVitestNodeBuiltin<typeof import('node:module')>('node:module');
 const jsdomModule: unknown = createRequire(import.meta.url)('jsdom');
 if (typeof jsdomModule !== 'object' || jsdomModule === null || !('JSDOM' in jsdomModule)
