@@ -1991,6 +1991,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
         await React.act(async () => { contextWindow()!.props.onChangeText('128k'); });
         await React.act(async () => { await save?.props.onPress?.(); });
         expect(contextWindow()?.props.error).toBeTruthy();
+        expect(focusField).toHaveBeenLastCalledWith('provider-manual-model-context-window');
         expect(stored.writes).toBe(0);
 
         await React.act(async () => { contextWindow()!.props.onChangeText('128000'); });
@@ -2002,6 +2003,30 @@ describe('ProviderConnectionAuthoringScreen', () => {
             expect.objectContaining({ id: 'first/model', contextWindowTokens: 128000, reasoningEffortLevels: ['medium', 'xhigh'] }),
             expect.objectContaining({ id: 'second/model', contextWindowTokens: 128000, reasoningEffortLevels: ['medium', 'xhigh'] }),
         ]);
+    });
+
+    it('takes a person whose custom endpoint has no key to Add key, and says so there', async () => {
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const ref = await publishProviderKey();
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen />);
+        await React.act(async () => {
+            const fields = screen.findAllByType(FieldTextInput);
+            fields.find(field => field.props.accessibilityLabel === 'settingsProviders.authoring.name')!.props.onChangeText('Gateway');
+            fields.find(field => field.props.accessibilityLabel === 'settingsProviders.authoring.baseUrl')!.props.onChangeText('https://gateway.example/v1');
+        });
+        // The test renderer has no host for a pressable: this is the control the real one would hand over.
+        screen.root.findAll(node => node.props.testID === 'settings-provider-authoring-api-key.choose' && node.props.controlRef)[0]
+            ?.props.controlRef({ focus: () => focusField('add-key') });
+        const keyError = () => screen.findByTestId('settings-provider-authoring-api-key.error');
+        expect(keyError()).toBeNull();
+        await screen.pressByTestIdAsync('settings-provider-authoring-save');
+        expect(stored.writes).toBe(0);
+        expect(focusField).toHaveBeenLastCalledWith('add-key');
+        expect(keyError()).not.toBeNull();
+        const sheet = await openProviderKeySheet(screen);
+        await React.act(async () => { sheet.onResult({ kind: 'selected', secretRef: ref }); });
+        expect(keyError()).toBeNull();
+        expect(screen.getTextContent()).not.toContain('settingsProviders.errors.secretMissingTitle');
     });
 
     it.each(['name', 'url', 'models'] as const)('validates custom %s before binding the selected key', async invalid => {

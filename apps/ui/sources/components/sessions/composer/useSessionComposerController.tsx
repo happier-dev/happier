@@ -4610,7 +4610,7 @@ export function useSessionComposerController({
             composerOptionsInput={composerOptionsInput}
             discovery={resolveSessionModelDiscoveryContext}
             selectedModelId={selectedConnectedAccount || existingSessionSelectedModelRef?.providerConnectionId
-                ? undefined : existingSessionSelectedModelRef?.modelId ?? 'default'}
+                ? null : existingSessionSelectedModelRef?.modelId ?? 'default'}
             renderDetail={({ modelOptions: existingSessionNativeModels, modelOptionsContext, canEnterCustomModel, probe, connectedServices }) => {
                 const existingSessionSelectedModelOptionControls = (() => {
                     if (!agentId) return null;

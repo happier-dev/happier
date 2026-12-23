@@ -60,6 +60,7 @@ export type SessionModelOptionsContext = Readonly<{
     connectedAccountSelected?: boolean;
     preflight?: PreflightModelList | null;
     preflightUpdatedAt?: number | null;
+    /** The Agent's own model selected now; null when the selection runs through another source, absent to read it from the metadata. */
     selectedModelId?: string | null;
     preflightTargetKey?: string | null;
     currentTargetKey?: string | null;
@@ -400,7 +401,8 @@ function resolveModelOptionsForSession(
         ...(!list || list === context?.preflight ? { connectedAccountSelected: context?.connectedAccountSelected } : {}),
     });
     if (options.length === 0) return options;
-    const selectedModelId = context?.selectedModelId || readSelectedModelOverrideId(agentType, metadata);
+    const selectedModelId = context?.selectedModelId === null ? ''
+        : context?.selectedModelId || readSelectedModelOverrideId(agentType, metadata);
     const state = readSessionModelsState(metadata);
     if (isSessionModelCatalogForAgent(state, agentType)
         && state.currentModelId === selectedModelId && state.currentModel?.id === selectedModelId) {

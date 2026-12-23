@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { FieldErrorText } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
 import { t } from '@/text';
 import { ProviderExternalLink } from '../ProviderExternalLinkItem';
@@ -23,6 +24,9 @@ export function ProviderKeyEntryItem(
     savedSecretSelectionEnabled: boolean;
     /** Receives the press, so the sheet hangs from the button that opened it. */
     onPickSecret: (event?: unknown) => void;
+    /** Save was refused for want of a key: said here, where one is added. */
+    error?: string;
+    controlRef?: React.ComponentProps<typeof ProviderSavedSecretControl>['controlRef'];
   }>,
 ): React.ReactElement {
   const getKey = !props.secretSelected && props.savedSecretSelectionEnabled && props.keyUrl ? props.keyUrl : null;
@@ -38,15 +42,20 @@ export function ProviderKeyEntryItem(
       subtitleLines={0}
       showChevron={false}
       rightElement={
-        <View style={styles.trailing}>
-          {getKey ? <ProviderExternalLink kind="getApiKey" url={getKey} /> : null}
-          <ProviderSavedSecretControl
-            testID="settings-provider-authoring-api-key"
-            saved={props.secretSelected}
-            selectedName={props.selectedSecretName}
-            disabled={!props.savedSecretSelectionEnabled}
-            onChoose={props.onPickSecret}
-          />
+        <View style={styles.control}>
+          <View style={styles.trailing}>
+            {getKey ? <ProviderExternalLink kind="getApiKey" url={getKey} /> : null}
+            <ProviderSavedSecretControl
+              testID="settings-provider-authoring-api-key"
+              saved={props.secretSelected}
+              selectedName={props.selectedSecretName}
+              disabled={!props.savedSecretSelectionEnabled}
+              onChoose={props.onPickSecret}
+              controlRef={props.controlRef}
+              error={props.error}
+            />
+          </View>
+          {props.error ? <FieldErrorText testID="settings-provider-authoring-api-key.error">{props.error}</FieldErrorText> : null}
         </View>
       }
       rightElementOutsidePressable
@@ -55,6 +64,10 @@ export function ProviderKeyEntryItem(
 }
 
 const styles = StyleSheet.create((theme) => ({
+    control: {
+        alignItems: 'flex-end',
+        gap: theme.space.s4,
+    },
     trailing: {
         flexDirection: 'row',
         alignItems: 'center',

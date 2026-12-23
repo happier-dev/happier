@@ -460,6 +460,20 @@ describe('modelOptions', () => {
         ]);
     });
 
+    it('lists no row of the Agent’s own for a model that runs through a Provider', () => {
+        const metadata = withMetadata({
+            sessionModelsV1: { v: 1, agentId: 'opencode', updatedAt: 1, currentModelId: 'big-pickle',
+                availableModels: [{ id: 'big-pickle', name: 'Big Pickle' }] },
+            modelSelectionIntentV1: SessionModelSelectionIntentV1Schema.parse({ v: 1, updatedAt: 100, selection: {
+                agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: 'pc_local', modelId: 'local-model' } }),
+        });
+        const values = (context: Parameters<typeof getModelOptionsForSession>[2]) =>
+            getModelOptionsForSession('opencode', metadata, context).map((option) => option.value);
+        expect(values({ selectedModelId: null })).toEqual(['default', 'big-pickle']);
+        // A model of the Agent's own that its catalog no longer lists stays visible while it is selected.
+        expect(values({ selectedModelId: 'own-unlisted' })).toEqual(['default', 'big-pickle', 'own-unlisted']);
+    });
+
     it('derives selectable ids from the same authoritative session model policy', () => {
         const metadata = withMetadata({
             sessionModelsV1: {

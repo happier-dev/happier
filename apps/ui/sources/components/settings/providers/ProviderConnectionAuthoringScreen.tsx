@@ -273,10 +273,12 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     const [authoringPreviewError, setAuthoringPreviewError] = React.useState<ProviderErrorV1 | null>(null);
     const [authoringPreviewRefreshNonce, setAuthoringPreviewRefreshNonce] = React.useState(0);
     const [enableAfterSaving, setEnableAfterSaving] = React.useState(true);
-    const [invalidField, setInvalidField] = React.useState<'name' | 'baseUrl' | null>(null);
+    const [invalidField, setInvalidField] = React.useState<'name' | 'baseUrl' | 'apiKey' | null>(null);
     const nameFieldRef = React.useRef<TextInput>(null);
     const baseUrlFieldRef = React.useRef<TextInput>(null);
     const manualModelsFieldRef = React.useRef<TextInput>(null);
+    const contextWindowFieldRef = React.useRef<TextInput>(null);
+    const apiKeyControlRef = React.useRef<{ focus?: () => void } | null>(null);
     const ignoreUnsavedGuardRef = React.useRef(false);
     const isDirtyRef = React.useRef(false);
     const rebaselineRef = React.useRef(false);
@@ -572,7 +574,10 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     const pickSecret = React.useCallback(() => {
         if (!accountStillCurrent() || !selectedTargetServerMatchesActiveAccount) return;
         void presentConnectSheet({ intent: 'link', service: { kind: 'key', keyKind: 'apiKey', suggestedName: contributionDisplayName?.trim() || contribution?.name || draft.name.trim() || t('settingsProviders.authoring.apiKey') }, scope: addressedScope, ...(props.contributionKey ? { bindingTarget: { kind: 'provider', contributionKey: props.contributionKey, slot: 'apiKey' } } : {}), ...(secretId ? { current: secretId } : {}) }).then(result => {
-            if (result.kind !== 'dismissed' && accountStillCurrent()) setSecretId(result.secretRef);
+            if (result.kind === 'dismissed' || !accountStillCurrent()) return;
+            setSecretId(result.secretRef);
+            setInvalidField((current) => current === 'apiKey' ? null : current);
+            setLocalError((current) => current === 'provider_secret_missing' ? null : current);
         });
     }, [accountStillCurrent, addressedScope, contribution?.name, contributionDisplayName, draft.name, props.contributionKey, secretId, selectedTargetServerMatchesActiveAccount]);
 
@@ -644,6 +649,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                 const contextWindow = parseProviderModelContextWindow(draft.manualContextWindowText);
                 if (!contextWindow.success) {
                     setContextWindowError(t('settingsProviders.models.outputAllowanceInvalid'));
+                    contextWindowFieldRef.current?.focus();
                     return false;
                 }
                 contextWindowTokens = contextWindow.data;
@@ -654,7 +660,9 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                 return false;
             }
             if (draftRequiresApiKey && !contributionSecretId && !props.edit) {
+                setInvalidField('apiKey');
                 setLocalError('provider_secret_missing');
+                apiKeyControlRef.current?.focus?.();
                 return false;
             }
         }
@@ -1020,6 +1028,8 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                 nameFieldRef,
                 baseUrlFieldRef,
                 manualModelsFieldRef,
+                contextWindowFieldRef,
+                apiKeyControlRef,
             }}
             actions={{
                 onPresetOpenChange: (open) => {

@@ -19,6 +19,9 @@ export function ProviderSavedSecretControl(props: Readonly<{
     saved: boolean;
     selectedName?: string | null;
     disabled: boolean;
+    /** Why a key is needed now; the row says it beneath the button. */
+    error?: string;
+    controlRef?: React.ComponentProps<typeof RoundButton>['controlRef'];
     onChoose: (event?: unknown) => void;
 }>) {
     return (
@@ -35,6 +38,8 @@ export function ProviderSavedSecretControl(props: Readonly<{
                 display="secondary"
                 title={props.saved ? t('settingsProvidersCollection.replace') : t('settingsProvidersCollection.addKey')}
                 disabled={props.disabled}
+                controlRef={props.controlRef}
+                accessibilityHint={props.error}
                 onPress={props.onChoose}
             />
         </View>

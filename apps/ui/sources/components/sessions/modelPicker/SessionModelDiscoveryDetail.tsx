@@ -24,7 +24,7 @@ export function SessionModelDiscoveryDetail(props: Readonly<{
     accountScope?: ServerAccountScope | null;
     composerOptionsInput: ComposerOptionsInputV1 | null;
     discovery: (settings: Readonly<Record<string, unknown>>) => SessionModelDiscoveryContext;
-    selectedModelId?: string;
+    selectedModelId?: SessionModelOptionsContext['selectedModelId'];
     renderDetail: (state: SessionModelDetailState) => React.ReactNode;
 }>) {
     const settings = useAgentUiSettings({ agentIds: [props.agentId], machineId: props.machineId, accountScope: props.accountScope, domain: 'runtime' });

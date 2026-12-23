@@ -17,7 +17,6 @@ import { t } from '@/text';
 import { ProviderErrorItems } from '../ProviderErrorItems';
 import { ProviderFieldRow, ProviderOptionalTag } from './ProviderFieldRow';
 import { ProviderReasoningEffortChips } from '../ProviderReasoningEffortField';
-import { ProviderModelContextWindowField } from '../ProviderModelContextWindowField';
 import { ProviderKeyEntryItem } from './ProviderKeyEntryItem';
 import { ProviderProbeResult } from '../ProviderPageParts';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -28,7 +27,7 @@ export type CustomProviderAuthoringViewModel = Readonly<{
     draft: CustomProviderDraft;
     presets: readonly DropdownMenuItem[];
     presetOpen: boolean;
-    invalidField: 'name' | 'baseUrl' | null;
+    invalidField: 'name' | 'baseUrl' | 'apiKey' | null;
     localEndpoint: string | null;
     enableAfterSaving: boolean;
     draftRequiresApiKey: boolean;
@@ -54,6 +53,8 @@ export type CustomProviderAuthoringViewModel = Readonly<{
     nameFieldRef: React.RefObject<TextInput | null>;
     baseUrlFieldRef: React.RefObject<TextInput | null>;
     manualModelsFieldRef: React.RefObject<TextInput | null>;
+    contextWindowFieldRef: React.RefObject<TextInput | null>;
+    apiKeyControlRef: React.RefObject<{ focus?: () => void } | null>;
 }>;
 
 export type CustomProviderAuthoringViewActions = Readonly<{
@@ -303,7 +304,14 @@ export function CustomProviderAuthoringView(props: Readonly<{
                     />
                 ) : null}
                 {!model.editing ? (
-                    <ProviderModelContextWindowField
+                    <ProviderFieldRow
+                        ref={model.contextWindowFieldRef}
+                        testID="provider-manual-model-context-window"
+                        title={t('settingsProviders.models.contextWindow')}
+                        optional
+                        description={t('settingsProviders.models.contextWindowDescription')}
+                        placeholder={t('settingsProviders.models.outputAllowancePlaceholder')}
+                        keyboardType="number-pad"
                         value={draft.manualContextWindowText}
                         editable={!model.savePending}
                         error={model.contextWindowError}
@@ -351,6 +359,8 @@ function CustomProviderKeyEntry(props: Readonly<{
             selectedSecretName={model.selectedSecretName}
             savedSecretSelectionEnabled={model.savedSecretSelectionEnabled}
             onPickSecret={actions.onPickSecret}
+            controlRef={(control) => { model.apiKeyControlRef.current = control; }}
+            error={model.invalidField === 'apiKey' ? t('settingsProviders.errors.secretMissingTitle') : undefined}
         />
     );
 }

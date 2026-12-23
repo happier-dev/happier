@@ -158,7 +158,7 @@ export function useSessionAuthoringControls(
     const sessionPermissionModeApplyTiming = useSetting('sessionPermissionModeApplyTiming');
 
     const modelOptions = React.useMemo(() => modelOptionsOverride
-        ?? getModelOptionsForSession(agentId, composerOptionsInput, { selectedModelId: input.modelMode }),
+        ?? getModelOptionsForSession(agentId, composerOptionsInput, { selectedModelId: input.modelMode ?? undefined }),
     [agentId, composerOptionsInput, modelOptionsOverride, input.modelMode]);
 
     const allowedPermissionModes = input.allowedPermissionModes ?? null;

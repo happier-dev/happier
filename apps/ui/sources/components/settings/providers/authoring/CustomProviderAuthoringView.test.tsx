@@ -29,6 +29,7 @@ function Editor(props: Readonly<{
         manualModelsError: null, contextWindowError: null, draftHasProbe: true, probeState: 'idle', savePending: false,
         error: null, probeError: props.probeError ?? null, secondaryTextColor: '#777',
         nameFieldRef: fieldRef, baseUrlFieldRef: fieldRef, manualModelsFieldRef: fieldRef,
+        contextWindowFieldRef: fieldRef, apiKeyControlRef: fieldRef,
     }} actions={{
         onPresetOpenChange: () => {}, onPresetSelect: () => {},
         onDraftChange: setDraft,
