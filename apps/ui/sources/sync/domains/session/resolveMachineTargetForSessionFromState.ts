@@ -471,6 +471,10 @@ export function resolveMachineControlTargetStateForSessionFromState(
     if (!input) return { status: 'loading' };
     const serverId = typeof identity === 'string' ? null : identity.serverId;
     if (serverId) {
+        // The exact Session target can use inventory to resolve only a Machine ID or legacy host.
+        if (!input.sessionMachineId && !normalizeNonEmptyString(input.metadata?.host)) {
+            return { status: 'unavailable' };
+        }
         const inventory = resolveServerScopedMachineInventory({
             serverId, activeServerId: getActiveServerSnapshot().serverId,
             get activeMachines() { return Object.values(state.machines ?? {}); },
