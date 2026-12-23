@@ -26,6 +26,7 @@ import { bindTaskResourcePathV1, type TaskResourceClientOptionsV1 } from '@happi
 import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
 import {
     ACCOUNT_RECOVERY_HISTORY_PATH_V1,
+    AccountRecoveryHistoryReadResponseV1Schema,
     AccountRecoveryRotationResponseV1Schema,
     computeAccountRecoveryHistoryDigestV1,
     computeAccountRecoveryPasswordEnvelopeDigestV1,
@@ -71,12 +72,13 @@ import { transitionMachineContentKeyInTx } from '@/app/machines/transitionMachin
 import { readOwnSessionContentRootTargetInTx } from '@/app/session/create/readOwnSessionContentRootTargetInTx';
 import { createPluginInstallationManifestPublisherSigningInputV1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, stringifyPluginInstallationManifestCanonicalJsonV1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
-import { registerLegacyFullMachine } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, registerLegacyFullMachine } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
-import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { plainPrivateLabel, prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { registerTerminalAuthRequestRoutes } from '../auth/registerTerminalAuthRequestRoutes';
 import { resolveTerminalAuthRequestPolicyFromEnv } from '../auth/terminalAuthRequestPolicy';
@@ -169,6 +171,32 @@ describe('Account recovery key rotation', () => {
             const machineRead = await app.inject({ method: 'POST', url: rotationPath, headers, payload: { operation: 'read' } });
             expect(machineRead.statusCode).toBe(403);
             expect(machineRead.json()).toEqual({ error: 'present_user_required' });
+        }, { authentication: 'real' });
+    });
+
+    it('keeps serving the recovery history to its own person after the Account turns encryption off', async () => {
+        const rotated = await createRotatedE2eeAccount();
+        const enrolled = await createEnrolledE2eeFixtureAccount();
+        // Turning encryption off changes the mode and keeps the binding and its sealed history.
+        await db.account.updateMany({ where: { id: { in: [rotated.accountId, enrolled.id] } }, data: { encryptionMode: 'plain' } });
+        const signIn = async (accountId: string) => ({ authorization: `Bearer ${await auth.createToken(accountId, undefined, {
+            signIn: 'new', kind: 'account', authority: 'present_user' })}` });
+        const own = await signIn(rotated.accountId);
+        const other = await signIn(enrolled.id);
+        const limited = await auth.createApiToken({ accountId: rotated.accountId, tokenId: randomUUID(), label: plainPrivateLabel('Limited') });
+        await withAuthenticatedTestApp(registerAccountEncryptionRoutes, async app => {
+            const read = (headers: Record<string, string>, accountId: string) => app.inject({ method: 'POST',
+                url: ACCOUNT_RECOVERY_HISTORY_PATH_V1, headers, payload: { homeId, accountId } });
+            const history = await read(own, rotated.accountId);
+            expect(history.statusCode, history.body).toBe(200);
+            const { binding, historyCapsule } = AccountRecoveryHistoryReadResponseV1Schema.parse(history.json());
+            expect(openAccountRecoveryHistoryV1({ contentRoot: rotated.rotatedRoot, capsule: decodeBase64(historyCapsule, 'base64url'),
+                scope: { homeId, accountId: rotated.accountId, locator: decodeBase64(binding.ed25519Pk, 'base64url') } }))
+                .toMatchObject({ legacyContentKey: new Uint8Array(rotated.retiredContent.secretKey) });
+
+            expect((await read(other, rotated.accountId)).statusCode).toBe(404);
+            expect((await read(other, enrolled.id)).statusCode, 'no rotation ever happened').toBe(404);
+            expect((await read({ authorization: `Bearer ${limited.token}` }, rotated.accountId)).statusCode).toBe(403);
         }, { authentication: 'real' });
     });
 

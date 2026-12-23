@@ -599,8 +599,9 @@ rotation availability with `Accept: application/json; happier-recovery-rotation=
 Account replacement after the backup is saved. The existing Account and current
 signing key authorize the mutation, and the password revision must still match.
 `POST /v1/account/encryption/recovery/history` returns the signed current binding
-and sealed history on demand to the same ordinary Home Account. Scoped Directory
-credentials cannot call either route.
+and sealed history on demand to the same ordinary Home Account, also after that
+Account turned encryption off. It answers `404` if the key was never replaced. Scoped
+Directory credentials cannot call either route.
 
 ### Signed bearer provenance (0.3 development source)
 

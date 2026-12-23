@@ -375,6 +375,12 @@ export async function readCurrentAccountPqBindingInTx(tx: Tx, accountId: string)
     return proof ? { binding: proof.binding, proof } : null;
 }
 
+/** The signed replacement binding and its sealed history outlive a conversion to Plain, so its person can still read them. */
+export async function readRotatedAccountPqBindingProofInTx(tx: Tx, accountId: string): Promise<AccountPqCurrentBindingProof | null> {
+    const state = await readAccountPqEnrollmentStateInTx(tx, accountId);
+    return state?.status === "rotated" ? state.proof : null;
+}
+
 async function readAccountPqBindingProof(state: Awaited<ReturnType<typeof readAccountPqEnrollmentState>>) {
     if (!state || state.status === "unenrolled" || state.status === "incomplete_initial") return null;
     return state.status === "rotated" ? state.proof : verifyAccountPqCurrentBindingOnce(state.enrollment, state.expected);

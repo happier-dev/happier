@@ -24,7 +24,7 @@ import {
     verifyPasswordForRecoveryRotation,
 } from '@/app/auth/password/recoveryRotationPasswordCredential';
 import { inTx, type Tx } from '@/storage/inTx';
-import { readAccountRecoveryHistoryInTx, readCurrentAccountPqBindingInTx } from './accountContentKeyAdmission';
+import { readAccountRecoveryHistoryInTx, readCurrentAccountPqBindingInTx, readRotatedAccountPqBindingProofInTx } from './accountContentKeyAdmission';
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from './accountSessionOwnerMetadataFence';
 import { completeAccountContentRootUpgradeInTx } from './completeAccountContentRootUpgrade';
 
@@ -50,12 +50,12 @@ export async function readAccountRecoveryHistoryForSignedCredentialInTx(
         throw error;
     }
     if (!await auth.isSignedCredentialCurrent(tx, { accountId, tokenEpoch, signInId })) return null;
-    const current = await readCurrentAccountPqBindingInTx(tx, accountId);
-    if (!current || current.proof.binding.v !== 2 || current.proof.binding.homeId !== demand.homeId
-        || demand.locator !== undefined && current.proof.binding.ed25519Pk !== demand.locator) return null;
-    const capsule = await readAccountRecoveryHistoryInTx(tx, current.proof);
-    if (!capsule || !('previousBindingDigest' in current.proof.binding)) return null;
-    return { binding: current.proof.binding, possessionSignature: current.proof.possessionSignature,
+    const proof = await readRotatedAccountPqBindingProofInTx(tx, accountId);
+    if (!proof || proof.binding.v !== 2 || proof.binding.homeId !== demand.homeId
+        || demand.locator !== undefined && proof.binding.ed25519Pk !== demand.locator) return null;
+    const capsule = await readAccountRecoveryHistoryInTx(tx, proof);
+    if (!capsule || !('previousBindingDigest' in proof.binding)) return null;
+    return { binding: proof.binding, possessionSignature: proof.possessionSignature,
         historyCapsule: encodeBase64(capsule, 'base64url') };
 }
 
