@@ -517,7 +517,8 @@ describe('UI simulator runtime action executor', () => {
             input: {
                 type: 'simulator.sideband.request',
                 simulatorId: 'sim_1',
-                kind: 'logs',
+                // Logs are produced since 568cc878abe.
+                kind: 'network_diagnostics',
             },
         }))).resolves.toEqual({
             ok: false,

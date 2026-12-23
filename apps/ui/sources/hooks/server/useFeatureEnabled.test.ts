@@ -115,14 +115,12 @@ describe('useFeatureEnabled', () => {
         expect(seen.at(-1)).toBe(false);
     });
 
-    it('applies local policy before server support', async () => {
-        await stubServerFeaturesFetch({ friendsEnabled: true });
-        getStorage().getState().applySettingsLocal({
-            experiments: false,
-            featureToggles: { 'execution.runs': true },
-        });
+    it("keeps the person's own off choice when the Home offers the feature", async () => {
+        await stubServerFeaturesFetch({ voiceEnabled: true });
+        getStorage().getState().applySettingsLocal({ experiments: true, featureToggles: { voice: false } });
+        await getServerFeaturesSnapshot({ force: true });
 
-        const seen = await renderHookAndCollectValues(() => useFeatureEnabled('execution.runs'));
+        const seen = await renderHookAndCollectValues(() => useFeatureEnabled('voice'));
 
         expect(seen.at(-1)).toBe(false);
     });

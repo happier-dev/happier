@@ -32,7 +32,8 @@ describe('workspaceStatFile', () => {
         )).resolves.toEqual({ success: true, exists: false });
         expect(network.requests).toContainEqual(expect.objectContaining({
             serverUrl: 'https://workspace-stat.test', targetId: 'machine-1', method: RPC_METHODS.STAT_FILE,
-            payload: { path: '~/repo/src/a.ts' },
+            // The Machine checks the path against the folder the person has open.
+            payload: { path: '~/repo/src/a.ts', rootPath: '~/repo' },
         }));
     });
 

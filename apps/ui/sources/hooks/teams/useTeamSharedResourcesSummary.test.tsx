@@ -172,6 +172,8 @@ it.each([
     let releaseResponse!: () => void;
     const pending = new Promise<void>(resolve => { releaseResponse = resolve; });
     home.answer(serverId, request.path, { body: second, respondAfter: pending });
+    // A summary the Home has not changed opens without a new read (21f7d84bc37); this one changed while closed.
+    await act(async () => { publishHomeAccountChange(serverId, [PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1]); });
     const rendered: Array<ReturnType<typeof useTeamSharedResourcesSummary>> = [];
     const reopened = await renderHook(() => {
         const summary = useTeamSharedResourcesSummary({ scope, address, enabled: true });

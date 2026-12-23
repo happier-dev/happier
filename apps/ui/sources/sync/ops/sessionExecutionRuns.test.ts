@@ -281,6 +281,8 @@ describe('sessionExecutionRuns', () => {
             ok: false,
             error: 'execution_run_target_changed',
             errorCode: 'execution_run_target_changed',
+            // No request left the App, so the person hears that no conversation started (010f8e5cb7c).
+            details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
         });
         expect(sessionRpcMock).not.toHaveBeenCalled();
     });
