@@ -97,6 +97,7 @@ export type ComputerControlActionInputById = {
         provider?: 'agent-desktop' | 'cua' | undefined;
         target?: ActionDtoShape_a6d56f9a5d8c9b4c;
         sourceId?: string | undefined;
+        durationMs?: number | undefined;
         retentionClass?: 'attached' | 'clearOnClose' | 'clearOnSend' | 'diagnosticsOnly' | 'preSend' | undefined;
     } | {
         machineId: string;
@@ -104,6 +105,7 @@ export type ComputerControlActionInputById = {
         provider?: 'agent-desktop' | 'cua' | undefined;
         target?: ActionDtoShape_a6d56f9a5d8c9b4c;
         sourceId?: string | undefined;
+        durationMs?: number | undefined;
         retentionClass?: 'attached' | 'clearOnClose' | 'clearOnSend' | 'diagnosticsOnly' | 'preSend' | undefined;
     };
     readonly "computer.recording.stop": {
