@@ -1,7 +1,9 @@
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import * as fsPromises from 'node:fs/promises';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -83,6 +85,7 @@ import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRec
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createMachineAccessReadFixture } from './machineAccessRead.testkit';
 import { encodeBase64, encryptLegacy } from '@/api/encryption';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
@@ -2119,28 +2122,34 @@ it.each(['before-native-admission', 'active'] as const)('persists a delayed nati
   const nativeOpened = new Promise<void>(resolve => { nativeReady = resolve; });
   let finishNative!: () => void;
   let nativeOpens = 0;
-  const executionRunContextV1 = { async open(request: { runId: string }, context: NonNullable<typeof nativeContext>) {
-    nativeOpens++;
-    await provision;
-    nativeContext = context;
-    const events: import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunEvent[] = [];
-    let listener: ((event: typeof events[number]) => void) | undefined;
-    let sequence = 0;
-    const emit = (event: typeof events[number]) => { events.push(event); listener?.(event); };
-    emit({ kind: 'run-start', runId: request.runId, sequence: ++sequence, emittedAtMs: sequence });
-    finishNative = () => {
-      emit({ kind: 'output-delta', runId: request.runId, sequence: ++sequence, emittedAtMs: sequence, channel: 'assistant', text: 'done' });
-      emit({ kind: 'run-complete', runId: request.runId, sequence: ++sequence, emittedAtMs: sequence });
-    };
-    return { async send() { return { status: 'admitted' as const }; }, async stop() {
-      emit({ kind: 'run-cancelled', runId: request.runId, sequence: ++sequence, emittedAtMs: sequence });
-      return { status: 'requested' as const }; },
-      watch(next: NonNullable<typeof listener>) { listener = next; for (const event of events) next(event);
-        nativeReady();
-        return { dispose() { listener = undefined; } }; }, async dispose() {} };
-  } };
   const agentRuntime: import('@happier-dev/plugin-sdk/agents/runtime').AgentRuntime = {
-    sessions: { async open() { throw new Error('Unexpected Session open'); }, executionRunContextV1 },
+    sessions: {
+      async open() { throw new Error('Unexpected Session open'); },
+      executionRunContextV1: { async openConversation(_request, context) {
+        nativeOpens++;
+        await provision;
+        nativeContext = context;
+        let listener: ((event: import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunConversationEventV1) => void) | undefined;
+        return {
+          async send({ delivery }) {
+            const { turnId } = delivery;
+            listener?.({ kind: 'turn-start', turnId, startedBy: 'host' });
+            finishNative = () => {
+              listener?.({ kind: 'message-delta', turnId, channel: 'assistant', text: 'done' });
+              listener?.({ kind: 'turn-complete', turnId });
+            };
+            nativeReady();
+            return { status: 'admitted' };
+          },
+          async cancel({ turnId, reason }) {
+            listener?.({ kind: 'turn-cancelled', turnId, cause: reason });
+            return { status: 'requested', turnId };
+          },
+          watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
+          async dispose() {},
+        };
+      } },
+    },
   };
   const plugin = definePlugin({ id: 'acme.permission-reclaim', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, agents: {
     default: { declaration: { title: 'Permission reclaim fixture', runtime: { kind: 'custom' }, primary: 'sessions',
@@ -2211,7 +2220,9 @@ it.each(['before-native-admission', 'active'] as const)('persists a delayed nati
     const execution = openRowProgress(kit, judge).execution;
     if (execution?.kind !== 'detached_run') throw new Error('Missing exact detached input');
     const nativeRunId = execution.runId;
-    if (phase === 'active') await nativeOpened;
+    if (phase === 'active') await Promise.race([nativeOpened, first.then(result => {
+      throw new Error(`Workflow settled before the native turn started: ${JSON.stringify(result)}`);
+    })]);
     currentAttempt = 2;
     interrupted.abort(new WorkflowRuntimeInterruption());
     await expect(first).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
@@ -2422,6 +2433,9 @@ describe('composed Workflow front door and claimed execution', () => {
     vi.stubEnv('HAPPIER_CLI_SUBPROCESS_ENTRYPOINT', entrypoint);
     vi.stubEnv('HAPPIER_CLI_SUBPROCESS_RUNTIME', 'node');
     vi.spyOn(cliSpawn, 'spawnHappyCLI').mockReturnValue(child);
+    const realReadFile = fsPromises.readFile;
+    vi.spyOn(fsPromises, 'readFile').mockImplementation((path, options) => path === '/proc/self/cgroup'
+      ? Promise.resolve('0::/\n') : realReadFile(path, options));
     const lifecycle = createSpawnLifecycleCallbacks({ connectedServicesBindingsRaw: null, catalogAgentId: null,
       materializationKey: 'failed-launch', hasConnectedServiceAuth: () => false,
       getSpawnResourceCleanupOnExit: () => null, onSpawnResourceCleanupArmed: () => {}, spawnResourceCleanupByKey: resources,
@@ -2432,6 +2446,7 @@ describe('composed Workflow front door and claimed execution', () => {
         tracked.spawnStartupReadinessFailure = { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'startup rejected' };
         resolvers.get(tracked.trackingKey)!(tracked.spawnStartupReadinessFailure);
       } });
+    let launchResponse: SpawnSessionResult | undefined;
     freshSessionBoundary = async raw => {
       if (!raw || typeof raw !== 'object' || !('spawnNonce' in raw) || typeof raw.spawnNonce !== 'string') throw new Error('missing_launch_identity');
       const result = transport.startsWith('hosted') ? await waitForTerminalHostedSessionWebhook({
@@ -2470,10 +2485,12 @@ describe('composed Workflow front door and claimed execution', () => {
       }) : await spawnRegularProcessAndWaitForWebhook({ args: [], directory,
         options: { directory, spawnNonce: raw.spawnNonce }, trackedSpawnOptions: { directory, spawnNonce: raw.spawnNonce },
         normalizedExistingSessionId: '', effectiveResume: '', directoryCreated: false, extraEnvForChildWithMessage: {},
-        processEnv: { NODE_ENV: 'test', PATH: process.env.PATH, HAPPIER_DAEMON_STARTUP_SOURCE: 'test' },
+        processEnv: { NODE_ENV: 'test', PATH: directory, XDG_RUNTIME_DIR: directory, HAPPIER_DAEMON_STARTUP_SOURCE: 'test' },
+        runnerLaunchOptions: { runtimeDecision: { runtime: 'node', argvPrefix: [entrypoint] } },
         trackedSessionsByKey: wrappers, spawnAwaiterByKey: awaiters, spawnResultResolverByKey: resolvers,
         spawnWebhookTimeoutByKey: timeouts, resolveCanonicalTrackedSessionId: () => '', onChildExited,
         spawnLifecycleCallbacks: lifecycle, cleanupSpawnResources: async () => {}, logDebug: () => {}, warn: () => {} });
+      launchResponse = result;
       if (result.type !== 'error') throw new Error('expected_startup_failure');
       if (transport === 'hosted_incomplete' || transport === 'hosted_window_only' || transport === 'hosted_runner_alive' || transport === 'windows_incomplete') {
         expect(result.errorDetail).toBeUndefined();
@@ -2499,7 +2516,8 @@ describe('composed Workflow front door and claimed execution', () => {
       const coordination = workflowDaemonProcess({ storage: kit, sessionInput, directory })({ runId, attempt: 0,
         expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope });
       if (transport === 'foreign_nonce' || transport === 'hosted_incomplete' || transport === 'hosted_window_only' || transport === 'hosted_runner_alive' || transport === 'hosted_foreign_nonce' || transport === 'hosted_miswired' || transport === 'windows_incomplete' || transport === 'windows_foreign_nonce' || transport === 'windows_miswired') {
-        await expect(coordination).rejects.toMatchObject({ code: 'SPAWN_FAILED' });
+        const settlement = await coordination.then(value => ({ value }), (error: unknown) => ({ error }));
+        expect(settlement, JSON.stringify(launchResponse)).toMatchObject({ error: { code: 'SPAWN_FAILED' } });
         const unknown = openRowProgress(kit, rowFor(kit, 'launch')!);
         expect(rowFor(kit, 'launch')!.lifecycle).not.toBe('failed');
         const observe = createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null }, machineId,
@@ -2522,7 +2540,9 @@ describe('composed Workflow front door and claimed execution', () => {
         expect(sessionInput.enqueue).not.toHaveBeenCalled();
         return;
       }
-      await expect(coordination).resolves.toMatchObject({ state: 'interrupted' });
+      const outcome = await coordination;
+      expect(outcome, JSON.stringify({ outcome, launchResponse }))
+        .toMatchObject({ state: 'interrupted' });
       const launch = rowFor(kit, 'launch')!;
       expect(launch.lifecycle).toBe('failed');
       expect(openRowProgress(kit, launch)).toMatchObject({ reason: { code: 'SPAWN_FAILED' } });
@@ -3805,6 +3825,11 @@ describe('composed Automation workflow claim and optional receipt', () => {
           expect(options?.headers?.Authorization).toBe('Bearer guest-token');
           return { status: 200, data: { id: accountId } };
         }
+        if (new URL(url, 'http://workflow-home.test').pathname === `/v1/machines/${machineId}/access`) {
+          expect(options?.headers?.Authorization).toBe('Bearer guest-token');
+          return { status: 200, data: createMachineAccessReadFixture({ machineId, custodianAccountId,
+            effectiveAccessClass: 'full' }) };
+        }
         if (url.endsWith('/v3/automations/worker/assignments')) return { data: { assignments: [],
           settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } } };
         if (url.endsWith('/v3/automations/worker/run-lifecycle')) return { data: { sources: [] } };
@@ -4261,15 +4286,10 @@ describe('composed Automation workflow claim and optional receipt', () => {
       triggerRevision: 4, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: 'trigger-1',
         evidence: { v: 1, kind: 'schedule', scheduledFor } }), occurredAt: scheduledFor, evidence: { scheduledFor } });
     if (cause.kind !== 'trigger') throw new Error('schedule_cause_fixture_invalid');
-    const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
-      accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
-    }) : undefined;
-    const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
-      ? { kind: 'available', witness: currentness }
-      : { kind: 'available', witness: { mode, version: 1,
-        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material!.contentPublicKeyFingerprint) }, material: material! };
-    const credentials: StoredCredentials = { token: 'token', encryption: mode === 'plain' ? null
-      : { type: 'legacy', secret: new Uint8Array(32).fill(7) } };
+    const { material, encryption, admissionCensus, accountSecret, enrolled, homeId } = await createDirectRunKeyFixture(mode, null);
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
+      : { type: 'legacy', secret: accountSecret } };
     const definitionId = '2e17b7b7-1977-4b5b-9957-781ec43c5b54';
     let storedArtifact: Record<string, unknown> = {};
     let readClaimResponse: (() => unknown) | undefined;
@@ -4287,7 +4307,15 @@ describe('composed Automation workflow claim and optional receipt', () => {
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
       return { status: 200, data: storedArtifact };
     });
+    if (savedSource && enrolled) vi.stubGlobal('fetch', vi.fn(async request => {
+      const pathname = new URL(String(request)).pathname;
+      expect(pathname).toBe('/v1/features/authenticated');
+      return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+    }));
     const get = savedSource ? vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      if (url.endsWith(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)) return { status: 200, headers: {}, data: {
+        ...createAccountEncryptionCurrentnessFixture({ mode }), pqEnrollmentAvailable: true, accountScopedWriteV2At: 1, ...enrolled,
+      } };
       if (url.endsWith('/v1/account/encryption/currentness') || /\/v2\/sessions\//.test(url)) return readSessionReadiness(url);
       if (url.endsWith(`/v1/artifacts/${definitionId}/access/recipients`)) return { status: 200,
         data: { artifactId: definitionId, ownerAccountId: accountId, access: 'owner', encryptionMode: mode,
@@ -4307,9 +4335,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
       });
       const kit = createWorkflowRunStorageTestkit({ runId, machineId,
         origin: { kind: 'automation', automationId: 'automation-1', cause }, state: 'claimed',
-        keyCensus: { runId, ownerAccountId: accountId, access: 'owner', visibleTeamId: null, encryptionMode: mode,
-          ownerAccountCurrentness: encryption.witness, dataEncryptionKey: null,
-          callerDataEncryptionKey: null, recipients: [] },
+        keyCensus: admissionCensus(runId),
       });
       const sessionInput = sessionInputBoundary();
       const payload = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...(savedSource ? {} : { inlineDefinition: definition }),
@@ -4328,7 +4354,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
           ...(savedSource ? { workflowDefinitionId: definitionId } : {}) },
         accountCurrentness: encryption.witness,
       });
-      const claimClient = createAutomationClaimClient({ token: 'token', createPublisherHeader: async () => null });
+      const claimClient = createAutomationClaimClient({ token, createPublisherHeader: async () => null });
       const executeClaim = async () => {
         const claimed = await claimClient.claimRun({ machineId, leaseDurationMs: 120_000 });
         if (claimed.run === null || claimed.automation === null || claimed.accountCurrentness === undefined) {
@@ -4468,6 +4494,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
 
 async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWriteV2At: number | null = 1) {
   const accountSecret = new Uint8Array(32).fill(7);
+  const homeId = 'srv_0123456789abcdefghijklmnopqrstuv';
   const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
     accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: accountSecret,
       contentRoot: deriveAccountContentRootV2(accountSecret) },
@@ -4477,9 +4504,7 @@ async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWr
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) },
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }), material }
     : { kind: 'available', witness: currentness };
-  const enrolled = material ? await createArtifactOwnerRecipientFixture({
-    homeId: 'srv_0123456789abcdefghijklmnopqrstuv', accountId, accountSecret,
-  }) : undefined;
+  const enrolled = material ? await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret }) : undefined;
   const ownerRecipient = enrolled && projectVerifiedOtherResourceRecipientV1(enrolled.signedXWingRecipient.binding);
 
   const admissionCensus = (runId: string) => ({
@@ -4492,6 +4517,9 @@ async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWr
     encryption,
     admissionCensus,
     accountSecret,
+    material,
+    enrolled,
+    homeId,
     async prepare(runId: string, keyByte: number) {
       const census = admissionCensus(runId);
       const { runCrypto, recipientKeyEnvelopes } = await prepareWorkflowRunDataKeyV1({ accountId, encryption, census,
@@ -5270,8 +5298,11 @@ describe('composed durable rows carry no fabricated defaults', () => {
     const lifecycles: string[] = [];
     const storage = {
       execute: async (operation: WorkflowRunStorageTestkitOperation, options?: Readonly<{ signal?: AbortSignal }>) => {
-        if (typeof operation.lifecycle === 'string') lifecycles.push(operation.lifecycle);
-        return await kit.execute(operation, options);
+        const response = await kit.execute(operation, options);
+        if (operation.operation === 'invocations.admit') {
+          lifecycles.push(...operation.invocations.flatMap(row => row.lifecycle ? [row.lifecycle] : []));
+        }
+        return response;
       },
     };
     await expect(workflowDaemonProcess({ storage, sessionInput: sessionInputBoundary(), directory })({
