@@ -101,15 +101,15 @@ async function lockSlot(path, signal, nonblock) {
 }
 
 async function takeSlot(paths, signal) {
-  for (const path of paths) {
+  for (const [index, path] of paths.entries()) {
     const fd = await lockSlot(path, signal, true);
-    if (fd !== undefined) return fd;
+    if (fd !== undefined) return { fd, index };
   }
   // Only the FIFO head reaches these blocking locks. Wait on any permit's
   // real release and cancel the other lock helpers without polling the host.
   const selection = new AbortController();
   const waiting = signal ? AbortSignal.any([signal, selection.signal]) : selection.signal;
-  const candidates = paths.map(path => lockSlot(path, waiting, false));
+  const candidates = paths.map(async (path, index) => ({ fd: await lockSlot(path, waiting, false), index }));
   let chosen;
   try {
     chosen = await Promise.any(candidates);
@@ -120,7 +120,7 @@ async function takeSlot(paths, signal) {
   } finally {
     selection.abort();
     for (const result of await Promise.allSettled(candidates)) {
-      if (result.status === 'fulfilled' && result.value !== chosen) closeSync(result.value);
+      if (result.status === 'fulfilled' && result.value !== chosen) closeSync(result.value.fd);
     }
   }
 }
@@ -162,7 +162,7 @@ export async function runFocusedSlot({ execution, diskFloorBytes, slots, signal,
     } finally { ticket.release(); }
     return await run(permit);
   } finally {
-    if (permit !== undefined) closeSync(permit);
+    if (permit !== undefined) closeSync(permit.fd);
   }
 }
 
@@ -184,11 +184,12 @@ async function runAttached({ execution, diskFloorBytes, slots }, command, args) 
       // Share the locked open file description with outer custody. SSH or
       // driver death closes stdin and leaves capacity occupied until custody
       // settles. Custody closes the descriptor at its payload boundary.
-      // Vitest's own module cache is on by default. No later run could reuse it
-      // here, so it only cost writing thousands of files in every run.
+      // Vitest's own module cache is on by default and keyed by path alone here.
+      // The worker turns it on where a key covers what else decides an import.
       const custody = spawn(command, args, {
-        env: { ...process.env, VITEST_FS_MODULE_CACHE: '0', HAPPIER_FOCUSED_SLOT_LEASE_FD: String(custodyPermitFd) },
-        stdio: ['pipe', 'inherit', 'inherit', ...Array(custodyPermitFd - 3).fill('ignore'), permit],
+        env: { ...process.env, VITEST_FS_MODULE_CACHE: '0', HAPPIER_FOCUSED_SLOT_LEASE_FD: String(custodyPermitFd),
+          HAPPIER_FOCUSED_SLOT_INDEX: String(permit.index) },
+        stdio: ['pipe', 'inherit', 'inherit', ...Array(custodyPermitFd - 3).fill('ignore'), permit.fd],
       });
       const endCustodyInput = () => custody.stdin.end();
       pending.signal.addEventListener('abort', endCustodyInput, { once: true });

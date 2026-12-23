@@ -10,7 +10,8 @@ set -u
 lifetime_stdin=${HAPPIER_REMOTE_EXEC_LIFELINE-0}
 control_stdin=${HAPPIER_REMOTE_EXEC_CONTROL_STDIN-0}
 focused_slot_lease_fd=${HAPPIER_FOCUSED_SLOT_LEASE_FD-}
-unset HAPPIER_REMOTE_EXEC_LIFELINE HAPPIER_FOCUSED_SLOT_LEASE_FD
+focused_slot_index=${HAPPIER_FOCUSED_SLOT_INDEX-}
+unset HAPPIER_REMOTE_EXEC_LIFELINE HAPPIER_FOCUSED_SLOT_LEASE_FD HAPPIER_FOCUSED_SLOT_INDEX
 
 # Only this wrapper keeps a direct slot occupied. Its children never hold the lock.
 close_focused_slot_lease() {
@@ -580,7 +581,13 @@ if [ -n "$command_temp_parent" ]; then
   # Acquire scratch after installing the teardown traps. The 45-byte Chromium
   # socket suffix leaves 62 bytes of the 107-byte Linux limit for TMPDIR.
   # /var/tmp/hstack-XXXXXX is 22 bytes, independent of the target name.
-  command_temp=$(mktemp -d "$command_temp_parent/hstack-XXXXXX") || exit 1
+  # The slot lock makes its path unique, so tools that key on absolute paths
+  # can recognise the previous run. A crashed run's leftover needs a new path.
+  if [ -n "$focused_slot_index" ]; then
+    slot_temp=$(printf '%s/hstack-slot%02d' "$command_temp_parent" "$focused_slot_index")
+    if mkdir -m 700 "$slot_temp" 2>/dev/null; then command_temp=$slot_temp; fi
+  fi
+  [ -n "$command_temp" ] || command_temp=$(mktemp -d "$command_temp_parent/hstack-XXXXXX") || exit 1
   command_temp_token=$(heavyweight_process_token "$$")
   export HAPPIER_REMOTE_EXEC_COMMAND_TEMP="$command_temp"
   if [ -z "${TMPDIR-}" ]; then

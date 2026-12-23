@@ -29,6 +29,7 @@ import {
 import { shouldSubmitExactTreeService, submitExactTreeService } from './lib/exactTreeService.mjs';
 import { exactMonotonicMs, exactRouteFields, reportExactPreflight, reportFocusedWorktreeCapture } from './lib/exactTreeTelemetry.mjs';
 import { exactTestFailureKey, executedCount, judgeExactRedBaseline, readExactPhaseResult, reportPairVerdict, writeExactPhaseResult } from './lib/exactTreeVerdict.mjs';
+import { quickRunModuleCacheEnv } from './lib/quickRunModuleCache.mjs';
 import { CLI_INTEGRATION_RE } from './lib/testFileNames.mjs';
 
 const entry = fileURLToPath(import.meta.url);
@@ -437,8 +438,11 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
             await setCommitAdmissionDiskIdle(env, true);
           }
         }
+        // Only quick runs reuse transformed modules. Exact runs keep the cache off.
+        const moduleCacheEnv = directFocused ? quickRunModuleCacheEnv({ scratch, source, installIdentity,
+          environment: readExactTreeCommand(command).environment }) : {};
         const runPayload = payloadEnv => runTest({ phase: name, expected: Number(expected), cwd, scratch,
-          tests, command, component, groups, env: { ...payloadEnv, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal, onCount,
+          tests, command, component, groups, env: { ...payloadEnv, ...moduleCacheEnv, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal, onCount,
           onInit: reportTestStart && (runnerTick => {
             if (runnerTick >= workerStartedTick) reportTestStart(runnerTick - workerStartedTick);
           }),

@@ -2661,6 +2661,7 @@ Fleet rule r337 (owner-approved, 2026-12-22) sets the default route.
 
 - Placement belongs to `hstack-exec` and the scheduler. Lane briefs name no hosts.
 - Named UI and CLI Vitest files from a sparse lane worktree skip the scheduler. They run in warm checkouts on the hosts with `focusedSlots` in `dev-targets.json`, where one is free or else in arrival order. When every slot is busy, the run waits its turn there. The scheduler takes it only when no such host is reachable and above its memory and disk floors. RED/GREEN pairs, `--queue-first`, whole suites and other packages stay on the scheduled route.
+- These direct runs reuse modules that an earlier run on the same slot transformed, through Vitest's `fsModuleCache`. `scripts/testing/lib/quickRunModuleCache.mjs` owns when a slot starts a new cache. If you doubt a verdict, repeat the run with `--fsModuleCache=false` after `vitest run`. To switch the cache off for everyone on a host, create `/var/tmp/focused-direct-module-cache-<uid>/off`. Exact runs and release checks never use it.
 - A stale generated file never stops a development or test run. Preparation regenerates it in the run's own copy. Releases, CI and pushes to other refs still refuse it.
 - A run counts only when every requested spec executed and reached its assertions. A setup failure, or a run with zero relevant assertions, is no verdict.
 - After the change lands, cancel your own queued exact units for it. Keep a healthy pending request that still provides unique evidence.

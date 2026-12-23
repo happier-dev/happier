@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createWriteStream } from 'node:fs';
-import { readdir, watch } from 'node:fs/promises';
+import { mkdir, readdir, rm, watch } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -242,4 +242,28 @@ test('a direct payload runs without Vitest\'s module cache and inherits neither 
   child.stderr.on('data', chunk => { output += chunk; });
   try { assert.deepEqual(await completion, [81, null], output); }
   finally { child.stdin.destroy(); }
+});
+
+test('runs in one slot get the same scratch path, and a leftover folder falls back to a new one', linux, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'direct-focused-slot-' });
+  const custody = fileURLToPath(new URL('./remote_execution_custody.sh', import.meta.url));
+  const { binDir } = writeFakeBin({ root, name: 'systemctl', content: '#!/bin/bash\ncase "$*" in *LoadState*) echo loaded ;; *ActiveState*) echo inactive ;; esac\n' });
+  writeFakeBin({ root, name: 'systemd-run', content: '#!/bin/bash\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n' });
+  const env = buildStackHarnessEnv({ binDirs: [binDir], extraEnv: { HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE: '1', HAPPIER_REMOTE_EXEC_LIFELINE: '1' } });
+  const run = async name => {
+    const child = startDriver(root, name, ['bash', custody, 'run', join(root, `${name}.pid`), name,
+      process.execPath, '-e', 'console.log("SCRATCH=" + process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP)'], { env });
+    let output = '';
+    child.stdout.on('data', chunk => { output += chunk; });
+    child.stderr.on('data', chunk => { output += chunk; });
+    try { assert.deepEqual(await once(child, 'close'), [0, null], output); }
+    finally { child.stdin.destroy(); }
+    return /^SCRATCH=(.*)$/mu.exec(output)[1];
+  };
+  const taken = await run('first');
+  assert.match(taken, /^\/var\/tmp\/hstack-slot\d\d$/u);
+  assert.equal(await run('second'), taken);
+  await mkdir(taken, { mode: 0o700 });
+  t.after(() => rm(taken, { recursive: true, force: true }));
+  assert.notEqual(await run('leftover'), taken);
 });
