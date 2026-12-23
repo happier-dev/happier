@@ -1,6 +1,7 @@
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { startExecutionRun } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
+import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -3370,8 +3371,8 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
                 const result = await startExecutionRun({
                     params: { sessionId: 'parent-session', backendTarget, intent: 'agent', permissionMode: 'read_only',
                         instructions: 'Continue the earlier conversation', runClass: 'bounded', retentionPolicy: 'resumable',
-                        ioMode: 'request_response', resumeHandle: { kind: 'provider_session.v1', backendTarget,
-                            providerSessionId: 'old-provider-conversation' } },
+                        ioMode: 'request_response', resumeHandle: { kind: 'provider_session.v1',
+                            backendTarget: readBackendTargetRefV2(backendTarget), providerSessionId: 'old-provider-conversation' } },
                     parentProvider: 'claude', createRuntime: () => unsupportedResume,
                     runs: new Map(), controllers: new Map(), getNowMs: Date.now, budgetRegistry: null,
                     sendAcp: async () => {}, streamedTranscriptSession: null, enqueueMarkerWrite: async () => {},
