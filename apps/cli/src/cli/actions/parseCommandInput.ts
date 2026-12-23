@@ -203,7 +203,6 @@ function parsePartialInputFields(
   supplied: Readonly<Record<string, unknown>>,
   schema?: z.ZodMiniType,
   secretInput?: SecretInputDeclaration,
-  unresolvedFields?: ReadonlySet<string>,
 ): Readonly<Record<string, unknown>> | ActionCliParseFailure {
   const parsed: Record<string, unknown> = {};
   const issues: z.core.$ZodIssue[] = [];
@@ -226,8 +225,7 @@ function parsePartialInputFields(
       [field, z.optional(fieldSchema)]
     )));
     const refined = z.object(partialShape).check(...checks).safeParse(parsed);
-    const issues = refined.error?.issues.filter(issue => !unresolvedFields?.has(String(issue.path[0]))) ?? [];
-    if (issues.length > 0) return schemaFailure(new z.core.$ZodError(issues));
+    if (!refined.success) return schemaFailure(refined.error);
   }
   return Object.freeze(parsed);
 }
@@ -437,7 +435,8 @@ export function composeActionCliInput(params: Readonly<{
  * caller schema's own object-level rules — the same check composition applies to
  * a partial overlay. A retained workflow uses it to refuse a malformed Action
  * field before it reads credentials or resolves its own workflow-owned fields.
- * A rule about a field still to be resolved is decided at composition instead.
+ * While one of those is missing, the object-level rules can't be decided; composition
+ * applies them to the complete input.
  */
 export function validateActionCliCallerFields(
   callerSchema: z.ZodMiniType,
@@ -446,7 +445,8 @@ export function validateActionCliCallerFields(
 ): ActionCliParseFailure | null {
   const shape = readObjectShape(callerSchema);
   if (shape === null) return null;
-  const checked = parsePartialInputFields(shape, supplied, callerSchema, undefined, unresolvedFields);
+  const complete = ![...unresolvedFields ?? []].some(field => Object.hasOwn(shape, field) && !Object.hasOwn(supplied, field));
+  const checked = parsePartialInputFields(shape, supplied, complete ? callerSchema : undefined);
   return isParseFailure(checked) ? checked : null;
 }
 
