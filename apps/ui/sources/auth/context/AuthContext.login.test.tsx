@@ -668,28 +668,28 @@ describe('AuthContext.login', () => {
         }
     });
 
-    it('does not publish exact-target credentials after focus changes while suppression clears', async () => {
+    it('does not publish exact-target credentials after focus changes before they are applied', async () => {
         const { a: homeA, b: homeB } = await prepareHomes('a', 'b');
         const homeACredentials = { token: buildTokenWithSub('home-a') };
         await focusHome(homeA);
         const screen = await mountAuth(null);
         const writeStarted = createDeferred<void>();
         const releaseWrite = createDeferred<void>();
-        const writeSecureStore = SecureStore.setItemAsync;
+        const deleteSecureStore = SecureStore.deleteItemAsync;
         let held = false;
-        // Hold the suppression clear at the native store: focus moves to Home B during that await.
-        vi.spyOn(SecureStore, 'setItemAsync').mockImplementation(async (key, value) => {
-            if (!held && key.includes('auth_auto_redirect_suppressed_until')) {
+        // Hold the sign-in after its save, where it clears Home A's sign-out intent: focus moves to Home B during that await.
+        vi.spyOn(SecureStore, 'deleteItemAsync').mockImplementation(async key => {
+            if (!held && key.includes('home_deliberate_sign_out')) {
                 held = true;
                 writeStarted.resolve();
                 await releaseWrite.promise;
             }
-            return await writeSecureStore(key, value);
+            return await deleteSecureStore(key);
         });
         let login: Promise<unknown> | undefined;
         try {
             await act(async () => {
-                login = getCurrentAuth()!.loginWithCredentials(homeACredentials, { target: homeA });
+                login = getCurrentAuth()!.loginWithCredentials(homeACredentials, { target: homeA, signInMethodId: 'email_password' });
                 void login.catch(() => undefined);
                 await writeStarted.promise;
                 await focusHome(homeB);

@@ -873,7 +873,11 @@ async function mountCurrentEncryptionHome(params: Readonly<{
             const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
             requests.push({ path, method, body });
             if (path === '/health') return Response.json({});
-            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createAccountFeaturesResponse({ encryptionAccountOptOutEnabled: true }));
+            if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                // A certificate step-up checks which Home answers before it lends the sign-in.
+                const features = createAccountFeaturesResponse({ encryptionAccountOptOutEnabled: true });
+                return Response.json({ ...features, capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: homeIdentity } } });
+            }
             if (path === '/v1/account/encryption' && method === 'PATCH' && (params.retainedCredential || enrolledRecipient)
                 && (body as { operation?: unknown } | null)?.operation === 'prepare_pq_enrollment') {
                 if (enrolledRecipient) return Response.json({ status: 'enrolled', enrollment: enrolledRecipient });
@@ -1109,11 +1113,11 @@ describe('Account encryption current Home authority', () => {
         const home = await mountCurrentEncryptionHome({ mode: 'e2ee', ownerMaterialUnavailable: true });
         try {
             await act(async () => { await home.screen.findByTestId('settings-account-encryption-mode-switch')?.props.onValueChange(false); });
-            await vi.waitFor(() => expect(home.alert).toHaveBeenCalledWith('common.error', 'settingsAccount.encryptionUpdateFailed'));
+            await vi.waitFor(() => expect(home.alert).toHaveBeenCalledWith('common.error', 'settingsAccount.encryptionUpdateFailed errors.tryAgain'));
             expect(home.requests.some(row => row.path === '/v2/sessions/archived')).toBe(true);
             expect(home.migrations).toEqual([]);
             expect(home.mode).toBe('e2ee');
-            expect(home.alert).toHaveBeenCalledWith('common.error', 'settingsAccount.encryptionUpdateFailed');
+            expect(home.alert).toHaveBeenCalledWith('common.error', 'settingsAccount.encryptionUpdateFailed errors.tryAgain');
         } finally { await home.dispose(); }
     });
 
