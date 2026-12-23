@@ -2642,6 +2642,20 @@ exports[`preserves every declared method and complete effective policy through d
   },
   {
     "agentMachineReach": "drive",
+    "method": "daemon.browser.bridge.status.watch",
+    "ownerPacket": "PMS-5",
+    "rationale": "Daemon-local bridge status from the existing personal-browser custodian owner, without server persistence or Session delegation.",
+    "routeClass": "direct_ephemeral",
+    "rpcClassification": "internal_only",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": false,
+    },
+    "sharedMachineAccess": "use",
+  },
+  {
+    "agentMachineReach": "drive",
     "method": "daemon.browser.profile.loginSources",
     "ownerPacket": "PMS-5",
     "rationale": "Private native browser login exchange. Manage grants access to the Machine OS user and its browser stores.",
@@ -6565,6 +6579,21 @@ exports[`preserves every declared method and complete effective policy through d
     "method": "session.role.set",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
+    "routeClass": "server_required",
+    "rpcClassification": "action_spec_bound",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": true,
+    },
+    "serverRequiredReason": "durable_session_write",
+    "sharedMachineAccess": "use",
+  },
+  {
+    "actionSpecId": "crews.update",
+    "method": "crews.update",
+    "ownerPacket": "PMS-5",
+    "rationale": "Session-backed Crew updates use the addressed owner and its edit journal.",
     "routeClass": "server_required",
     "rpcClassification": "action_spec_bound",
     "scope": {
