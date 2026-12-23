@@ -42,6 +42,7 @@ import { PageHeaderMenu, type PageHeaderMenuAction, type PageHeaderMenuIntent } 
 import { Item } from '@/components/ui/lists/Item';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { transcriptToolCallsOptionsWithDefault } from '@/components/sessions/transcript/toolCalls/transcriptToolCallsOptions';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
@@ -214,9 +215,11 @@ function BuiltInPresetDetail({ profile }: Readonly<{ profile: NonNullable<Return
             leading={<PageHeaderMarkSlot><ProfileCompatibilityIcon profile={{ compatibility: {}, compatibilityByTargetKey: profile.compatibilityByTargetKey, isBuiltIn: true }} size={22} /></PageHeaderMarkSlot>}
             primaryAction={{ testID: 'settings.profiles.detail.duplicate', title: t('profiles.actions.duplicateProfile'),
                 onPress: () => openProfileCollectionHref(router, newProfileRoute(profile.id), true, 'ProfileDetail.duplicate') }} />
-        {profile.placement && typeof profile.placement === 'object' && 'kind' in profile.placement && profile.placement.kind === 'managed'
-            ? <Item title={t('workflows.page.sections.whereTitle')} detail={t('newSession.folder.noFolder')} showChevron={false} mode="info" /> : null}
-        {toolCalls ? <Item title={t('session.toolCallActions.title')} detail={toolCalls.label} showChevron={false} mode="info" /> : null}
+        <ItemGroup>
+            {profile.placement && typeof profile.placement === 'object' && 'kind' in profile.placement && profile.placement.kind === 'managed'
+                ? <Item title={t('workflows.page.sections.whereTitle')} detail={t('newSession.folder.noFolder')} showChevron={false} mode="info" /> : null}
+            {toolCalls ? <Item title={t('session.toolCallActions.title')} detail={toolCalls.label} showChevron={false} mode="info" /> : null}
+        </ItemGroup>
     </ItemList>;
 }
 
