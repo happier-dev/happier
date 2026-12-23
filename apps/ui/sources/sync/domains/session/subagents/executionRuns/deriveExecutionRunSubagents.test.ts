@@ -284,6 +284,14 @@ describe('deriveExecutionRunSubagents status derivation', () => {
 });
 
 describe('deriveExecutionRunSubagents display title', () => {
+    it('keeps the name a Run was started with', () => {
+        const [run] = deriveExecutionRunSubagents({ messages: [
+            createRunToolMessage({ id: 'm-named', runId: 'run_named', state: 'completed',
+                input: { intent: 'delegate', display: { title: 'Finder' } } }),
+        ] });
+        expect(run?.display.title).toBe('Finder');
+    });
+
     it('names an unlabelled Run by what it is for, never by its id', () => {
         const runs = deriveExecutionRunSubagents({ messages: [
             createRunToolMessage({ id: 'm-summary', runId: 'run_b7a65528', state: 'completed', input: { intent: 'scm_diff_summary' } }),

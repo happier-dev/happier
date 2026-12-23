@@ -34,6 +34,23 @@ describe('listExecutionRunPublicStatesFromHistoryRows', () => {
         }])).toEqual([]);
     });
 
+    it('keeps the name a Run was started with', () => {
+        const row = (id: string, createdAt: number, data: Record<string, unknown>) => ({
+            id, createdAt, role: 'agent' as const,
+            raw: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: { callId: 'named-call', ...data } } },
+        });
+        const [run] = listExecutionRunPublicStatesFromHistoryRows([
+            row('call', 10, { type: 'tool-call', name: 'SubAgentRun', input: {
+                runId: 'named-run', intent: 'delegate', display: { title: 'Finder' },
+                backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+            } }),
+            row('result', 20, { type: 'tool-result', output: {
+                _happier: { canonicalToolName: 'SubAgentRun' }, runId: 'named-run', status: 'succeeded',
+            } }),
+        ]);
+        expect(run?.display).toEqual({ title: 'Finder' });
+    });
+
     it('reconstructs canonical timestamps when a tool result row arrives before an older tool call row', () => {
         const runs = listExecutionRunPublicStatesFromHistoryRows([
             {

@@ -181,7 +181,7 @@ export function listExecutionRunPublicStatesFromHistoryRows(rows: readonly RawHi
             sidechainId: nextSidechainId,
             intent: readString(input, 'intent') ?? readString(output, 'intent') ?? current?.intent ?? null,
             backendTarget: readBackendTarget(input, output) ?? current?.backendTarget ?? null,
-            displayTitle: readString(input, 'label') ?? readString(output, 'label') ?? current?.displayTitle ?? null,
+            displayTitle: readString(asRecord(input?.display), 'title') ?? readString(asRecord(output?.display), 'title') ?? current?.displayTitle ?? null,
             requestedConfiguration:
                 readRequestedConfiguration(input)
                 ?? readRequestedConfiguration(output)

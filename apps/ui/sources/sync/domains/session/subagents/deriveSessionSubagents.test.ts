@@ -128,7 +128,7 @@ describe('deriveSessionSubagents', () => {
                     id: 'message_run_1',
                     name: 'SubAgentRun',
                     state: 'running',
-                    input: { runId: 'run_1', label: 'Reviewer A' },
+                    input: { runId: 'run_1', display: { title: 'Reviewer A' } },
                     result: { sidechainId: 'subagent_run_1' },
                     toolExtras: { id: 'tool_subagent_run_1' },
                 }),

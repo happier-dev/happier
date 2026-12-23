@@ -63,6 +63,12 @@ function readLaunchOrigin(value: unknown): ExecutionRunLaunchOrigin | null {
     return parsed.success ? parsed.data : null;
 }
 
+/** The name a Run was started with. */
+function readDisplayTitle(record: Record<string, unknown>): string | null {
+    const display = record.display;
+    return display && typeof display === 'object' ? readOptionalString(display as Record<string, unknown>, 'title') : null;
+}
+
 /** Per-call facts only: previous observations and legacy backend fallback belong to the index. */
 export function readTranscriptExecutionRunToolFields(tool: ToolCall) {
     const inputRecord = tool.input && typeof tool.input === 'object'
@@ -73,7 +79,7 @@ export function readTranscriptExecutionRunToolFields(tool: ToolCall) {
         : {};
     return {
         runId: readExecutionRunIdFromToolPayload(tool),
-        displayLabel: readOptionalString(inputRecord, 'label') ?? readOptionalString(resultRecord, 'label'),
+        displayLabel: readDisplayTitle(inputRecord) ?? readDisplayTitle(resultRecord),
         sidechainId: resolveToolTranscriptSidechainId({ tool, normalizedToolName: 'SubAgentRun' }),
         backendTarget: readBackendTargetRef(inputRecord.backendTarget) ?? readBackendTargetRef(resultRecord.backendTarget),
         backendId: readOptionalString(inputRecord, 'backendId') ?? readOptionalString(resultRecord, 'backendId'),
