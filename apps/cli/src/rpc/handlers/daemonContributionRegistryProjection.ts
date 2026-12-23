@@ -1693,7 +1693,7 @@ async function withProjectionBuild<T>(
                 settingsById: Object.freeze(content.projection.settingsById),
                 familiesById: Object.freeze(content.projection.familiesById),
                 diagnostics: Object.freeze(content.projection.diagnostics),
-            });
+            }) as typeof content.projection;
             const frozenContent = { ...content, projection: frozenProjection };
             const response = full ? Object.freeze({ ...content,
                 projectionDigest: createHash('sha256').update(JSON.stringify(content)).digest('hex'),
