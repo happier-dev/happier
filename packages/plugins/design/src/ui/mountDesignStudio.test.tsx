@@ -17,7 +17,10 @@ import { createPluginTestkit, SURFACE_CONTEXT_THEME_FIXTURE } from '@happier-dev
 import type { PluginHostedWebArtifactBinaryOperationV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
+import { configuration } from '../../../../../apps/cli/src/configuration';
 import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
+import { createWorktreeReadTransferHost } from '../../../../../apps/cli/src/transfers/worktreeReadTransfer';
+import { TransferSessionStore } from '../../../../transfers/src/node/transferSessionStore.js';
 import { EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES } from '../../../../protocol/src/actions/externalActionLimits.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { copyDesignWorkToRepo } from '../actions/designRepoWork.js';
@@ -2257,12 +2260,30 @@ it('retains the selected Unsplash photo and credit after repo reopen, offline vi
   if (!disk) throw new Error('Temporary checkout could not be opened.');
   const checkout = { ...disk, async readFiles(paths: readonly string[]) {
     return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+  }, async readFileRange(input: Parameters<NonNullable<typeof disk.readFileRange>>[0]) {
+    const range = await disk.readFileRange!(input);
+    return range && { ...range, bytes: Uint8Array.from(range.bytes) };
   } };
   await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout Work', work: repoWork('From Git', 58) });
-  const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
-    worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined, admitCheckout: async () => checkout },
-  } });
   const accountScope = { serverId: 'home', accountId: 'designer' };
+  const store = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs });
+  onTestFinished(() => store.dispose());
+  const transfers = createWorktreeReadTransferHost(store);
+  const context = { surface: 'agent', authority: 'account_automation', serverId: accountScope.serverId,
+    machineAdmission: { actorAccountId: accountScope.accountId, custodianAccountId: 'installed-owner', machineId: REPO.machineId,
+      installationId: 'installation', role: 'use', encryptionMode: 'plain' } } as const;
+  const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+    worktreeEnvironment: {
+      readDotenv: async () => undefined, listDotenv: async () => undefined,
+      readTransfer: input => transfers.read(context, input),
+      closeTransfer: input => transfers.close(context, input),
+      async admitCheckout({ workspaceId, machineId }) {
+        if (workspaceId !== REPO.workspaceId || machineId !== REPO.machineId) throw new Error('Another checkout was requested');
+        return transfers.open({ context, signal: new AbortController().signal,
+          retainCleanup: cleanup => onTestFinished(() => cleanup.dispose()), open: async () => checkout });
+      },
+    },
+  } });
   const actions = { async execute(id: string | { localId: string }, input: JsonValue) {
     if (typeof id === 'string') throw new Error(`Unexpected Home Action ${id}`);
     return daemon.invokeAction(id.localId, input, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
