@@ -18,6 +18,24 @@ const context: ScmBackendContext = {
 };
 
 describe('git remote management operations', () => {
+    it('masks an existing remote password in the result without changing Git configuration', async () => {
+        const cwd = mkdtempSync(join(tmpdir(), 'happier-remote-output-'));
+        const git = (args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+        const stored = 'https://fixture:made-up-password@host.test/Repo.git';
+        try {
+            git(['init']);
+            git(['remote', 'add', 'origin', stored]);
+            await runWithRealGitScmRuntime(async () => {
+                const result = await gitRemoteAdd({ context: { ...context, cwd },
+                    request: { name: 'backup', fetchUrl: 'git@host.test:Repo.git' } });
+                expect(result).toMatchObject({ success: true, remotes: expect.arrayContaining([
+                    { name: 'origin', fetchUrl: 'https://fixture:***@host.test/Repo.git', pushUrl: 'https://fixture:***@host.test/Repo.git' },
+                ]) });
+                expect(git(['config', '--get', 'remote.origin.url'])).toBe(stored);
+            });
+        } finally { rmSync(cwd, { recursive: true, force: true }); }
+    });
+
     it.each(['https://org@dev.azure.com/org/project/_git/repo', 'git@host:org/repo.git', 'ssh://git@host/org/repo.git'])(
         'stores username-only remote URLs unchanged for add and set-url: %s', async (url) => {
             const cwd = mkdtempSync(join(tmpdir(), 'happier-remote-url-'));
