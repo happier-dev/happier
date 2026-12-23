@@ -15,7 +15,6 @@ import {
     PluginIdSchema,
 } from '@happier-dev/plugin-sdk/manifest';
 import {
-    PluginWebhookExecutionTargetV1ProtocolSchema,
     PluginWebhookEndpointIdV1JsonSchema,
     PluginWebhookEndpointSetupV1ProtocolSchema,
     PluginWebhookInstallationAuthorizationRefV1ProtocolSchema,
@@ -170,7 +169,6 @@ const conversationConnectionEndpointRequiredResultV1 = defineProtocolObject({
     connectionId: ConversationConnectionIdV1ProtocolSchema,
     webhookContribution: PluginContributionIdentityV1Schema,
     targetMaterialization: ConversationConnectionWebhookTargetMaterializationV1ProtocolSchema,
-    executionTarget: PluginWebhookExecutionTargetV1ProtocolSchema.optional(),
     sourceInstanceId: ConversationConnectionWebhookSourceInstanceIdV1ProtocolSchema,
     webhookEndpointSetup: PluginWebhookEndpointSetupV1ProtocolSchema,
     webhookEndpointIdempotencyKey:
@@ -257,7 +255,6 @@ const conversationConnectionCreateInputV1 = defineProtocolObject({
     providerSetupInput: ConversationJsonValueV1ProtocolSchema,
     credentialRef: ConversationQualifiedConnectedAccountRefV1ProtocolSchema.nullable(),
     selectedTransport: ConversationConnectionCreateSelectableTransportV1ProtocolSchema,
-    executionTarget: PluginWebhookExecutionTargetV1ProtocolSchema.optional(),
     installationAuthorizationRef: PluginWebhookInstallationAuthorizationRefV1ProtocolSchema.optional(),
     endpointContinuation: endpointContinuationV1.optional(),
 }, { policy: 'closed' });
@@ -290,7 +287,6 @@ export const ConversationConnectionTransferInputV1Schema = defineProtocolObject(
     providerSetupInput: ConversationJsonValueV1ProtocolSchema,
     credentialRef: ConversationQualifiedConnectedAccountRefV1ProtocolSchema.nullable(),
     selectedTransport: ConversationConnectionSelectableTransportV1ProtocolSchema,
-    executionTarget: PluginWebhookExecutionTargetV1ProtocolSchema.optional(),
     installationAuthorizationRef: PluginWebhookInstallationAuthorizationRefV1ProtocolSchema.optional(),
     endpointContinuation: endpointContinuationV1.optional(),
 }, { policy: 'closed' });

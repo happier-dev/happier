@@ -74,7 +74,6 @@ describe('Channels V1 connection management contracts', () => {
         const durablePush = {
             ...checkpointedPull,
             selectedTransport: 'durablePush',
-            executionTarget: { kind: 'managedPreset', homeId: 'srv-home', presetId: 'always-on-preset' },
         } as const;
         expect(ConversationConnectionCreateInputV1Schema.parse(durablePush)).toEqual(durablePush);
         const durablePushContinuation = {
@@ -149,9 +148,6 @@ describe('Channels V1 connection management contracts', () => {
                 ...durablePushContinuation.endpointContinuation,
                 webhookEndpointId: 'caller-owned-url.example/webhook',
             },
-        }).success).toBe(false);
-        expect(ConversationConnectionTransferInputV1Schema.safeParse({
-            ...transfer,
         }).success).toBe(false);
         expect(ConversationConnectionTransferInputV1Schema.safeParse({
             ...transfer,
@@ -316,16 +312,12 @@ describe('Channels V1 connection management contracts', () => {
             ...endpointRequired,
             webhookEndpointIdempotencyKey: 'caller key',
         }).success).toBe(false);
-        // The pinned setup arm is the Account endpoint whose secret the server
-        // mints; other setup arms stay with their own held producers.
-        expect(ConversationConnectionCreateResultV1Schema.safeParse({
-            ...endpointRequired,
-            webhookEndpointSetup: {
-                kind: 'githubSharedInstallationV1',
-                installationId: '1',
-                installationAuthorizationRef: 'ref',
-            },
-        }).success).toBe(false);
+        // A shared installation is set up only with the authorization the Home returned for it.
+        const sharedInstallation = { kind: 'githubSharedInstallationV1', installationId: '1' };
+        expect(ConversationConnectionCreateResultV1Schema.safeParse({ ...endpointRequired,
+            webhookEndpointSetup: { ...sharedInstallation, installationAuthorizationRef: 'ref' } }).success).toBe(true);
+        expect(ConversationConnectionCreateResultV1Schema.safeParse({ ...endpointRequired,
+            webhookEndpointSetup: sharedInstallation }).success).toBe(false);
         // The result never carries an endpoint ID: the present-user ensure
         // result is its only producer, and only the continuation input relays
         // it back.

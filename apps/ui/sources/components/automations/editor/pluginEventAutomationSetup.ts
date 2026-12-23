@@ -1,4 +1,3 @@
-import type { ExecutionTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { arePluginMachineExecutionOriginsEqual, arePluginMachineMaterializationRefsEqual, getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import type { PluginEventAutomationSetupResultV1 } from '@happier-dev/protocol/automations/event-setup-result';
@@ -284,7 +283,6 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
      * on only exists once the Event setup Action has returned its source.
      */
     observationTransport: PluginEventAutomationObservationDraft['kind'];
-    executionTarget?: ExecutionTargetV1;
     filter: AutomationEventFilterV1 | null;
     maximumObservationAgeMs: number | null;
     defaultApprovalProfileId?: string | null;
@@ -603,7 +601,6 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
             ? await (params.ensureWebhookEndpoint ?? ensurePluginEventAutomationWebhookEndpoint)({
                 eligibleEvent: current.event,
                 origin: current.origin,
-                ...(params.executionTarget === undefined ? {} : { executionTarget: params.executionTarget }),
                 sourceInstanceId: source.result.sourceInstanceId,
                 existingEndpoint: source.result.webhookEndpoint,
                 webhookRoutingPolicy: parsedRoutingPolicy?.success ? parsedRoutingPolicy.data : undefined,

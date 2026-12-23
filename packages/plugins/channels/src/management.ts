@@ -25,7 +25,6 @@ import { resolveSessionPullRequestFixResolutionProgress } from './sessionPullReq
 import { arePluginMachineExecutionRoutingsEqual, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type {
   AdmittedTargetedOperationExecutionHandle,
-  PluginActionInputById,
   PluginActionResultById,
   PluginMachineExecutionOriginV1,
   PluginMachineExecutionRoutingV1,
@@ -5557,7 +5556,6 @@ async function persistPreparedConversationConnection(
         setup: prepared.setup,
         webhookTargetMaterialization: prepared.webhookTargetMaterialization,
         installationAuthorizationRef: createInput.installationAuthorizationRef,
-        executionTarget: createInput.executionTarget,
       });
     }
     return await continueDurablePushConnectionCreation({
@@ -5624,14 +5622,12 @@ async function prepareEndpointRequiredConnectionJourney(input: Readonly<{
   setup: ConversationProviderSetupResultV1;
   webhookTargetMaterialization: PluginMachineMaterializationRefV1 | undefined;
   installationAuthorizationRef: string | undefined;
-  executionTarget?: PluginActionInputById['plugin.webhook.endpoint.ensure']['executionTarget'];
 }>): Promise<ConversationConnectionEndpointRequiredResult> {
   const attempt = mintConversationConnectionWebhookEndpointAttemptIdentity({
     connectionId: input.connectionId,
   });
   return buildConversationConnectionEndpointRequiredResult({
     attempt,
-    ...(input.executionTarget === undefined ? {} : { executionTarget: input.executionTarget }),
     facts: {
       connectionId: input.connectionId,
       webhookContribution: readDurablePushWebhookContribution(input.setup),
@@ -6165,7 +6161,7 @@ export async function transferConversationConnectionForInvocation(
   if (transferInput.selectedTransport === 'durablePush' && oldTransport !== 'durablePush' && transferInput.endpointContinuation === undefined) {
     return await prepareEndpointRequiredConnectionJourney({ connectionId: transferInput.connectionId,
       setup: prepared.setup, webhookTargetMaterialization: prepared.webhookTargetMaterialization,
-      installationAuthorizationRef: transferInput.installationAuthorizationRef, executionTarget: transferInput.executionTarget });
+      installationAuthorizationRef: transferInput.installationAuthorizationRef });
   }
   let webhookEndpoint: ConversationConnectionWebhookEndpoint | undefined;
   let registration: ReturnType<typeof prepareWebhookRegistration> | undefined;

@@ -21,4 +21,3 @@ export type { PluginWebhookTestFixture } from '../webhooks.js';
 export type { PluginWebhookVerifier } from '../webhooks.js';
 export { decodePluginWebhookActionRawBody } from '../webhooks.js';
 export { definePluginWebhookTestFixture } from '../webhooks.js';
-export { PluginWebhookExecutionTargetV1ProtocolSchema } from '../webhooks.js';

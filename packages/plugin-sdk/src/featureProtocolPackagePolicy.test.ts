@@ -640,7 +640,6 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
         'PluginWebhookEndpointSetupV1',
         'PluginWebhookEndpointSetupV1ProtocolSchema',
         'PluginWebhookEndpointSetupV1Schema',
-        'PluginWebhookExecutionTargetV1ProtocolSchema',
         'PluginWebhookInstallationAuthorizationRefV1ProtocolSchema',
     ]),
     [`${SDK_PACKAGE_NAME}/sessions`]: new Set([

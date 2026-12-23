@@ -1,4 +1,3 @@
-import type { ExecutionTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { PluginWebhookEndpointEnsureInputV1Schema, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointReadInputV1Schema, PluginWebhookEndpointReadResultV1Schema, resolvePluginWebhookEndpointAuthoringSetupV1, type PluginWebhookEndpointEnsureResultV1, type PluginWebhookEndpointReadResultV1, type PluginWebhookRoutingPolicyV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -114,7 +113,6 @@ export async function ensurePluginEventAutomationWebhookEndpoint(params: Readonl
     origin: FreshPluginMachineExecutionOriginV1;
     sourceInstanceId: string;
     existingEndpoint?: Readonly<{ webhookEndpointId: string; sourceInstanceId: string }>;
-    executionTarget?: ExecutionTargetV1;
     webhookRoutingPolicy?: PluginWebhookRoutingPolicyV1;
     accountLifetime: ActiveServerAccountScopeLifetime;
     signal?: AbortSignal;
@@ -150,7 +148,6 @@ export async function ensurePluginEventAutomationWebhookEndpoint(params: Readonl
     const input = PluginWebhookEndpointEnsureInputV1Schema.safeParse({
         webhookContribution,
         targetMaterialization: materializationRef,
-        ...(params.executionTarget === undefined ? {} : { executionTarget: params.executionTarget }),
         sourceInstanceId: params.sourceInstanceId,
         setup,
         idempotencyKey: ensureIdempotencyKey({

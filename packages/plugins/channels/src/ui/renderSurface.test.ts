@@ -1956,7 +1956,6 @@ describe('Channels mounted provider setup recovery', () => {
     } as const;
     const endpointRequiredResult = {
       kind: 'endpointRequired',
-      executionTarget: { kind: 'managedPreset', homeId: 'srv-home', presetId: 'always-on-preset' },
       connectionId: 'connection-durable-1',
       webhookContribution: {
         pluginId: 'com.example.conversation-provider',
@@ -2013,7 +2012,6 @@ describe('Channels mounted provider setup recovery', () => {
       }
       if (request.action === 'plugin.webhook.endpoint.ensure') {
         expect(request.input).toEqual({
-          executionTarget: endpointRequiredResult.executionTarget,
           webhookContribution: {
             pluginId: 'com.example.conversation-provider',
             localId: 'webhook',
