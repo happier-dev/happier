@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
-import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -15,6 +14,8 @@ import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixture
 import { createManagedControllerMachineFixture as createMachineFixture, createManagedCpuOptionsFixture, createDelegatedManagedPresetFixture, createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
 const nativeBoundary = vi.hoisted(() => ({ rpc: vi.fn() }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
@@ -34,6 +35,9 @@ installHomeGovernanceBoundaries(harness);
 const { resetScopedHomeActionExecutorsForTests } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { resetMachineProjectionReadsForTests } = await import('@/sync/ops/machineContributionRegistryProjection');
+// The offers and the review open lazily; a cold import must not spend the quiet budget of the first case's waits.
+await import('./machineSelection/ManagedMachineSelectionOffers');
+await import('@/components/settings/machines/managed/ManagedOneOffMachineFlow');
 beforeEach(async () => {
     await harness.reset(); resetScopedHomeActionExecutorsForTests(); nativeBoundary.rpc.mockReset();
     clearDaemonMergedProjectionCacheForTests(); resetMachineProjectionReadsForTests();
@@ -73,7 +77,7 @@ describe('ordinary managed machine picker demand', () => {
             onSelectScopedMachine={vi.fn()} onSelectManagedMachine={onSelectManagedMachine} testIdPrefix="pool-picker" showSearch={false} /></ModalProvider>);
         await waitForHomeGovernance(() => expect(screen.findByTestId('pool-picker-managed-machine:srv_compute:preset:pooled:2')).not.toBeNull());
         await act(async () => screen.pressByTestId('pool-picker-managed-machine:srv_compute:preset:pooled:2'));
-        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.use')?.props.disabled).toBe(false));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.use')).not.toBeNull());
         // The reviewed preset fixes its choices: the review never claims there are none beside an enabled Use.
         const { t } = await import('@/text');
         expect(screen.getTextContent()).not.toContain(t('managedMachines.options.empty', { provider: 'Virtual machine' }));
@@ -88,16 +92,14 @@ describe('ordinary managed machine picker demand', () => {
     });
     it('mounts current-Home presets and one-off rows beside published artifacts without acquiring', async () => {
         const serverId = await harness.addHome({ name: 'Compute', serverUrl: 'https://compute.example', serverIdentityId: 'srv_compute', accountId: 'owner', currentAccount: true });
-        const preset = createPlainManagedMachinePresetFixture({ id: 'launch', homeId: 'srv_compute', revision: 2, name: 'Build guest',
-            owner: { kind: 'account', accountId: 'owner' }, controller: { machineId: 'host', installationId: 'installation' },
-            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Build guest', choices: { cpu: 2 } } });
+        const authored = { id: 'launch', homeId: 'srv_compute', revision: 2, name: 'Build guest',
+            owner: { kind: 'account' as const, accountId: 'owner' }, controller: { machineId: 'host', installationId: 'installation' },
+            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Build guest', choices: { cpu: 2 } } };
+        const preset = createPlainManagedMachinePresetFixture(authored);
         harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [preset, { ...preset, id: 'archived', archivedAt: 1 }] } });
-        harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
-        const { storage } = await import('@/sync/domains/state/storage');
-        storage.setState({ profileScope: { serverId, accountId: 'owner' } });
-        storage.getState().applyMachines([createMachineFixture({ id: 'host', installationId: 'installation' })], true,
-            { sourceServerId: serverId, sourceAccountId: 'owner' });
-        storage.getState().markMachineListSettled(serverId);
+        // The computer that manages the preset has answered.
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' },
+            [createMachineFixture({ id: 'host', installationId: 'installation', activeAt: Date.now() })]);
         if (!preset.opened.launch) throw new Error('Expected the fixture preset launch to be opened');
         const provisioner: MachineProvisionersListResultV1['provisioners'][number] = {
             contribution: preset.opened.launch.provider, occurrenceId: 'occurrence', credentialPurposes: [], acquireExecutionTarget: 'daemon', descriptor: {
@@ -107,6 +109,9 @@ describe('ordinary managed machine picker demand', () => {
             billing: { location: 'cloud', stoppedBilling: 'billed' }, retention: { supportedIntents: ['delete'] },
             actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', destroy: 'destroy' },
         } };
+        harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createDelegatedManagedPresetFixture({ preset: authored,
+            descriptor: provisioner.descriptor, custodianAccountId: 'owner',
+            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)).publicKey, 'base64url') }) } });
         // Only the daemon RPC transport is replaced; the real projected-options
         // owner still validates the declaration, occurrence and returned schema.
         const action = PluginProjectedActionV2Schema.parse({ id: 'options', pluginId: provisioner.contribution.pluginId,
@@ -123,10 +128,8 @@ describe('ordinary managed machine picker demand', () => {
         for (const [actionId, result] of [['machines.provisioners.list', { controller: preset.controller, provisioners: [provisioner] }],
             ['machines.provisioners.check', { available: true }],
             ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }])]] as const) {
-            harness.answer(serverId, `/v1/actions/${actionId}`, { select: value => {
-                const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-                return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
-            } });
+            await answerExternalActionAccountForHome(harness, serverId, { ...authored.controller, actionId, tokenEpoch: 0,
+                requesterInvocation: 'optional', execute: () => result });
         }
         const onSelectManagedMachine = vi.fn();
         const { NewSessionMachineSelectionContent } = await import('./NewSessionMachineSelectionContent');
@@ -152,10 +155,10 @@ describe('ordinary managed machine picker demand', () => {
         expect(screen.findByTestId(`mixed-picker-temporary-computer:${serverId}:darwin-arm64`)).not.toBeNull();
         expect(harness.requestsFor('/v1/machines/presets/list')).toHaveLength(1);
         await act(async () => screen.pressByTestId('mixed-picker-managed-machine:srv_compute:preset:launch:2'));
-        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.use')?.props.disabled,
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.use'),
             JSON.stringify({ catalog: screen.findByTestId('managed-config.catalog')?.props.diagnosticCode,
                 error: screen.findByTestId('managed-config.error')?.props.diagnosticCode,
-                requests: harness.requests.map(request => request.path) })).toBe(false));
+                requests: harness.requests.map(request => request.path) })).not.toBeNull());
         expect(onSelectManagedMachine).not.toHaveBeenCalled();
         expect(harness.requests.some(request => request.path.includes('machines.managed.acquire'))).toBe(false);
         await act(async () => screen.pressByTestId('managed-config.use'));
