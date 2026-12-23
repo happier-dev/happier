@@ -10652,6 +10652,71 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
+  it.each(['settles', 'resumes'] as const)('handles a newer idle watchdog observation when the execution %s', async (outcome) => {
+    const client = createFakeClient();
+    const olderStatus = createDeferred<{ ses_1: { type: string } }>();
+    client.sessionStatusList.mockReturnValueOnce(olderStatus.promise);
+    const pausedHistory = createDeferred<unknown>();
+    const historyReadStarted = createDeferred<void>();
+    const { runtime, session, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '1' },
+    });
+    try {
+      await expect.poll(() => client.sessionStatusList.mock.calls.length).toBe(1);
+      const userMessageId = readOpenCodePromptAsyncCall(client, 0).messageId;
+      if (!userMessageId) throw new Error('Expected the admitted provider user message ID');
+      const history = [
+        {
+          info: { id: userMessageId, role: 'user', sessionID: 'ses_1', time: { created: 10 } },
+          parts: [{ id: 'user-text', type: 'text', text: 'hello' }],
+        },
+        {
+          info: {
+            id: 'terminal-assistant', role: 'assistant', parentID: userMessageId,
+            sessionID: 'ses_1', finish: 'stop', time: { created: 11, completed: 12 },
+          },
+          parts: [{ id: 'assistant-text', type: 'text', text: 'finished' }],
+        },
+        {
+          info: { id: 'terminal-idle', role: 'idle', sessionID: 'ses_1', outcome: 'succeeded', time: { created: 13 } },
+          parts: [],
+        },
+      ];
+      client.sessionMessagesListRaw.mockResolvedValue(history);
+      if (outcome === 'resumes') {
+        client.sessionMessagesListRaw.mockImplementationOnce(() => {
+          historyReadStarted.resolve();
+          return pausedHistory.promise;
+        });
+      }
+      const probe = runtime.probeTurnLiveness();
+      if (outcome === 'resumes') {
+        await historyReadStarted.promise;
+        const started = normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses_1' });
+        await client.__emit({ directory: '/tmp', payload: { type: started.type, properties: started.properties } });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        pausedHistory.resolve(history);
+        expect((await probe).active).toBe(true);
+        expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
+        await client.__emit({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      } else {
+        await probe;
+        expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+      }
+      expect(client.sessionStatusList).toHaveBeenCalledTimes(2);
+      olderStatus.resolve({ ses_1: { type: 'idle' } });
+      await expect(promptPromise).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+    } finally {
+      pausedHistory.resolve([]);
+      olderStatus.resolve({ ses_1: { type: 'idle' } });
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
   it('ignores a watchdog status response that predates a newer idle event', async () => {
     const client = createFakeClient();
     const status = createDeferred<{ ses_1: { type: string } }>();

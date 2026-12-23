@@ -1571,6 +1571,31 @@ export function createOpenCodeServerRuntime(params: {
     return { type: normalizeString(record?.type), record, missing: raw == null, hasStatusMap: statuses !== null };
   };
 
+  const observeProviderStatusFromControlPlane = (
+    status: Awaited<ReturnType<typeof readProviderSessionStatus>>,
+    source: 'poll' | 'liveness',
+  ): 'busy' | 'retry' | 'idle' | 'unknown' => {
+    if (status.type === 'busy') {
+      observeProviderBusy();
+      statusPollBusySeen = true;
+      if (source === 'liveness') markTurnActivity();
+      else clearIdleWithoutTerminalAssistantTimer();
+      markOpenCodeSessionActive();
+      return 'busy';
+    }
+    if (status.type === 'retry' && status.record) {
+      failActiveTurnOnRetryStatus(status.record);
+      return 'retry';
+    }
+    // Released OpenCode omits idle sessions from a valid status map. Require
+    // activity before using omission as evidence for this particular turn.
+    if (status.type === 'idle' || (status.hasStatusMap && status.missing && (statusPollBusySeen || turnActivitySeen))) {
+      observeProviderIdle();
+      return 'idle';
+    }
+    return 'unknown';
+  };
+
   const probeFinalTurnLivenessBeforeDeadlockAbort = async (): Promise<FinalTurnLivenessProbeResult> => {
     // Generation-aware: orphaned work from a replaced managed server must not early-exit the probe.
     const providerWork = hasLiveProviderWorkForCurrentGeneration();
@@ -1598,47 +1623,27 @@ export function createOpenCodeServerRuntime(params: {
 
     let status = 'not_checked';
     let statusError: string | undefined;
+    let active = false;
     if (sessionId) {
       const targetSessionId = sessionId;
       const read = captureProviderStatusRead(targetSessionId);
       const superseded = { active: true, diagnostics: 'final liveness probe: status=superseded' };
       if (!read.isCurrent()) return superseded;
       try {
-        const { type: statusType, record, missing, hasStatusMap } = await readProviderSessionStatus(targetSessionId);
+        const response = await readProviderSessionStatus(targetSessionId);
         if (!read.accept()) return superseded;
-        status = statusType || (missing ? 'missing' : 'unknown');
-        if (statusType === 'idle' || (hasStatusMap && missing)) providerObservedBusy = false;
-        if (statusType === 'busy') {
-          observeProviderBusy();
-          statusPollBusySeen = true;
-          refreshActivityFromFinalTurnLivenessProbe();
-          return {
-            active: true,
-            diagnostics: buildFinalTurnLivenessProbeDiagnostics({
-              status,
-              providerWork,
-              userWaits,
-              toolForwarding,
-              taskDiscovery,
-              taskImports,
-              compaction,
-            }),
-          };
-        }
-        if (statusType === 'retry' && record) {
-          failActiveTurnOnRetryStatus(record);
-          return {
-            active: true,
-            diagnostics: buildFinalTurnLivenessProbeDiagnostics({
-              status,
-              providerWork,
-              userWaits,
-              toolForwarding,
-              taskDiscovery,
-              taskImports,
-              compaction,
-            }),
-          };
+        status = response.type || (response.missing ? 'missing' : 'unknown');
+        const observation = observeProviderStatusFromControlPlane(response, 'liveness');
+        if (observation === 'idle' && turnDeferred) {
+          const settlingTurn = turnDeferred;
+          const settledAgainstIdle = idleSignal;
+          const observedEventSequence = nextProviderEventSequence;
+          await maybeResolveTurnOnIdleSignal();
+          // A frame received during reconciliation can supersede this idle.
+          active = turnDeferred !== settlingTurn || resolvingIdleForTurn === settlingTurn
+            || idleSignal !== settledAgainstIdle || nextProviderEventSequence !== observedEventSequence;
+        } else {
+          active = observation === 'busy' || observation === 'retry';
         }
       } catch (error) {
         if (!read.isCurrent()) return superseded;
@@ -1648,7 +1653,7 @@ export function createOpenCodeServerRuntime(params: {
     }
 
     return {
-      active: false,
+      active,
       diagnostics: buildFinalTurnLivenessProbeDiagnostics({
         status,
         statusError,
@@ -1969,25 +1974,7 @@ export function createOpenCodeServerRuntime(params: {
       return;
     }
     if (!turnPromptActive || !read.accept()) return;
-    const { type: statusType, record, missing } = status;
-
-    // OpenCode (>= 1.2.17) only returns *busy* sessions from /session/status. When the session becomes idle
-    // it is omitted from the response map, so interpret "missing entry" as idle once we have evidence
-    // that the turn had activity (or we observed it as busy at least once).
-    const missingImpliesIdle = missing && (statusPollBusySeen || turnActivitySeen);
-    if (statusType === 'busy') {
-      observeProviderBusy();
-      statusPollBusySeen = true;
-      clearIdleWithoutTerminalAssistantTimer();
-      markOpenCodeSessionActive();
-      return;
-    }
-    if (statusType === 'retry' && record) {
-      failActiveTurnOnRetryStatus(record);
-      return;
-    }
-    if (statusType !== 'idle' && !missingImpliesIdle) return;
-    observeProviderIdle();
+    observeProviderStatusFromControlPlane(status, 'poll');
   };
 
   const maybeResolveTurnOnIdleSignal = async () => {
