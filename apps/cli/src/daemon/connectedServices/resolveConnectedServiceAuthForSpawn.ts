@@ -308,65 +308,50 @@ async function applySpawnPreflightRefresh(params: Readonly<{
       profileId: binding.profileId,
       ...(params.forceOauthRefresh ? { force: true } : {}),
     });
-    if (result.status === 'refreshed' && result.credential) {
-      params.recordsByServiceId.set(binding.serviceId, result.credential);
-      const revision = ConnectedServiceCredentialRevisionV1Schema.safeParse(result.credentialRevision);
-      params.credentialRevisionsByServiceId.set(binding.serviceId, revision.success ? revision.data : null);
-      continue;
-    }
-    const outcome = resolveSpawnRefreshOutcome({ result, record, nowMs: params.nowMs });
-    if (outcome !== record) {
-      params.recordsByServiceId.set(binding.serviceId, outcome);
-    }
+    adoptSpawnRefreshOutcome({
+      ...params, serviceId: binding.serviceId, record, result,
+    });
   }
 }
 
 /**
- * Canonical policy for a spawn-context credential refresh outcome — the SINGLE owner consumed by
- * BOTH the spawn preflight and the materialization-time refresh callback. Reconnect-required
- * failures, missing credentials and credentials blocked by their health always fail the spawn. TRANSIENT failures (non-reconnect
- * refresh_failed, lease_not_acquired) proceed on the CURRENT record while it is still clock-valid:
- * another refresher owns the rotation, and live application (scheduled loop / SDK callback / home
- * re-read) picks it up — failing here turned refresh-lease contention right after a daemon restart
- * into a user-visible "Failed to resume session" (live incident 2026-07-08 19:39). Expired records
- * still fail the spawn.
+ * Apply one refresh policy at admission and materialization. A successful read supplies the record
+ * and its revision together. Transient outcomes can retain the earlier pair while it is usable.
  */
-function resolveSpawnRefreshOutcome(params: Readonly<{
+function adoptSpawnRefreshOutcome(params: Readonly<{
+  recordsByServiceId: Map<ConnectedServiceId, ConnectedServiceCredentialRecordV1>;
+  credentialRevisionsByServiceId: Map<ConnectedServiceId, ConnectedServiceCredentialRevisionV1 | null>;
+  serviceId: ConnectedServiceId;
   result: Awaited<ReturnType<ConnectedServiceSpawnCredentialRefreshService['refreshConnectedServiceCredentialForSpawnPreflight']>>;
   record: ConnectedServiceCredentialRecordV1;
   nowMs: number;
-}>): ConnectedServiceCredentialRecordV1 {
-  const { result, record, nowMs } = params;
-  if (result.status === 'refreshed' && result.credential) {
-    return result.credential;
+}>) {
+  const { result, record, serviceId, nowMs } = params;
+  if ((result.status === 'refreshed' || result.status === 'not_needed') && result.credential) {
+    const revision = ConnectedServiceCredentialRevisionV1Schema.safeParse(result.credentialRevision);
+    const credentialRevision = revision.success ? revision.data : null;
+    params.recordsByServiceId.set(serviceId, result.credential);
+    params.credentialRevisionsByServiceId.set(serviceId, credentialRevision);
+    return { record: result.credential, credentialRevision };
   }
-  if (result.status === 'refresh_failed') {
-    if (isReauthRequiredFailure(result.diagnostic.category ?? 'unknown')) {
-      throw new ConnectedServiceSpawnCredentialRefreshError({
-        kind: 'reconnect_required',
-        diagnostic: result.diagnostic,
-      });
-    }
-    if (isRecordStillUsableForSpawn(record, nowMs)) return record;
-    throw new ConnectedServiceSpawnCredentialRefreshError({
-      kind: 'transient_refresh_failed',
-      diagnostic: result.diagnostic,
-    });
-  }
-  if (result.status === 'credential_missing' || result.status === 'blocked_by_credential_health') {
+  if (
+    result.status === 'credential_missing'
+    || result.status === 'blocked_by_credential_health'
+    || (result.status === 'refresh_failed' && isReauthRequiredFailure(result.diagnostic.category ?? 'unknown'))
+  ) {
     throw new ConnectedServiceSpawnCredentialRefreshError({
       kind: 'reconnect_required',
       diagnostic: result.diagnostic,
     });
   }
-  if (result.status === 'lease_not_acquired') {
-    if (isRecordStillUsableForSpawn(record, nowMs)) return record;
+  if ((result.status === 'refresh_failed' || result.status === 'lease_not_acquired')
+    && !isRecordStillUsableForSpawn(record, nowMs)) {
     throw new ConnectedServiceSpawnCredentialRefreshError({
       kind: 'transient_refresh_failed',
       diagnostic: result.diagnostic,
     });
   }
-  return record;
+  return { record, credentialRevision: params.credentialRevisionsByServiceId.get(serviceId) ?? null };
 }
 
 function isRecordStillUsableForSpawn(record: ConnectedServiceCredentialRecordV1, nowMs: number): boolean {
@@ -1153,18 +1138,7 @@ async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly
             profileId,
             ...(params.forceOauthRefresh ? { force: true } : {}),
           });
-          const refreshed = resolveSpawnRefreshOutcome({ result, record, nowMs: params.nowMs() });
-          if (!refreshed) return null;
-          // A result without an adopted credential describes a revision this spawn does not use.
-          if (result.status === 'refreshed' && result.credential) {
-            const revision = ConnectedServiceCredentialRevisionV1Schema.safeParse(result.credentialRevision);
-            params.recordsByServiceId.set(serviceId, refreshed);
-            params.credentialRevisionsByServiceId.set(serviceId, revision.success ? revision.data : null);
-          }
-          return {
-            record: refreshed,
-            credentialRevision: params.credentialRevisionsByServiceId.get(serviceId) ?? null,
-          };
+          return adoptSpawnRefreshOutcome({ ...params, serviceId, record, result, nowMs: params.nowMs() });
         }
       : null,
     accountSettings: params.accountSettings,
@@ -1397,13 +1371,13 @@ export async function resolveConnectedServiceAuthForSpawn(params: ConnectedServi
       return {
         ...materialized,
         connectedServicesBindings,
-        runtimeAccountIdentitySelections: buildRuntimeAccountIdentitySelectionsForSpawn(selectionsByServiceId),
+        runtimeAccountIdentitySelections: buildRuntimeAccountIdentitySelectionsForSpawn(
+          buildSelectionsByServiceIdForSpawn({ selections, recordsByServiceId, credentialRevisionsByServiceId, groupSelections }),
+        ),
       };
     } catch (error) {
-      if (!(error instanceof ConnectedServiceSpawnMaterializationError)) throw error;
       if (attempt >= maxMaterializationAttempts - 1) throw error;
-      const switched = await maybeSwitchGroupAfterSpawnMaterializationFailure({
-        error,
+      const switchContext = {
         groupSelections,
         recordsByServiceId,
         credentialRevisionsByServiceId,
@@ -1411,8 +1385,15 @@ export async function resolveConnectedServiceAuthForSpawn(params: ConnectedServi
         api: params.api,
         ...(params.sessionId ? { sessionId: params.sessionId } : {}),
         authGroupSwitchCoordinator: params.authGroupSwitchCoordinator ?? null,
-        nowMs: nowMs(),
-      });
+      };
+      let switched: boolean;
+      if (error instanceof ConnectedServiceSpawnCredentialRefreshError) {
+        switched = await maybeSwitchGroupAfterSpawnPreflightRefreshFailure({ ...switchContext, error });
+      } else if (error instanceof ConnectedServiceSpawnMaterializationError) {
+        switched = await maybeSwitchGroupAfterSpawnMaterializationFailure({ ...switchContext, error, nowMs: nowMs() });
+      } else {
+        throw error;
+      }
       if (!switched) throw error;
     }
   }
