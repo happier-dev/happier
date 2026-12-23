@@ -692,12 +692,14 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     const docMutation = operation.actionId === 'doc.comment.reply' || operation.actionId === 'doc.edit.propose'
       ? prepareDocDiscussionMutationV1(operation.actionId, operation.input, params.serverId) : undefined;
     const publicationActionId = docMutation?.actionId ?? operation.actionId;
+    // A contributed Action's approved Discussion write is its own reviewed child, never this root's operands.
+    const contributedRoot = operation.actionId === ACTION_INVOKE_ACTION_ID_V1;
     const postAgentDiscussionMessage: DiscussionAgentPublisher | undefined = params.postAgentDiscussionMessage
-      && (publicationActionId === 'discussion.post' || publicationActionId === 'discussion.reply' || publicationActionId === 'discussion.create')
+      && (contributedRoot || publicationActionId === 'discussion.post' || publicationActionId === 'discussion.reply' || publicationActionId === 'discussion.create')
       ? async (request, options) => {
           const input = docMutation?.input ?? operation.input;
           const isCreate = 'operation' in request && request.operation === 'create';
-          let sameOperation = input && typeof input === 'object' && (isCreate
+          let sameOperation = contributedRoot || input && typeof input === 'object' && (isCreate
             ? publicationActionId === 'discussion.create'
               && (!('creationLocalId' in input) || input.creationLocalId === undefined || request.request.creationLocalId === input.creationLocalId)
               && 'firstMessage' in input && input.firstMessage && typeof input.firstMessage === 'object'
@@ -730,12 +732,13 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
               && sameStrictJsonValue(actual.mentionedSessionIds ?? [], expected.mentionedSessionIds ?? mentions.mentionedSessionIds);
           }
           if (request.sessionId !== authority.sessionId || !sameOperation || !sameDocMetadata
-            || request.toolCallId !== (operation.toolCallId ?? operation.requestId)
+            || !contributedRoot && request.toolCallId !== (operation.toolCallId ?? operation.requestId)
             || !await isCallerCurrent()) return { v: 1, ok: false, error: 'discussion_post_denied' };
           const signals = [options?.signal, authority.signal].filter((signal): signal is AbortSignal => signal instanceof AbortSignal);
           const signal = signals.length > 0 ? AbortSignal.any(signals) : undefined;
           signal?.throwIfAborted();
-          return DiscussionAgentPublisherResponseV1Schema.parse(await params.postAgentDiscussionMessage!(request, witness,
+          return DiscussionAgentPublisherResponseV1Schema.parse(await params.postAgentDiscussionMessage!(contributedRoot
+            ? { ...request, toolCallId: operation.toolCallId ?? operation.requestId } : request, witness,
             signal ? { signal } : undefined));
         }
       : undefined;

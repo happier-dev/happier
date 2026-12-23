@@ -3,6 +3,7 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import axios from 'axios';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
@@ -693,6 +694,44 @@ describe('daemon Session Account authority', () => {
       } } } });
     expect(denied).toEqual(Array.from({ length: 3 }, () => ({ v: 1, ok: false, error: 'discussion_post_denied' })));
     expect(publications).toHaveLength(1);
+  });
+  it.each(['bob-session', 'other-session'] as const)('publishes a contributed Action’s approved Discussion only for the Session that called it (%s)', async sessionId => {
+    const serverHttpBaseUrl = 'https://alice-home.test';
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (new URL(String(url)).pathname === '/v2/sessions/bob-session') return { status: 200, data: { session: ownedSessionRecord({}, 'token') } };
+      throw new Error(`Unexpected contributed GET ${String(url)}`);
+    });
+    const contributed: Operation = { ...operation, actionId: 'action.invoke', toolCallId: 'propose-tool',
+      input: { action: { pluginId: 'happier.design', localId: 'proposals/create' }, input: {} } };
+    const publications: unknown[] = [];
+    let published: unknown;
+    const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission('token'), serverId: 'alice-home', serverHttpBaseUrl, token: 'token',
+      postAgentDiscussionMessage: async (request, witness) => {
+        publications.push([request.toolCallId, witness]);
+        return { v: 1, ok: false, error: 'discussion_not_found' };
+      },
+      createExecutor: (_depth, _current, publisher) => ({ execute: async id => {
+        if (id === 'action.spec.get') return { ok: true, result: { actionSpec: ActionDefinitionV1Schema.parse({
+          id: 'happier.design/actions/proposals/create', title: 'Propose a Design edit', description: null, safety: 'danger',
+          executionPlacement: 'account', placements: [], slash: null, bindings: null, examples: null,
+          surfaces: { agent: true, mcp: true, cli: true }, inputHints: null, inputSchema: { type: 'object' },
+        }) } };
+        published = await publisher?.(DiscussionAgentCreateRequestV1Schema.parse({ v: 1, operation: 'create', sessionId, toolCallId: 'nested-child',
+          request: { creationLocalId: 'proposal', titleContent: { t: 'plain', v: { v: 1, title: 'Shorter label' } },
+            firstMessage: { localId: 'proposal-message', content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Shorter label' }] } },
+              mentionedAccountIds: [] } } }));
+        return { ok: true, result: null };
+      } }),
+    });
+    const result = await execute(contributed, { sessionId: 'bob-session', isCurrent: async () => true });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (sessionId === 'bob-session') {
+      expect(published).toEqual({ v: 1, ok: false, error: 'discussion_not_found' });
+      expect(publications).toEqual([['propose-tool', contributed.witness]]);
+    } else {
+      expect(published).toEqual({ v: 1, ok: false, error: 'discussion_post_denied' });
+      expect(publications).toEqual([]);
+    }
   });
   it('retains the host-bound external Agent principal through credentialed comment reads', async () => {
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'comment-owner' })).toString('base64url')}.signature`;
