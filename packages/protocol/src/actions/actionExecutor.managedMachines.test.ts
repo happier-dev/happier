@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
+import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { createActionExecuteFailureError } from './actionExecutionResult.js';
@@ -699,10 +700,8 @@ describe('managed Machine Action executor', () => {
     const executor = createActionExecutor({ managedMachineAction, approvalsCreate } as unknown as ActionExecutorDeps);
     expect(await executor.execute('machines.managed.acquire', { ...acquireInput, agentStart: {
       creationKey: 'start-1', directory: { kind: 'path', path: '/repo' }, agentTarget,
-    } }, { ...agentContext, sessionAgentSpawnPolicyV1: {
-      ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' },
-    } })).toMatchObject({ ok: false, errorCode: 'machine_reach_denied',
-      details: { code: 'machine_reach_denied' } });
+    } }, { ...agentContext, machineDriveReach: { kind: 'own_machine' } }))
+      .toMatchObject({ ok: false, errorCode: 'machine_reach_denied', details: { code: 'machine_reach_denied', rule: { kind: 'own_machine' } } });
     expect(managedMachineAction).not.toHaveBeenCalled();
     expect(approvalsCreate).not.toHaveBeenCalled();
     expect(await executor.execute('machines.managed.acquire', acquireInput, { surface: 'cli',
@@ -710,21 +709,24 @@ describe('managed Machine Action executor', () => {
       .toMatchObject({ ok: true, result: { managedId: 'managed', operation: { operationId: 'operation' } } });
   });
 
-  it('retains admitted child depth and role selection at the real acquisition transport boundary', async () => {
+  // An Agent the request names wins over the Role's own; the Role's write limit holds either way.
+  it.each([
+    { named: undefined, agent: { pluginId: 'role.agent', localId: 'worker' }, modelId: 'role-model' },
+    { named: agentTarget, agent: agentTarget.identity, modelId: undefined },
+  ])('retains admitted child depth and role selection at the real acquisition transport boundary ($agent.pluginId)', async ({ named, agent, modelId }) => {
     const managedMachineAction = vi.fn(async (_args: unknown) => ({ managedId: 'managed', operation: { operationId: 'operation' } }));
     const executor = createActionExecutor({ managedMachineAction } as unknown as ActionExecutorDeps);
     const result = await executor.execute('machines.managed.acquire', { ...acquireInput, agentStart: {
-      creationKey: 'start-1', directory: { kind: 'path', path: '/repo' }, agentTarget, roleId: 'worker',
+      creationKey: 'start-1', directory: { kind: 'path', path: '/repo' }, ...(named ? { agentTarget: named } : {}), roleId: 'worker',
     } }, { ...agentContext, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['agent'] } }), agentStartContext: { ...agentContext.agentStartContext, roles: {
       worker: { roleId: 'worker', name: 'Worker', instructions: 'Complete the task',
         engine: { agentTargetKey: 'agent:role.agent/worker', modelId: 'role-model' },
         runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true },
     } } });
-    expect(result).toMatchObject({ ok: true });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expect(managedMachineAction.mock.calls[0]?.[0]).toMatchObject({
-      input: { agentStart: { creationKey: 'start-1', agentTarget: {
-        kind: 'agent', identity: { pluginId: 'role.agent', localId: 'worker' },
-      }, modelSelection: { ref: { modelId: 'role-model' } } } },
+      input: { agentStart: { creationKey: 'start-1', agentTarget: { kind: 'agent', identity: agent },
+        ...(modelId ? { modelSelection: { ref: { modelId } } } : {}) } },
       context: { agentStartWorkDepth: 1, agentStartWorkspaceWrites: 'deny' },
     });
   });
@@ -746,10 +748,28 @@ describe('managed Machine Action executor', () => {
     expect(entered).toBe(1);
   });
 
+  it('starts the calling Session\'s Agent for a Role without its own, and checks that Agent against the allowed ones', async () => {
+    const managedMachineAction = vi.fn(async (_args: unknown) => ({ managedId: 'managed', operation: { operationId: 'operation' } }));
+    const executor = createActionExecutor({ managedMachineAction } as unknown as ActionExecutorDeps);
+    const start = (allowedAgentTargetKeys: string[]) => executor.execute('machines.managed.acquire', { ...acquireInput, agentStart: {
+      creationKey: 'start-1', directory: { kind: 'path', path: '/repo' }, roleId: 'worker',
+    } }, { ...agentContext, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['agent'] } }),
+      agentStartContext: { ...agentContext.agentStartContext, allowLists: { v: 1, allowedRoleIds: null, allowedAgentTargetKeys }, roles: {
+        worker: { roleId: 'worker', name: 'Worker', instructions: 'Complete the task',
+          runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true },
+      } } });
+    expect(await start(['agent:role.agent/worker'])).toMatchObject({ ok: false,
+      details: { code: 'policy_denied_field', field: 'agentTarget' } });
+    expect(managedMachineAction).not.toHaveBeenCalled();
+    const allowed = await start([buildBackendTargetKeyV2(agentTarget)]);
+    expect(allowed, JSON.stringify(allowed)).toMatchObject({ ok: true });
+    expect(managedMachineAction.mock.calls[0]?.[0]).toMatchObject({ input: { agentStart: { agentTarget } } });
+  });
+
   it('projects the source admission stamp from a reviewed Agent-start acquire before signing', async () => {
     const executor = createActionExecutor({ managedMachineAction: vi.fn() } as unknown as ActionExecutorDeps);
     const prepared = await executor.prepare('machines.managed.acquire', { ...acquireInput, agentStart: {
-      creationKey: 'start-1', directory: { kind: 'path', path: '/repo' }, agentTarget, roleId: 'worker',
+      creationKey: 'start-1', directory: { kind: 'path', path: '/repo' }, roleId: 'worker',
     } }, { ...agentContext, actionCaller: agentContext.agentStartContext.caller, agentStartContext: { ...agentContext.agentStartContext, roles: {
       worker: { roleId: 'worker', name: 'Worker', instructions: 'Complete the task',
         engine: { agentTargetKey: 'agent:role.agent/worker', modelId: 'role-model' },

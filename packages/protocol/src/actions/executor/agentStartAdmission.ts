@@ -978,11 +978,12 @@ export function executionRunStartFactsV1(input: Readonly<Record<string, unknown>
 export function spawnStartFactsV1(input: Readonly<SpawnStartFactsInput>): AgentStartFactsV1 {
     const configuration = isUnresolvedStartFact(input.configuration) ? undefined : input.configuration;
     const configurationUnresolved = isUnresolvedStartFact(input.configuration);
-    const target = input.agentTarget ?? unresolved;
+    // A Start that names only a Role leaves the Agent to that Role; admission reads it from the Role.
+    const target = input.agentTarget ?? (typeof input.roleId === 'string' ? undefined : unresolved);
     const modelSelection = isUnresolvedStartFact(input.modelSelection) || isUnresolvedStartFact(input.teamCredentialBindings)
         ? unresolved
         : readAuthoredSessionModelSelection({
-            agentTarget: target.kind === 'unresolved' ? undefined : target,
+            agentTarget: !target || target.kind === 'unresolved' ? undefined : target,
             modelSelection: input.modelSelection,
             teamCredentialBindings: input.teamCredentialBindings,
         });
@@ -992,7 +993,7 @@ export function spawnStartFactsV1(input: Readonly<SpawnStartFactsInput>): AgentS
             ? input.directory.kind === 'path' ? input.directory.path : input.directory
             : unresolved,
         agentTarget: target,
-        modelSelection: modelSelection ?? (configurationUnresolved ? unresolved : configuration?.model.value ? target.kind === 'unresolved' ? unresolved : {
+        modelSelection: modelSelection ?? (configurationUnresolved ? unresolved : configuration?.model.value ? !target || target.kind === 'unresolved' ? unresolved : {
             agentTargetKey: buildBackendTargetKeyV2(target), providerConnectionId: null, modelId: configuration.model.value,
         } : undefined),
         permissionMode: input.permissionMode ?? (configurationUnresolved ? unresolved : configuration?.permissionIntent.value ?? undefined),
