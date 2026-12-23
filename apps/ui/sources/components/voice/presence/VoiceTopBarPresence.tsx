@@ -9,10 +9,13 @@ import {
     VOICE_ATTEMPT_IDLE_TARGET_DEFAULT,
     type VoiceAttemptControlProjection,
 } from '@/components/voice/attempt/useVoiceAttemptControl';
+import { VoiceHoldButton } from '@/components/voice/attempt/VoiceHoldButton';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { withShortcut } from '@/keyboard/withShortcut';
 import { t } from '@/text';
+import { useLocalSetting } from '@/sync/domains/state/storage';
+import { useHostActivelyFocused } from '@/utils/runtime/useHostActivelyViewed';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -57,6 +60,11 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
     const { voice, readAloud } = props;
     const testID = props.testID ?? 'voice-top-bar';
     const shortcutLabel = useKeyboardShortcutLabel('voice.toggle');
+    const holdEnabled = useLocalSetting('voiceHoldToTalkEnabled');
+    const isActivelyFocused = useHostActivelyFocused();
+    // A hold from rest starts the call. The mark stays under the finger with the call's status
+    // beside it, and only then grows into the pill.
+    const [holding, setHolding] = React.useState(false);
     // A reading is presented with its Stop whatever the call can do next; only the call's own pill
     // and the rest mic depend on Voice being available here.
     const reading = resolveVoicePresenceReadAloud(voice, readAloud);
@@ -71,23 +79,31 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
         );
     }
     if (voice.availability === 'unavailable') return null;
-    if (!voice.live && !voice.ended) {
+    if (holding || (!voice.live && !voice.ended)) {
+        const holdHint = holdEnabled && voice.canHoldToTalk ? t('voicePresence.holdToTalkHint') : null;
         return (
-            <IconButton
-                testID={`${testID}-rest`}
-                accessibilityLabel={voice.primaryActionLabel ?? t('voicePresence.talkWithVoice')}
-                accessibilityHint={voice.primaryActionHint ?? undefined}
-                // Starts Voice, or — before Voice is set up — opens its setup; the tooltip says which.
-                tooltip={voice.primaryAction === 'start'
-                    ? withShortcut(t('voicePresence.talkWithVoice'), shortcutLabel)
-                    : voice.primaryActionLabel ?? t('voicePresence.talkWithVoice')}
-                tooltipPlacement="bottom"
-                variant="plain"
-                size={PILL_HEIGHT}
-                interactiveTargetEdgesPx={REST_TARGET_EDGES_PX}
-                onPress={voice.onPrimaryAction}
-                icon={<VoiceMarkArt pose="mic" size={MARK_SIZE} />}
-            />
+            <View style={[stylesheet.rest, holding ? stylesheet.restHeld : null]}>
+                {/* It grows away from the strip's trailing end, so the mark stays where the finger is. */}
+                {holding && voice.live ? <VoiceStatusLine voice={voice} size="pill" testID={`${testID}-hold-status`} /> : null}
+                <VoiceHoldButton
+                    testID={`${testID}-rest`}
+                    accessibilityLabel={voice.primaryActionLabel ?? t('voicePresence.talkWithVoice')}
+                    accessibilityHint={[voice.primaryActionHint, holdHint].filter(Boolean).join(' ') || undefined}
+                    // Starts Voice, or — before Voice is set up — opens its setup; the tooltip says which.
+                    tooltip={[voice.primaryAction === 'start'
+                        ? withShortcut(t('voicePresence.talkWithVoice'), shortcutLabel)
+                        : voice.primaryActionLabel ?? t('voicePresence.talkWithVoice'), holdHint].filter(Boolean).join('\n')}
+                    tooltipPlacement="bottom"
+                    variant="plain"
+                    size={PILL_HEIGHT}
+                    interactiveTargetEdgesPx={REST_TARGET_EDGES_PX}
+                    onPress={() => { void voice.onPrimaryAction(); }}
+                    beginHoldToTalk={holdEnabled && voice.canHoldToTalk ? voice.beginHoldToTalk : undefined}
+                    isActivelyFocused={isActivelyFocused}
+                    onHoldChange={setHolding}
+                    icon={holding ? <VoiceMark voice={voice} size={MARK_SIZE} /> : <VoiceMarkArt pose="mic" size={MARK_SIZE} />}
+                />
+            </View>
         );
     }
     return <VoiceTopBarPill voice={voice} readAloud={readAloud} testID={testID} />;
@@ -161,7 +177,10 @@ const VoiceTopBarPill = React.memo(function VoiceTopBarPill(props: Readonly<{
     );
 });
 
-const stylesheet = StyleSheet.create({
+const stylesheet = StyleSheet.create((theme) => ({
+    rest: { flexDirection: 'row', alignItems: 'center', minWidth: 0, flexShrink: 1, borderRadius: PILL_HEIGHT / 2 },
+    // The live pill's own surface, with its label on the leading side of the mark.
+    restHeld: { gap: theme.space.s2, paddingLeft: theme.space.s8, backgroundColor: theme.colors.surface.selected },
     label: {
         height: PILL_HEIGHT,
         borderRadius: PILL_HEIGHT / 2,
@@ -175,7 +194,7 @@ const stylesheet = StyleSheet.create({
     target: { maxWidth: VOICE_TOP_BAR_TARGET_MAX_WIDTH, minWidth: 0, flexShrink: 1 },
     // The glyph stands in the mark's square, so the word starts where the live pill's label does.
     readAloudMark: { width: PILL_HEIGHT, height: PILL_HEIGHT, alignItems: 'center', justifyContent: 'center' },
-});
+}));
 
 /**
  * The title strip's trailing Voice node in Top bar mode: the preferred scope when idle, the running

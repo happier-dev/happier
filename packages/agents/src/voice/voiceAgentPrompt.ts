@@ -341,11 +341,13 @@ export function buildVoiceRealtimeAttemptPolicy(params: Readonly<
     welcome: Readonly<{ enabled: boolean; mode: 'immediate' | 'on_first_turn' }>;
     /** Literal resolved by the host's selected Doc or translation owner. */
     welcomeText?: string;
+    spokenReplies?: 'automatic' | 'always' | 'off';
   }
 >): Readonly<{
   instructions: string;
   assistantLanguage: string | null;
   welcome: Readonly<{ enabled: boolean; mode: 'immediate' | 'on_first_turn'; text?: string }>;
+  spokenReplies?: 'automatic' | 'always' | 'off';
 }> {
   const text = params.welcomeText;
   const welcome = Object.freeze({
@@ -358,6 +360,7 @@ export function buildVoiceRealtimeAttemptPolicy(params: Readonly<
     instructions: buildVoiceClientToolAgentPrompt({ ...params, welcome, toolDescriptions: 'structured_tools' }),
     assistantLanguage: params.assistantLanguage ?? null,
     welcome,
+    ...(params.spokenReplies ? { spokenReplies: params.spokenReplies } : {}),
   });
 }
 

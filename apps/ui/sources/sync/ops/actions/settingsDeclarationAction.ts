@@ -21,7 +21,8 @@ import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/a
 
 import { loadSettingsPagePresentation } from '@/components/settings/catalog/loadSettingsPagePresentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
-import { buildSettingHref, findSettingDeclaration, readBuiltInSettingUiRef, settingRendersOnHost, settingTargetKinds, SETTING_VALUE_UNAVAILABLE, type SettingRef, type SettingsHost, type SettingsMutationServices } from '@/components/settings/catalog/settingDeclarations';
+import { readDeclaredSettingHref } from '@/components/settings/catalog/settingAnchorHref';
+import { findSettingDeclaration, readBuiltInSettingUiRef, settingRendersOnHost, settingTargetKinds, SETTING_VALUE_UNAVAILABLE, type SettingRef, type SettingsHost, type SettingsMutationServices } from '@/components/settings/catalog/settingDeclarations';
 import { createSettingsCatalogSearch, readSettingRowLabel, readSettingRowSearchText } from '@/components/settings/catalog/runtime/settingsCatalogSearch';
 import type { SettingsPageGate } from '@/components/settings/catalog/types';
 import { resolveSettingsPageGateUnavailableReason } from '@/components/settings/catalog/settingsPageGateAvailability';
@@ -571,11 +572,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             if (!access.operation || !ref.operation) return refuse(`setting_${access.unavailableReason ?? 'operation_unavailable'}`);
             if (!isCurrent()) return refuse('setting_not_bound');
             if (ref.operation.kind === 'interaction') {
-                const route = declared?.page.subpage?.route ?? (await import('@/components/settings/catalog/pageCatalog').then(
-                    ({ flattenSettingsPageCatalog, SETTINGS_PAGE_CATALOG }) =>
-                        flattenSettingsPageCatalog(SETTINGS_PAGE_CATALOG).find((candidate) => candidate.id === pageId)?.route,
-                ));
-                const href = route ? buildSettingHref(route, ref) : null;
+                const href = await readDeclaredSettingHref(declared, pageId, ref);
                 if (!href || !owner.openHumanInteraction) return { anchor: ref.anchor, status: 'unavailable' as const, reason: 'human_interaction_unavailable' };
                 throwIfAborted(context?.signal);
                 const opened = await owner.openHumanInteraction(href, context?.signal);

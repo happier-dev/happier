@@ -11,6 +11,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import type { EmbeddedTerminalDockLocation } from './embeddedTerminalDocking';
 import type { SessionTerminalIdentity, SessionTerminalMode } from './sessionTerminalMode';
 import { useSessionEmbeddedTerminalPty } from './useSessionEmbeddedTerminalPty';
+import { useSessionTerminalReveal } from './useSessionTerminalReveal';
 
 export type SessionEmbeddedTerminalPaneProps = Readonly<{
     sessionId: string;
@@ -88,13 +89,18 @@ export function useSessionEmbeddedTerminalPaneModel(props: SessionEmbeddedTermin
         </View>
     ) : null), [props.onOpenNewTerminalTab, testIdPrefix]);
 
+    const title = props.title ?? t('settings.terminal');
+    const { revealHostRef, revealMark } = useSessionTerminalReveal({ title, focused: props.focused });
+
     return {
+        revealHostRef,
+        revealMark,
         controller: surfaceController,
         terminalRendererRef,
         findSurfaceId,
         terminalKey,
         testIdPrefix,
-        title: props.title ?? t('settings.terminal'),
+        title,
         toolbarActionsStart,
     };
 }

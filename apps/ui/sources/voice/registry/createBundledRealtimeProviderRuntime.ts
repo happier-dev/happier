@@ -201,6 +201,7 @@ export function createBundledRealtimeProviderRuntime(
   let disposePromise: Promise<void> | null = null;
   let activeStartAttempt: Readonly<{
     onConversationSelection?: (selection: VoiceConversationSelection) => void;
+    startMuted?: boolean;
   }> | null = null;
   /**
    * Whether a machine port already named the current start's outcome. It keeps
@@ -375,7 +376,8 @@ export function createBundledRealtimeProviderRuntime(
     transcriptCarrierRebindPromise: null,
     transcriptCarrierRebindDrain: null,
     micRequested: false,
-    inputMuted: false,
+    // A Start that asked for a closed microphone is muted before any resource exists.
+    inputMuted: activeStartAttempt?.startMuted === true,
     holdCaptureOpen: null,
     appliedInputMuted: false,
     inputMuteTail: Promise.resolve(),
@@ -856,14 +858,15 @@ export function createBundledRealtimeProviderRuntime(
 
   runtime = host.createConversationController({
     adapter: protocol,
-    // Track gating belongs to the host WebRTC mic owner. PCM and provider-managed
-    // engines must prove their own capture/admission boundary before advertising hold.
-    ...(config.microphoneMode === 'host_webrtc' ? { holdCapture: {
+    // The host microphone gates both its WebRTC track and its PCM chunks. A provider-managed
+    // microphone has no such gate, so it cannot advertise hold. The service declares the rest: that its
+    // turns can be held. The same declaration answers at rest, so a call never offers what rest refused.
+    ...(config.microphoneMode !== 'provider_managed' && config.holdToTalk === true ? { holdCapture: {
       async setOpen({ controlSessionId, attemptId, open }: Readonly<{
         controlSessionId: string; attemptId: number; open: boolean | null;
       }>) {
         const attempt = resourceAttempts.get(attemptId);
-        if (attempt?.microphoneMode !== 'host_webrtc' || attempt.releasePromise || runtime?.getOwnedAttemptId() !== attemptId) return;
+        if (!attempt || attempt.releasePromise || runtime?.getOwnedAttemptId() !== attemptId) return;
         attempt.holdCaptureOpen = open;
         const muted = await settleInputMute(controlSessionId, attemptId, attempt, () => attempt.inputMuted);
         if (muted === null || resourceAttempts.get(attemptId) !== attempt
@@ -884,7 +887,7 @@ export function createBundledRealtimeProviderRuntime(
           const attempt = resourceAttempts.get(attemptId);
           if (attempt) {
             attempt.holdCaptureOpen = null;
-            if (attempt.microphoneMode === 'host_webrtc') mic.setMuted(isPrivateEntryOpen() || attempt.inputMuted);
+            if (!usesProviderManagedMic) mic.setMuted(isPrivateEntryOpen() || attempt.inputMuted);
           }
         }
         if (retryAvailable === undefined) {
@@ -1643,6 +1646,7 @@ export function createBundledRealtimeProviderRuntime(
       ...host.machine.projectSnapshot(providerId, snapshot),
       canCommitInput: runtime?.canCommitInput() === true,
       canHoldToTalk: runtime?.canHoldToTalk?.() === true,
+      inputHeld: attemptId != null && resourceAttempts.get(attemptId)?.holdCaptureOpen === true ? true : undefined,
       inUseVoice: attemptId != null ? resourceAttempts.get(attemptId)?.inUseVoice : undefined,
       preparedInstructionsFor: attemptId != null ? resourceAttempts.get(attemptId)?.preparedInstructionsFor : undefined,
     };
@@ -1860,7 +1864,7 @@ export function createBundledRealtimeProviderRuntime(
         code: 'voice_runtime_generation_revoked',
       });
     }
-    const startAttempt = { onConversationSelection: input.onConversationSelection };
+    const startAttempt = { onConversationSelection: input.onConversationSelection, startMuted: input.startMuted };
     activeStartAttempt = startAttempt;
     startOutcomeNamed = false;
     recordedTranscriptDrops.clear();
@@ -2087,7 +2091,13 @@ export function createBundledRealtimeProviderRuntime(
     },
     beginHoldToTalk({ sessionId }) {
       if (isPrivateEntryOpen() || runtime?.getActiveControlSessionId() !== sessionId) return null;
-      return runtime.beginHoldToTalk?.() ?? null;
+      const held = runtime.beginHoldToTalk?.() ?? null;
+      const { mode } = projectAdapterSnapshot(host.machine.getSnapshot());
+      // Holding is the person's turn: a reply still being made or spoken gives way to it.
+      if (held && (mode === 'speaking' || mode === 'thinking')) {
+        fireAndForget(interruptActiveResponse(), { tag: 'VoiceConversation.heldInterruption' });
+      }
+      return held;
     },
     async cancelHoldToTalk({ sessionId }) {
       if (runtime?.getOwnedControlSessionId() !== sessionId) return;
@@ -2227,7 +2237,8 @@ export function createBundledRealtimeProviderRuntime(
             );
           }
         }
-        const events = images?.length ? config.encodeTextTurn(providerText, images) : config.encodeTextTurn(providerText);
+        const encodeTurn = () => config.encodeTextTurn(providerText, images?.length ? images : undefined, { typedByPerson: true });
+        let events = encodeTurn();
         if (events.length === 0) {
           throw createVoiceTextTurnRejectedBeforeEffectError(
             new Error('voice_text_turn_unsupported'),
@@ -2240,6 +2251,8 @@ export function createBundledRealtimeProviderRuntime(
             requestedTargetSessionAddress: null,
             textOnly: true,
           });
+          // How the answer comes back is the started conversation's choice.
+          events = encodeTurn();
         }
         if (host.resolveConversationSessionId(controlSessionId, providerId) !== conversationSessionId) {
           throw createVoiceTextTurnRejectedBeforeEffectError(
@@ -2338,6 +2351,8 @@ export function createBundledRealtimeProviderRuntime(
         controlSessionScope: capability.controlSessionScope,
         requiresVoiceAgentFeature: capability.requiresVoiceAgentFeature,
         bargeInEnabled: capability.bargeInEnabled,
+        ...(capability.holdToTalk === true ? { holdToTalk: true } : {}),
+        ...(capability.textReplies === true ? { textReplies: true } : {}),
         ...(toolExposure === 'voice_assistant' ? { canUseBrowserTools: true } : {}),
         cancelResponse: config.protocol.turnControls.cancelResponse,
         ...(capability.interruptionPolicy !== undefined

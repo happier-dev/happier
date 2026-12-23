@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { findAllHostTestInstances, renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createVoiceSpeechOutputBoundary } from '@/dev/testkit/harness/voiceSpeechOutputBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { readLocalConversationVoiceSettings, voiceSettingsDefaults, voiceSettingsParse, writeLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
@@ -80,20 +80,6 @@ describe('LocalVoiceTtsGroup', () => {
     await account.dispose();
   });
   afterAll(async () => { await speechBoundary.disposeAudioSession(); });
-
-  it('uses the localized row title as the accessible name of its switch', async () => {
-    const screen = await renderTtsGroup();
-    const switches = findAllHostTestInstances(screen.tree.root, node => {
-      if ((node.props.accessibilityRole ?? node.props.role) !== 'switch') return false;
-      for (let parent = node.parent; parent; parent = parent.parent) {
-        if (parent.props.importantForAccessibility === 'no-hide-descendants'
-          || parent.props.accessibilityElementsHidden === true || parent.props['aria-hidden'] === true) return false;
-      }
-      return true;
-    });
-    expect(switches).toHaveLength(1);
-    expect(switches[0].props.accessibilityLabel ?? switches[0].props['aria-label']).toBe(t('settingsVoice.local.autoSpeak'));
-  });
 
   it('shows a speaking status until the device speech operation settles', async () => {
     let finishSpeech: (() => void) | undefined;

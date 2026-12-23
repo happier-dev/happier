@@ -106,6 +106,8 @@ export function resolveVoiceAdapterSurfaceCapabilities(
       bargeInEnabled: capability.bargeInEnabled && typeof adapter?.bargeIn === 'function',
       ...(capability.canUseBrowserTools === true ? { canUseBrowserTools: true } : {}),
       cancelResponse: capability.cancelResponse === 'immediate' ? 'immediate' : 'unsupported',
+      ...(capability.holdToTalk === true ? { holdToTalk: true } : {}),
+      ...(capability.textReplies === true ? { textReplies: true } : {}),
       ...(capability.interruptionPolicy !== undefined
         ? { interruptionPolicy: capability.interruptionPolicy }
         : {}),

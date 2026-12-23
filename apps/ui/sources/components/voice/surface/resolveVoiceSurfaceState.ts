@@ -15,6 +15,7 @@ export function resolveVoiceSurfaceState(input: Readonly<{
   mode: VoiceSessionMode;
   errorPresentation?: VoiceMachineErrorPresentation;
   presentationState?: VoiceSessionPresentationState;
+  inputHeld?: boolean;
 }>): VoiceSurfaceState {
   if (input.presentationState === 'ending') return 'ending';
   if (input.presentationState === 'reconnecting') return 'reconnecting';
@@ -27,6 +28,8 @@ export function resolveVoiceSurfaceState(input: Readonly<{
   if (input.status === 'error') return 'error';
   if (input.status === 'connecting') return 'connecting';
   if (input.status !== 'connected') return 'idle';
+  // The person holding to talk is the one being heard, whatever the reply before it was doing.
+  if (input.inputHeld === true) return 'listening';
   if (input.mode === 'speaking') return 'speaking';
   // `transcribing` is a canonical mode of its own (`VoiceSessionMode`); collapsing it into
   // `thinking` made the surface report the assistant as reasoning while it was still turning the

@@ -422,6 +422,8 @@ type BundledRealtimeProviderRuntimeConfigBase = Readonly<{
     signal?: AbortSignal;
   }>): Promise<VoiceAdapterConversationBinding | null>;
   resolveSurfaceCapabilities(settings: unknown): VoiceAdapterSurfaceCapabilities | null;
+  /** The service's own declaration that one turn can be held (`capabilities.turn.holdToTalk`). */
+  holdToTalk?: boolean;
   outputLevelMeter?: 'measured' | 'unavailable';
 }>;
 

@@ -23,8 +23,9 @@ export function projectVoiceAttemptControlSnapshot(input: Readonly<{
         sessionId: snapshot.sessionId ?? null,
         canStop: snapshot.canStop === true,
         canCommitInput: snapshot.canCommitInput === true,
-        inputEndsOnSilence: snapshot.inputEndsOnSilence === true,
-        muted: snapshot.micMuted === true,
+        // A held turn is sent by letting go, so nothing waits on Send, and its microphone is open.
+        inputEndsOnSilence: snapshot.inputEndsOnSilence === true || snapshot.inputHeld === true,
+        muted: snapshot.micMuted === true && snapshot.inputHeld !== true,
         capturing: input.capturing,
         startAdmitted: input.startAdmitted,
         hasRecovery: input.hasRecovery,

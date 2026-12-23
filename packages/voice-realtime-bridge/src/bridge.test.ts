@@ -585,6 +585,28 @@ it('finalizes a requested text-only response without synthesis and keeps its tex
   await client.event('response.done', event => event.response.id !== first.response.id);
 });
 
+it('speaks no reply while the session asks for text, and speaks again once it does not', async () => {
+  const f = await fixture();
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'session.update', session: { output_modalities: ['text'] } });
+  await client.event('session.updated');
+  client.send(user);
+  client.send(create);
+  await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+  f.release();
+  const first = await client.event('response.done');
+  expect(f.synthesis).toEqual([]);
+  client.send({ type: 'session.update', session: { output_modalities: ['audio'] } });
+  await vi.waitFor(() => expect(client.events.filter(event => event.type === 'session.updated')).toHaveLength(2));
+  client.send(user);
+  client.send(create);
+  await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+  f.release();
+  await client.event('response.done', event => event.response.id !== first.response.id);
+  expect(f.synthesis.length).toBeGreaterThan(0);
+});
+
 it('delivers the complete tool group while optional speech is still pending', async () => {
   const f = await fixture(10_000, false, {}, false, { maxTokens: 10_000 }, undefined, false, {
     holdToolSpeech: true,

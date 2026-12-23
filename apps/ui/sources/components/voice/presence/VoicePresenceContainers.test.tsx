@@ -538,6 +538,35 @@ describe('VoiceTopBarPresence', () => {
         expect(voice.onPrimaryAction).toHaveBeenCalledTimes(1);
     });
 
+    it('holds to talk from rest like the composer mark, staying under the finger until it lets go', async () => {
+        const held = { ready: Promise.resolve(true), release: vi.fn(async () => {}), cancel: vi.fn(async () => {}) };
+        const beginHoldToTalk = vi.fn(() => held);
+        const hold = { canHoldToTalk: true, beginHoldToTalk };
+        await act(async () => { getStorage().setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true } })); });
+        const idle = { ...projection('idle'), ...hold };
+        screen = await renderScreen(<VoiceTopBarPresence voice={idle} />);
+        const mark = () => screen!.findAllByTestId('voice-top-bar-rest').find(node => typeof node.props.onLongPress === 'function')!;
+        await act(async () => { mark().props.onPressIn(); mark().props.onLongPress(); });
+        expect(beginHoldToTalk).toHaveBeenCalledOnce();
+        // The person must see when to speak: nothing is heard before the call listens.
+        const status = () => screen!.findByTestId('voice-top-bar-hold-status');
+        await screen.update(<VoiceTopBarPresence voice={{ ...projection('connecting'), ...hold }} />);
+        expect(status()).toBeTruthy();
+        expect(screen.getTextContent()).toContain('connecting');
+        // The call it started must not swap the control out from under the hold.
+        await screen.update(<VoiceTopBarPresence voice={{ ...projection('listening'), ...hold }} />);
+        expect(status()).toBeTruthy();
+        expect(screen.getTextContent()).toContain('listening');
+        expect(screen.findByTestId('voice-top-bar-label')).toBeNull();
+        expect(held.cancel).not.toHaveBeenCalled();
+        const gesture = screen.findAllByTestId('voice-top-bar-rest-gesture').find(node => node.props.onTouchEnd)!;
+        await act(async () => { gesture.props.onTouchEnd(); });
+        expect(held.release).toHaveBeenCalledOnce();
+        expect(held.cancel).not.toHaveBeenCalled();
+        expect(idle.onPrimaryAction).not.toHaveBeenCalled();
+        expect(screen.findByTestId('voice-top-bar-label')).toBeTruthy();
+    });
+
     it('grows into the live pill whose mark ends and whose admitted presentation opens the section', async () => {
         const voice = projection('listening');
         screen = await renderScreen(<VoiceTopBarPresence voice={voice} />);

@@ -3,6 +3,7 @@ import type {
   BundledRealtimeProviderRuntimeHost,
 } from './bundledConversationRuntimeContract';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import { projectDeclaredVoiceAgentIdentity, projectDeclaredVoiceSurfaceCapabilities } from './voiceProviderSurfaceCapabilities';
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -709,6 +710,7 @@ export function createExternalProtocol(
                 assistantLanguage: voice.assistantLanguage,
                 welcome: voice.welcome,
                 welcomeText,
+                spokenReplies: readVoiceSpokenReplies(voice),
                 memoryRecallGuidanceEnabled: snapshot.sessionMetadata ? readSessionMemoryEnabledV1(snapshot.sessionMetadata) : false,
                 extraSystemAppendBlocks: promptPreparation.blocks,
               });
@@ -1010,6 +1012,7 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
           ? { localSpeechDetector: 'web_vad' as const }
           : {}),
       }, settings)),
+    ...(declaration.capabilities.turn.holdToTalk === true ? { holdToTalk: true } : {}),
     ...(runtime.outputLevelMeter ? { outputLevelMeter: runtime.outputLevelMeter } : {}),
   });
   const contribution = createBundledRealtimeProviderRuntime(input.host, config);

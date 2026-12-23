@@ -74,7 +74,7 @@ export type VoiceSessionLifecycleController = Readonly<{
     ) => Promise<VoiceOutputFocusApplication>;
     stop: (sessionId: string, reason?: Exclude<VoiceSessionEndReason, { kind: 'disconnected' }>) => Promise<void>;
     subscribe: (listener: () => void) => () => void;
-    toggle: (targetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection) => Promise<void>;
+    toggle: (targetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection, startMuted?: boolean) => Promise<void>;
 }>;
 
 type PendingAdapterSwitch = Readonly<{
@@ -338,6 +338,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         requestedTargetSessionAddress: SessionAddress | null,
         startAttempt = createStartingAdapter(adapter, sessionId, requestedTargetSessionAddress),
         conversationSelection?: VoiceConversationSelection,
+        startMuted?: boolean,
     ): Promise<void> => {
         heldInput = null;
         const ownedSessionId = startAttempt.expectedSnapshotSessionId;
@@ -377,7 +378,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             ensureAttemptConnectivityLease(adapter, ownedSessionId, requestedTargetSessionAddress);
             startingAdapter = startAttempt;
             try {
-                await adapter.start({ sessionId, requestedTargetSessionAddress, ...(conversationSelection ? { conversationSelection } : {}), onConversationSelection, onAgentSelection });
+                await adapter.start({ sessionId, requestedTargetSessionAddress, ...(conversationSelection ? { conversationSelection } : {}), ...(startMuted ? { startMuted } : {}), onConversationSelection, onAgentSelection });
                 if (getRegistry().get(adapter.id) !== adapter) {
                     // Registration withdrawal is a synchronous authority
                     // boundary. A provider that finishes setup afterwards
@@ -425,7 +426,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         retiredAttemptStopStarted = false;
         startingAdapter = startAttempt;
         try {
-            await adapter.start({ sessionId, requestedTargetSessionAddress, ...(conversationSelection ? { conversationSelection } : {}), onConversationSelection });
+            await adapter.start({ sessionId, requestedTargetSessionAddress, ...(conversationSelection ? { conversationSelection } : {}), ...(startMuted ? { startMuted } : {}), onConversationSelection });
             if (getRegistry().get(adapter.id) !== adapter) {
                 await stopAdapter(adapter, ownedSessionId);
                 return;
@@ -1012,7 +1013,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         return null;
     };
 
-    const startConfiguredAdapter = async (requestedTargetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection): Promise<void> => {
+    const startConfiguredAdapter = async (requestedTargetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection, startMuted?: boolean): Promise<void> => {
         const sessionId = requestedTargetSessionAddress?.sessionId ?? '';
         let adapter = resolveConfiguredAdapter();
         const providerId = configuredProviderId;
@@ -1094,7 +1095,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         }
         const startAttempt = createStartingAdapter(adapter, sessionId, requestedTargetSessionAddress);
         try {
-            await startAdapter(adapter, sessionId, requestedTargetSessionAddress, startAttempt, conversationSelection);
+            await startAdapter(adapter, sessionId, requestedTargetSessionAddress, startAttempt, conversationSelection, startMuted);
         } catch (error) {
             const settledSnapshot = publishedSnapshot;
             const isCurrentPublishedFailure = configuredProviderId === adapter.id
@@ -1142,7 +1143,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         return true;
     };
 
-    const toggle = async (requestedTargetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection): Promise<void> => {
+    const toggle = async (requestedTargetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection, startMuted?: boolean): Promise<void> => {
         if (disposed || cancelPendingStart()) return;
         retirementFailure = null;
         const retiringStops = [...adapterStopPromises.values()].filter((stop) => stop.retireAttempt)
@@ -1165,7 +1166,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 await Promise.all(retiringStops);
                 if (disposed || pendingStart !== request) return;
                 pendingStart = null;
-                await startConfiguredAdapter(request.requestedTargetSessionAddress, request.conversationSelection);
+                await startConfiguredAdapter(request.requestedTargetSessionAddress, request.conversationSelection, startMuted);
             } catch (error) {
                 if (disposed || configuredProviderId !== request.providerId
                     || (pendingStart !== request && recoveryBinding !== request)) return;
@@ -1201,7 +1202,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             await endAdapterAttempt(pendingStartAttempt.adapter, pendingStartAttempt.sessionId);
             return;
         }
-        await startConfiguredAdapter(requestedTargetSessionAddress, conversationSelection);
+        await startConfiguredAdapter(requestedTargetSessionAddress, conversationSelection, startMuted);
     };
     refreshAdapterSubscriptions();
     const unsubscribeWaitingPreference = storage.subscribe(reconcileWaitingCue, { settings: ['voice'] });
@@ -1358,10 +1359,15 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             if (!handle) return null;
             const finish = async (outcome: 'release' | 'cancel') => {
                 try { await handle[outcome](); }
-                finally { if (heldInput?.handle === wrapper) heldInput = null; }
+                finally {
+                    if (heldInput?.handle === wrapper) heldInput = null;
+                    publishSnapshot();
+                }
             };
             const wrapper: VoiceHeldInput = Object.freeze({ ready: handle.ready, release: () => finish('release'), cancel: () => finish('cancel') });
             heldInput = { sessionId, adapter: owned.adapter, handle: wrapper };
+            // The adapter says when the held microphone is open; opening it is no event of its machine.
+            void handle.ready.then(publishSnapshot, () => undefined);
             return wrapper;
         },
         finishHoldToTalk: async (sessionId, outcome) => {

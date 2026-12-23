@@ -17,7 +17,7 @@ import { PluginError, type Disposable } from '@happier-dev/plugin-sdk';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { executeCapturedScopeContributedAction } from './contributedActionInvocation';
-import type { CurrentUiContextCommandInvokeInput, CurrentUiContextCommandInvokeOutput, CurrentUiContextReadInput } from '@happier-dev/protocol/actions/actionSpecs';
+import type { CurrentUiContextCommandInvokeInput, CurrentUiContextCommandInvokeOutput, CurrentUiContextReadInput, CurrentUiContextRevealInput } from '@happier-dev/protocol/actions/actionSpecs';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, isCurrentUiContextActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -162,8 +162,18 @@ export async function executeCurrentUiContextAction(
             ?? { ok: false, errorCode: 'unsupported_action', error: 'current_account_continuation_unavailable' };
     }
     if (request.actionId === CURRENT_UI_CONTEXT_REVEAL_ACTION_ID) {
-        const { targetId } = request.input as Readonly<{ targetId: string }>;
-        const target = port.resolveCurrentUiCommand(targetId, route?.recordPin, requesterScope, 'reveal');
+        const { targetId, settingAnchor } = request.input as CurrentUiContextRevealInput;
+        if (settingAnchor !== undefined) {
+            if (port.readCurrentUiContext(undefined, requesterScope) === null) return rendererUnavailable();
+            const { resolveSettingAnchorHref } = await import('@/components/settings/catalog/settingAnchorHref');
+            const [href, { router }] = await Promise.all([resolveSettingAnchorHref(settingAnchor), import('expo-router')]);
+            if (href === null) return { ok: false, errorCode: 'unsupported_action', error: 'current_ui_target_unavailable' };
+            if (request.context.signal?.aborted || port.readCurrentUiContext(undefined, requesterScope) === null) return rendererUnavailable();
+            // The row marks itself on arrival, exactly as it does for a person who opened it from search.
+            router.push(href as Parameters<typeof router.push>[0]);
+            return { ok: true, result: { revealed: true } };
+        }
+        const target = targetId === undefined ? null : port.resolveCurrentUiCommand(targetId, route?.recordPin, requesterScope, 'reveal');
         if (target?.command.kind !== 'hostReveal' || target.retirementSignal.aborted) {
             if ((route || requesterScope) && port.readCurrentUiContext(route?.recordPin, requesterScope) === null) return rendererUnavailable();
             return { ok: false, errorCode: 'unsupported_action', error: 'current_ui_target_unavailable' };

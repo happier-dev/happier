@@ -5,12 +5,14 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
+import { areVoiceTurnsShown, useVoiceActivityFeedExpansion } from '@/components/voice/surface/voiceActivityFeedExpansionStore';
 import { useVoiceSurfaceLatestTranscriptText } from '@/components/voice/surface/useVoiceSurfaceConversationState';
 import { useSetting } from '@/sync/domains/state/storage';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { useVoiceProviderRegistryRevision } from '@/voice/registry/useVoiceProviderRegistryRevision';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
+import { getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
 
 import { resolveVoiceCompactLine, resolveVoiceTranscriptTail } from './resolveVoicePresenceCaption';
@@ -32,13 +34,14 @@ export const VoiceCompactTranscript = React.memo(function VoiceCompactTranscript
     const voiceSettings = useSetting('voice');
     const canonicalVoice = React.useMemo(() => voiceSettingsParse(voiceSettings), [voiceSettings]);
     const snapshot = useVoiceSessionSnapshot();
+    useVoiceActivityFeedExpansion();
     useVoiceProviderRegistryRevision(voiceProviderRegistry);
     const providerId = resolveVoicePresentedProviderId(snapshot, canonicalVoice, voiceProviderRegistry) ?? 'off';
     const latestText = useVoiceSurfaceLatestTranscriptText({
         providerId,
         activeControlSessionId: props.voice.sessionId,
         surfaceSessionId: null,
-        transcriptEnabled: canonicalVoice.ui.activityFeedEnabled === true && props.voice.live,
+        transcriptEnabled: areVoiceTurnsShown(canonicalVoice, getVoiceSessionAttemptId()) && props.voice.live,
         voiceSettings,
     });
     const targetName = useVoiceTargetName(props.voice.targetSessionAddress);

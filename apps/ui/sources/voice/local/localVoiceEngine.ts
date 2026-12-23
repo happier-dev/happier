@@ -87,6 +87,7 @@ import {
   resolveLocalVoiceAdapterSettings,
   resolveLocalConversationControlSessionId,
 } from './localVoiceSettings';
+import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import { prepareVoiceTextTurn, sendVoiceTextTurn as sendVoiceTextTurnImpl } from './sendVoiceTextTurn';
 import {
   bindCurrentUiContextVoiceToolPortToAdmission,
@@ -1466,7 +1467,10 @@ export function prepareLocalVoiceAgentTextTurn(sessionId: string, text: string):
   onAccepted?: () => Promise<void>,
 ) => Promise<void> {
   const trimmed = text.trim();
-  const settings = storage.getState().settings;
+  const saved = storage.getState().settings;
+  const voice = voiceSettingsParse(saved.voice);
+  // Automatic answers typed words in text; the turn itself carries that choice to every speech owner.
+  const settings = readVoiceSpokenReplies(voice) === 'automatic' ? { ...saved, voice: { ...voice, spokenReplies: 'off' as const } } : saved;
   const resolvedSessionId = resolveLocalConversationControlSessionId(settings, sessionId);
   const currentUiContext = readCaptureCurrentUiContext(resolvedSessionId);
   const dispatch = prepareVoiceTextTurn({ sessionId: resolvedSessionId, playbackController, voiceAgentSessions });

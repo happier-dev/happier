@@ -26,6 +26,7 @@ type SessionSettingsInput = {
   instructions?: string | null;
   turnDetection?: 'server_vad' | 'semantic_vad' | 'manual';
   inputTranscriptionModel?: string | null;
+  textRepliesOnly?: boolean;
 };
 
 const SESSION_SETTINGS_KEYS: ReadonlySet<string> = new Set([
@@ -34,6 +35,7 @@ const SESSION_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   'instructions',
   'turnDetection',
   'inputTranscriptionModel',
+  'textRepliesOnly',
 ]);
 
 function parseSessionSettings(value: unknown): SessionSettingsInput | null {
@@ -63,10 +65,12 @@ function parseSessionSettings(value: unknown): SessionSettingsInput | null {
     if (trimmed === null) return null;
     inputTranscriptionModel = trimmed;
   }
+  if (value.textRepliesOnly !== undefined && typeof value.textRepliesOnly !== 'boolean') return null;
   const out: SessionSettingsInput = { model, voice };
   if (instructions !== undefined) out.instructions = instructions;
   if (turnDetection !== undefined) out.turnDetection = turnDetection;
   if (inputTranscriptionModel !== undefined) out.inputTranscriptionModel = inputTranscriptionModel;
+  if (value.textRepliesOnly) out.textRepliesOnly = true;
   return out;
 }
 
@@ -127,6 +131,7 @@ export function createOpenAiRealtimeSessionSettings(input: SessionSettingsInput)
   };
   return {
     type: 'realtime',
+    ...(input.textRepliesOnly ? { output_modalities: ['text'] } : {}),
     model: settings.model.id,
     audio,
     ...(input.instructions ? { instructions: input.instructions } : {}),

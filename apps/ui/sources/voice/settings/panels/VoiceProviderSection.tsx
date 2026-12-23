@@ -27,6 +27,7 @@ import { PluginSettingTextField } from '@/components/settings/plugins/detail/Plu
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import type { VoiceCredentialSourceSelection } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { VOICE_SPOKEN_REPLIES_CHOICES } from '@happier-dev/protocol/voice/settings/voiceSettings';
 import type { VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { Modal } from '@/modal';
@@ -67,6 +68,9 @@ import { VoiceServiceMark, type VoiceServiceTile } from '@/voice/settings/panels
 import { ExternalVoiceServiceField, HappierVoicePersonaField, resolveVoiceSelectionRowMode, VoiceConversationModeChoices } from '@/voice/settings/panels/VoiceConversationModeChoices';
 import { resolveVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { resolveVoiceServiceTitle } from '@/voice/registry/voiceProviderPresentation';
+import { useVoiceProviderRegistryRevision } from '@/voice/registry/useVoiceProviderRegistryRevision';
+import { resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAdapterRegistry';
+import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
 import { VoicePipelineView } from '@/voice/settings/pipeline/VoicePipelineView';
 import { buildVoiceConversationsPipeline } from '@/voice/settings/pipeline/voicePipelineSteps';
@@ -1067,6 +1071,33 @@ export function useVoiceConversationsReadinessModel(props: {
   };
 }
 
+/** When Voice speaks its reply. A service that cannot answer in text says so instead of offering a choice it ignores. */
+function SpokenRepliesSetting(props: Readonly<{ voice: VoiceSettings; setVoice: (next: VoiceSettings) => void }>) {
+  const { voice } = props;
+  useVoiceProviderRegistryRevision(registry);
+  const localizePluginText = useProjectedPluginLocalizedTextResolver();
+  const { providerId } = voice;
+  const service = providerId ? registry.get(providerId) : null;
+  const capabilities = providerId ? resolveVoiceAdapterSurfaceCapabilities(providerId, voice) : null;
+  const alwaysSpeaks = capabilities !== null && capabilities.textReplies !== true;
+  return (
+    <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.spokenReplies}>
+      <SegmentedChoiceItem
+        title={t('voicePresence.spokenReplies.title')}
+        subtitle={alwaysSpeaks && service
+          ? t('voicePresence.spokenReplies.alwaysSpeaks', { service: resolveVoiceServiceTitle(service, tLoose, localizePluginText) })
+          : t('voicePresence.spokenReplies.description')}
+        subtitleLines={0}
+        disabled={alwaysSpeaks}
+        testIDPrefix="settings.voice.spokenReplies"
+        value={alwaysSpeaks ? 'always' : readVoiceSpokenReplies(voice)}
+        onChange={(spokenReplies) => props.setVoice({ ...voice, spokenReplies })}
+        options={VOICE_SPOKEN_REPLIES_CHOICES.map((id) => ({ id, label: t(`voicePresence.spokenReplies.${id}`) }))}
+      />
+    </SettingAnchor>
+  );
+}
+
 /**
  * What Voice does while you talk, for every Voice service: the waiting sound (once a service is on)
  * and whether the Voice agent may answer a pending request for the person (A-VI04-2). Both follow the
@@ -1092,6 +1123,7 @@ export function VoiceDuringConversationSection(props: Readonly<{ voice: VoiceSet
           )}
         />
       )}
+      <SpokenRepliesSetting voice={voice} setVoice={props.setVoice} />
       <SettingRow
         setting={VOICE_CONVERSATIONS_SETTINGS.settings.canApproveRequests}
         rightElement={(

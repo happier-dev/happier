@@ -34,7 +34,7 @@ describe('local direct voice adapter', () => {
     const owner = createLocalConversationVoiceAdapter();
     const selected = { providerId: 'local_direct', providers: { local_direct: { schemaVersion: 1, config: {} } } };
     expect(owner.resolveSurfaceCapabilities?.(selected)).toEqual({ allowsGlobalStart: false,
-      controlSessionScope: 'surface', requiresVoiceAgentFeature: false, bargeInEnabled: true, cancelResponse: 'immediate' });
+      controlSessionScope: 'surface', requiresVoiceAgentFeature: false, bargeInEnabled: true, cancelResponse: 'immediate', textReplies: true });
     expect(owner.resolveSurfaceCapabilities?.({ ...selected,
       providers: { local_direct: { schemaVersion: 1, config: { tts: { bargeInEnabled: false } } } } })?.bargeInEnabled).toBe(false);
     expect(adapter.resolveSurfaceCapabilities?.(selected)).toBeNull();

@@ -274,6 +274,17 @@ export function createOpenAiToolSessionUpdate(
   });
 }
 
+/** Turn detection off for one held turn, then back to the session's own hands-free setting. */
+export function createOpenAiHeldInputControls(sessionSettings: Readonly<Record<string, unknown>>) {
+  const turnDetection = record(record(sessionSettings.audio)?.input)?.turn_detection;
+  if (!turnDetection) return undefined;
+  const update = (turn_detection: unknown) => Object.freeze([OpenAiJsonValueSchema.parse({
+    type: 'session.update',
+    session: { type: 'realtime', audio: { input: { turn_detection } } },
+  })]);
+  return Object.freeze({ begin: update(null), end: update(turnDetection) });
+}
+
 export function createOpenAiPcmSessionUpdate(
   settings: Readonly<Record<string, unknown>>,
   tools: readonly OpenAiRealtimeClientToolDefinition[],
@@ -305,6 +316,8 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
   refreshAuth?: (signal: AbortSignal) => Promise<boolean>;
   releasePrepared?: RealtimeVoiceProviderProtocol['releasePrepared'];
   usesPcm?: () => boolean;
+  /** The provider took a spoken turn into the conversation. */
+  onInputCommitted?: () => void;
 }>): RealtimeVoiceProviderProtocol {
   const transcriptLadder = createVoiceTranscriptLadderMapper();
   const outputItemByResponseId = new Map<string, string | null>();
@@ -372,6 +385,7 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
       const candidate = record(raw);
       const eventId = candidate?.event_id;
       if (!candidate || typeof candidate.type !== 'string' || typeof eventId !== 'string' || !eventId) return [];
+      if (candidate.type === 'input_audio_buffer.committed') input.onInputCommitted?.();
       if (candidate.type === 'error' && record(candidate.error)?.event_id === OPENAI_SESSION_UPDATE_EVENT_ID) {
         // The call has no usable configuration (for example no tools): end it with a typed cause.
         if (!transcriptLadder.admitProviderEvent(eventId, false)) return [];

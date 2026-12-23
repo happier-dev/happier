@@ -58,7 +58,7 @@ const sourceExpectations: ReadonlyArray<SourceExpectation> = [
         filePath: 'sources/components/sessions/composer/useSessionComposerController.tsx',
         requiredImports: [
             '@/voice/binding/voiceSessionComposerRouting',
-            '@/voice/binding/sendVoiceSessionComposerText',
+            '@/voice/binding/submitVoiceComposerText',
         ],
         forbiddenImports: [
             '@/voice/sessionBinding/voiceSessionComposerRouting',

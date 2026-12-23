@@ -92,7 +92,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
       roles: ['conversation_stt', 'conversation_tts', 'realtime_conversation', 'turn_control'],
       platforms: ['web', 'ios', 'android'],
       capabilities: {
-        turn: { cancelResponse: true, bargeIn: true, clearInput: true },
+        turn: { cancelResponse: true, bargeIn: true, clearInput: true, holdToTalk: true, textReplies: true },
 
       },
       credentials: {

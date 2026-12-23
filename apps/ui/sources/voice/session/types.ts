@@ -41,6 +41,10 @@ export type VoiceAdapterSurfaceCapabilities = Readonly<{
   /** Omission is treated as unsupported by the host projection. */
   cancelResponse?: 'unsupported' | 'immediate';
   interruptionPolicy?: VoiceInterruptionPolicy;
+  /** One held turn can start a conversation: the runtime opens muted and gates its own microphone. */
+  holdToTalk?: boolean;
+  /** The service can answer in text alone, so the Spoken replies preference applies to it. */
+  textReplies?: boolean;
   /** Browser detector provided by the trusted host for this runtime. */
   localSpeechDetector?: 'web_vad';
   /** Qualified Agent runtime required by runtime-install recovery, when applicable. */
@@ -90,6 +94,8 @@ export type VoiceSessionSnapshot = Readonly<{
   inputEndsOnSilence?: boolean;
   canHoldToTalk?: boolean;
   micMuted?: boolean;
+  /** A held turn has the microphone open now, whatever `micMuted` says about the call. */
+  inputHeld?: boolean;
   errorCode?: string;
   hostedQuotaRecovery?: 'admission_refused' | 'stopped';
   errorMessage?: string;
@@ -135,6 +141,8 @@ export type VoiceAdapterController = Readonly<{
     requestedTargetSessionAddress: SessionAddress | null;
     initialContext?: string;
     textOnly?: boolean;
+    /** Opens the conversation with the microphone closed: the person is holding to talk, or typing. */
+    startMuted?: boolean;
   }>): Promise<void>;
   stop(input: Readonly<{ sessionId: string; reason?: 'continued_elsewhere'; signal?: AbortSignal }>): Promise<void>;
   toggle(input: Readonly<{ sessionId: string }>): Promise<void>;

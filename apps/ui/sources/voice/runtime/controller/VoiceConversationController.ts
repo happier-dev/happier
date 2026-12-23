@@ -272,6 +272,7 @@ type Attempt = {
   stoppedResponseIds: Set<string>;
   toolTasks: Set<Promise<void>>;
   inputCommitRequired: boolean;
+  heldInputControls: Extract<VoiceRealtimePreparation, Readonly<{ kind: 'prepared' }>>['session']['heldInput'];
   request: VoiceRealtimeJsonValue;
   resourcesPrepared: boolean;
   resourceReleasePromise: Promise<void> | null;
@@ -434,6 +435,7 @@ export function createVoiceConversationController(
     preparation: Extract<VoiceRealtimePreparation, Readonly<{ kind: 'prepared' }>>,
   ): void => {
     attempt.inputCommitRequired = preparation.session.inputCommitRequired === true;
+    attempt.heldInputControls = preparation.session.heldInput;
   };
 
   const createToolBarrier = (attempt: Attempt): void => {
@@ -1122,6 +1124,7 @@ export function createVoiceConversationController(
       outputStoppedByPerson: false,
       toolTasks: new Set(),
       inputCommitRequired: false,
+      heldInputControls: undefined,
       heldInput: null,
       request: input.request ?? null,
       resourcesPrepared: false,
@@ -1396,7 +1399,7 @@ export function createVoiceConversationController(
     }
     const availability = resolveVoiceTurnControlAction(
       action === 'commit_input'
-        ? { ...deps.adapter.turnControls, commitInput: attempt?.inputCommitRequired === true }
+        ? { ...deps.adapter.turnControls, commitInput: attempt?.inputCommitRequired === true || heldInput !== undefined }
         : deps.adapter.turnControls,
       action,
     );
@@ -1514,7 +1517,8 @@ export function createVoiceConversationController(
     return attempt?.inputCommitRequired === true && owns(attempt) && attempt.connection?.state() === 'open';
   };
 
-  const canHoldToTalk = (): boolean => canCommitInput()
+  const canHoldToTalk = (): boolean => (canCommitInput()
+    || (current?.heldInputControls !== undefined && owns(current) && current.connection?.state() === 'open'))
     && current?.reconnecting !== true
     && deps.isSelectionCurrent()
     && deps.holdCapture !== undefined
@@ -1535,9 +1539,16 @@ export function createVoiceConversationController(
     const setOpen = (open: boolean | null) => capture.setOpen({
       controlSessionId: attempt.controlSessionId, attemptId: attempt.id, open,
     });
+    const turnControls = attempt.heldInputControls;
+    let turnHeld = false;
     const ready = (async () => {
       await setOpen(false);
       if (settled || !isCurrent()) return false;
+      for (const event of turnControls?.begin ?? []) {
+        turnHeld = true;
+        await connection.sendControl(event);
+        if (settled || !isCurrent()) return false;
+      }
       await performTurnControl('clear_input');
       if (settled || !isCurrent()) return false;
       opened = true;
@@ -1555,10 +1566,15 @@ export function createVoiceConversationController(
           if (!opened || !isCurrent()) return;
           await performTurnControl(commit && admitted ? 'commit_input' : 'clear_input', undefined, hold);
         } finally {
-          try { await setOpen(null); }
-          finally {
-            if (attempt.heldInput === hold) attempt.heldInput = null;
-            deps.onTurnActivity?.();
+          try {
+            // Hands-free turns return before the capture's own mute policy does.
+            for (const event of turnHeld && isCurrent() ? turnControls?.end ?? [] : []) await connection.sendControl(event);
+          } finally {
+            try { await setOpen(null); }
+            finally {
+              if (attempt.heldInput === hold) attempt.heldInput = null;
+              deps.onTurnActivity?.();
+            }
           }
         }
       })();

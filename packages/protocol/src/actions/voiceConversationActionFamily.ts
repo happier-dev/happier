@@ -71,7 +71,9 @@ export const VoiceConversationActionInputSchemas = {
   'ui.voice_global.say.start': z.strictObject({ text: z.string().check(z.trim(), z.minLength(1)) }),
   'ui.voice_global.say.stop': z.strictObject({}),
   'ui.voice_global.get': z.strictObject({ target: z.optional(VoiceConversationTargetSchema) }),
-  'ui.voice_global.start': z.strictObject({ target: VoiceConversationTargetSchema, expectedAttempt: z.null() }),
+  'ui.voice_global.start': z.strictObject({ target: VoiceConversationTargetSchema, expectedAttempt: z.null(),
+    /** Opens the conversation with the microphone closed, for a person who types first. */
+    muted: z.optional(z.boolean()) }),
   'ui.voice_global.new_conversation': z.strictObject({ target: VoiceConversationTargetSchema, expectedAttempt: z.null() }),
   'ui.voice_global.continue_conversation': z.strictObject({ conversationSessionAddress: AddressSchema, expectedAttempt: z.null() }),
   'ui.voice_global.conversations.list': z.strictObject({ conversationSessionAddress: z.optional(AddressSchema),
@@ -84,7 +86,8 @@ export const VoiceConversationActionInputSchemas = {
   })),
   'ui.voice_global.dismiss': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AttemptInputSchema, { kind: z.enum(['failed', 'ended']) }))),
   'ui.voice_global.turn_control': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AttemptInputSchema, { control: z.enum(['commit_input', 'interrupt', 'cancel']) }))),
-  'ui.voice_global.hold_begin': AttemptInputSchema,
+  // At rest (a null attempt) the gesture starts the conversation for this one held turn.
+  'ui.voice_global.hold_begin': z.strictObject({ expectedAttempt: z.nullable(IdSchema), target: z.optional(VoiceConversationTargetSchema) }),
   'ui.voice_global.hold_release': AttemptInputSchema,
   'ui.voice_global.hold_cancel': AttemptInputSchema,
   'ui.voice_global.watch.start': WatchInputSchema,
@@ -210,7 +213,7 @@ const VOICE_CONVERSATION_ACTION_SUMMARIES = {
   'ui.voice_global.recover': 'Try again when a Voice conversation dropped or could not start. Use choice alternate for the offered second remedy, such as choosing another Machine; omission uses the primary remedy.',
   'ui.voice_global.dismiss': 'Clear a voice conversation that ended or failed from the screen.',
   'ui.voice_global.turn_control': 'Interrupt the voice, send what you said, or cancel your turn.',
-  'ui.voice_global.hold_begin': 'Start speaking in hold-to-talk.',
+  'ui.voice_global.hold_begin': 'Start speaking in hold-to-talk. At rest this starts Voice for one held turn.',
   'ui.voice_global.hold_release': 'Finish speaking in hold-to-talk and send what you said.',
   'ui.voice_global.hold_cancel': 'Stop speaking in hold-to-talk without sending anything.',
   'ui.voice_global.watch.start': 'Watch a Run, or the part the person marked in the shared Computer picture, during this call. Voice says it aloud by itself when the Run ends or the marked part changes, so do not wait or ask again.',
@@ -315,6 +318,7 @@ function createVoiceConversationActionSpecs() {
     : id === 'ui.voice_global.start' || id === 'ui.voice_global.new_conversation' ? [
       { path: 'target', title: 'Where Voice starts', description: 'Everywhere in the app, or one session.', widget: 'json', required: true },
       { path: 'expectedAttempt', title: 'Current Voice conversation', description: 'Empty when none is running.', widget: 'json', required: true },
+      ...(id === 'ui.voice_global.start' ? [{ path: 'muted', title: 'Start with the microphone off', widget: 'boolean' as const }] : []),
     ] : id === 'ui.voice_global.continue_conversation' || id === 'ui.voice_global.conversations.open'
       ? [{ path: 'conversationSessionAddress', title: 'Exact Voice conversation', widget: 'json', required: true }]
     : id === 'ui.voice_global.conversations.list' ? []

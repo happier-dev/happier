@@ -19,6 +19,7 @@ import {
 } from './connection.js';
 import {
   createOpenAiRealtimeProtocolAdapter,
+  createOpenAiHeldInputControls,
   createOpenAiPcmSessionUpdate,
   createOpenAiToolSessionUpdate,
   encodeOpenAiRealtimeClientEvent,
@@ -56,11 +57,18 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
     greetOnOpen: boolean;
     replayEarlierTurns: boolean;
     inputCommitRequired: boolean;
+    heldInput: ReturnType<typeof createOpenAiHeldInputControls>;
+    /** Automatic: a typed turn and the tool calls it needs answer in text; speech answers aloud. */
+    typedTurnsAnswerInText: boolean;
     // Each provider socket starts with an empty conversation. These are the
     // completed turns of this attempt, carried into its reconnected sockets.
     completedTurns: CompletedTurn[] | null;
   }>>();
   let activePcmAttemptId: number | null = null;
+  let typedTurnsAnswerInText = false;
+  let answeringTypedTurn = false;
+  const createReply = () => encodeOpenAiRealtimeClientEvent({ type: 'response.create',
+    ...(answeringTypedTurn ? { response: { output_modalities: ['text'] } } : {}) });
   let hostedImageInputAvailable: (() => boolean) | null = null;
   let nextPreparationId = 0;
   const credentialOperations = createOpenAiRealtimeCredentialOperations();
@@ -76,9 +84,11 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       admission: Admission;
       model: string;
       inputCommitRequired: boolean;
+      heldInput: ReturnType<typeof createOpenAiHeldInputControls>;
     }>,
   ) => Object.freeze({
     inputCommitRequired: preparation.inputCommitRequired,
+    ...(preparation.heldInput ? { heldInput: preparation.heldInput } : {}),
     ...(preparation.admission.kind !== 'official' ? { microphoneMode: 'host_pcm' as const } : {}),
     config: Object.freeze({
       preparationId: preparation.preparationId,
@@ -102,6 +112,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
   }
 
   const protocol = createOpenAiRealtimeProtocolAdapter({
+    onInputCommitted: () => { answeringTypedTurn = false; },
     usesPcm: () => activePcmAttemptId !== null,
     async preflight({ providerConfig, signal }) {
       if (!parseSettings(providerConfig)) {
@@ -157,6 +168,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         instructions: [attemptPolicy?.instructions, settings.instructions].filter(Boolean).join('\n\n'),
         turnDetection: settings.turnDetection,
         inputTranscriptionModel: settings.inputTranscriptionModel,
+        ...(attemptPolicy?.spokenReplies === 'off' ? { textRepliesOnly: true } : {}),
       };
       let preparedAdmission: Admission;
       if (mode === 'hosted') {
@@ -205,6 +217,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         return { kind: 'declined', code: expiredCode(preparedAdmission) };
       }
       const preparationId = ++nextPreparationId;
+      const heldInput = createOpenAiHeldInputControls(createOpenAiRealtimeSessionSettings(sessionSettings));
       preparedAuthByAttemptId.set(
         attemptId,
         Object.freeze({
@@ -217,6 +230,8 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           greetOnOpen: preparedAdmission.kind !== 'hosted'
             && attemptPolicy?.welcome.enabled === true && attemptPolicy.welcome.mode === 'immediate',
           inputCommitRequired: settings.turnDetection === 'manual',
+          heldInput,
+          typedTurnsAnswerInText: attemptPolicy?.spokenReplies === 'automatic',
           replayEarlierTurns: false,
           completedTurns: [],
         }),
@@ -228,6 +243,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           admission: preparedAdmission,
           model: settings.model.id,
           inputCommitRequired: settings.turnDetection === 'manual',
+          heldInput,
         }),
       };
     },
@@ -284,6 +300,8 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         ...activePreparedAuth,
         availableForConnection: false,
       }));
+      typedTurnsAnswerInText = activePreparedAuth.typedTurnsAnswerInText;
+      answeringTypedTurn = false;
       if (admission.kind !== 'official') {
         const { pcm } = admission;
         const { completedTurns } = activePreparedAuth;
@@ -368,7 +386,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       const allowsImage = hostedImageInputAvailable?.() === true;
       return Object.freeze(results.map(result => encodeOpenAiToolResult(result, allowsImage)));
     },
-    encodeToolContinuation: () => encodeOpenAiRealtimeClientEvent({ type: 'response.create' }),
+    encodeToolContinuation: createReply,
     // Cancel first, then reconcile the provider's buffered output or history.
     encodePostCancelControls: (playback) => {
       if (activePcmAttemptId !== null) {
@@ -394,7 +412,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
     ...(mode === 'hosted' ? {
       readImageTurnDestination: () => hostedImageInputAvailable?.() ? 'Happier Voice · Gemini' : null,
     } : {}),
-    encodeTextTurn: (text, images) => {
+    encodeTextTurn: (text, images, turn) => {
       if (images?.length && !hostedImageInputAvailable?.()) return [];
       const content: ({ type: 'input_text'; text: string } | { type: 'input_image'; image_url: string })[] = [];
       if (text || !images?.length) content.push({ type: 'input_text', text });
@@ -405,6 +423,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         if (image.captureId) content.push({ type: 'input_text', text: `[captureId of preceding image] ${image.captureId}` });
         if (image.marks) content.push({ type: 'input_text', text: `[Marks on preceding image]\n${JSON.stringify(image.marks)}` });
       }
+      answeringTypedTurn = typedTurnsAnswerInText && turn?.typedByPerson === true;
       return Object.freeze([encodeOpenAiRealtimeClientEvent({
         type: 'conversation.item.create',
         item: {
@@ -412,7 +431,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           role: 'user',
           content,
         },
-      }), encodeOpenAiRealtimeClientEvent({ type: 'response.create' })]);
+      }), createReply()]);
     },
   });
 }

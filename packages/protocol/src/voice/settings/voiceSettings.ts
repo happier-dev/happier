@@ -203,11 +203,17 @@ export {
   type VoiceDictationSettings,
 };
 
+/** Automatic answers the way the turn arrived: aloud when spoken, in text when typed. Every reply is also text. */
+export const VOICE_SPOKEN_REPLIES_CHOICES = ['automatic', 'always', 'off'] as const;
+export type VoiceSpokenReplies = (typeof VOICE_SPOKEN_REPLIES_CHOICES)[number];
+
 function createCanonicalVoiceSettingsSchema(createDefaultProviderEnvelopes: () => Record<string, VoiceProviderSettingsEnvelopeV1>) {
   return z.object({
   providerId: z._default(z.nullable(VoiceProviderIdSchema), null),
   personaId: z._default(happierVoicePersonaIdSchema, defaultHappierVoicePersonaId),
   canApproveRequests: z._default(z.boolean(), true),
+  /** Absent until chosen, so a Local speech choice stored before this preference still counts. */
+  spokenReplies: z.optional(z.enum(VOICE_SPOKEN_REPLIES_CHOICES)),
   audibleWaitingCue: z._default(z.boolean(), false),
   assistantLanguage: z._default(z.nullable(z.string()), null),
   dictation: z.prefault(VoiceDictationSettingsSchema, {}),
@@ -699,6 +705,9 @@ function voiceSettingsParse(
 
   const canApproveRequests = CanonicalVoiceSettingsSchema.shape.canApproveRequests.safeParse(raw.canApproveRequests);
   if (canApproveRequests.success) base.canApproveRequests = canApproveRequests.data;
+
+  const spokenReplies = CanonicalVoiceSettingsSchema.shape.spokenReplies.safeParse(raw.spokenReplies);
+  if (spokenReplies.success && spokenReplies.data) base.spokenReplies = spokenReplies.data;
 
   const audibleWaitingCue = CanonicalVoiceSettingsSchema.shape.audibleWaitingCue.safeParse(raw.audibleWaitingCue);
   if (audibleWaitingCue.success) base.audibleWaitingCue = audibleWaitingCue.data;

@@ -79,6 +79,7 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
             titleKey: 'settingsVoice.pages.conversations.duringConversationTitle',
             settings: {
                 audibleWaitingCue: { storage: voiceSettingBinding('audibleWaitingCue') },
+                spokenReplies: { storage: voiceSettingBinding('spokenReplies') },
                 canApproveRequests: { storage: voiceSettingBinding('canApproveRequests') },
             },
         },
@@ -118,7 +119,6 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
                 sttRemoveModel: {  operation: voiceSettingsOperation('stt_remove') },
                 sttUpdateModel: { operation: voiceSettingsOperation('stt_update') },
                 ttsProvider: { storage: voiceLocalConversationBinding('tts.provider') },
-                autoSpeakReplies: { storage: voiceLocalConversationBinding('tts.autoSpeakReplies') },
                 bargeInEnabled: { storage: voiceLocalConversationBinding('tts.bargeInEnabled') },
                 ttsAssetId: { storage: voiceLocalConversationBinding('tts.localNeural.assetId') },
                 ttsVoiceId: { storage: voiceLocalConversationBinding('tts.localNeural.voiceId') },

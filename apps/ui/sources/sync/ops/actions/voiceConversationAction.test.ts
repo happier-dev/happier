@@ -58,6 +58,7 @@ import { executeVoiceConversationAction } from './voiceConversationAction';
 import { createServedHomeAccountToken, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createDeferred, createMachineFixture, createSessionFixture, createSessionListRenderableSessionFixture, pressTestInstanceAsync, renderScreen, standardCleanup, type RenderScreenResult } from '@/dev/testkit';
 import { getFocusedSessionAddress, setFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { t } from '@/text';
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 import { executeSessionAction } from '@/components/sessions/actions/sessionActionExecution';
 import { installVoiceWebRtcBrowserBoundary } from '@/dev/testkit/harness/voiceWebRtcHarness';
@@ -153,6 +154,8 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
             expectedSettingsVersion: 1, selection: { kind: 'savedSecret' } } });
     purposes.replace(selected.connectedPurposes);
     const features = FeaturesResponseSchema.parse({ features: { voice: { enabled: featureEnabled } } });
+    // A current Home takes a typed turn into its pending queue before Voice sends it.
+    features.capabilities.session.pendingInput = { protocolVersion: 1 };
     let heldFeatureResponse: Readonly<{ entered: ReturnType<typeof createDeferred<void>>; released: ReturnType<typeof createDeferred<void>> }> | null = null;
     const sessionIdsByHome = { voice: ['session-original', 'bot-talk-session', 'other-session', 'voice-action-history'],
         explicit: ['explicit-session'], focused: ['default-session'], competing: ['competing-session'] };
@@ -202,6 +205,11 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
             }
             if (/^\/v[123]\/sessions\/[^/]+\/messages$/.test(request.path) && request.method === 'GET')
                 return Response.json({ messages: [], hasMore: false });
+            if (/^\/v2\/sessions\/[^/]+\/pending$/.test(request.path) && request.method === 'POST') {
+                const { localId, requestedAction } = request.body as Readonly<{ localId: string; requestedAction: unknown }>;
+                return Response.json({ requestedAction, pending: { localId, deliveryStatus: { status: 'external_handoff' } } });
+            }
+            if (/\/pending\/[^/]+\/delivery\/handled$/.test(request.path) && request.method === 'POST') return Response.json({});
             if (request.path === '/v1/sessions' && request.method === 'POST' && sessions) return sessions.createSessionFromPost('voice-action-history',
                 { method: request.method, body: JSON.stringify(request.body) });
             return await purposes.handle(request.url, { method: request.method, body: request.method === 'POST' ? JSON.stringify(request.body) : undefined })
@@ -341,8 +349,29 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
             resetServerFeaturesClientForTests();
             return { entered: hold.entered.promise, release };
         },
+        answerInText(text: string) {
+            const id = ++event;
+            const item = { id: `answer-item-${id}`, type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] };
+            const fields = { response_id: `answer-${id}`, item_id: item.id, output_index: 0, content_index: 0 };
+            for (const value of [{ type: 'response.created', response: { id: fields.response_id } },
+                { ...fields, type: 'response.output_text.done', text },
+                { type: 'response.done', response: { id: fields.response_id, status: 'completed', output: [item] } }]) {
+                browser.peer.channel.message(JSON.stringify({ event_id: `action-${id}-${value.type}`, ...value }));
+            }
+        },
         sent: () => browser.peer.channel.sent.map(value => JSON.parse(value)),
     };
+}
+
+/** The mounted runtime presents the attempt together with the conversation it was bound to. */
+async function presentBoundConversation(lifecycle: ReturnType<typeof createVoiceSessionLifecycleController>, serverId: string) {
+    const { voiceConversationBindingResolver } = await import('@/voice/binding/VoiceConversationBindingResolver');
+    lifecycle.subscribe(() => {
+        const snapshot = lifecycle.getSnapshot();
+        setVoiceSessionSnapshot(snapshot, snapshot.sessionId ? voiceConversationBindingResolver.resolveByControlSessionId({
+            controlSessionId: snapshot.sessionId, adapterId: snapshot.adapterId }) : null,
+        { accountScope: { serverId, accountId: 'voice-action-account' }, conversationScope: { kind: 'voice_home' } });
+    });
 }
 
 describe('generated OpenAI conversation Actions through the lifecycle owner', () => {
@@ -862,6 +891,109 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             await allowed!.release();
             expect(sent().slice(before).filter(value => value.type === 'input_audio_buffer.commit')).toHaveLength(1);
         } finally { await hook.unmount(); await lifecycle.dispose(); }
+    });
+    it('starts from rest for one held turn, and an early release leaves Voice at rest with nothing sent', async () => {
+        const { lifecycle, sent } = await createHarness(false);
+        const { useVoiceAttemptControl } = await import('@/components/voice/attempt/useVoiceAttemptControl');
+        const { renderHook } = await import('@/dev/testkit');
+        storage.setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true } }));
+        const hook = await renderHook(() => useVoiceAttemptControl({ kind: 'global' }));
+        const commits = () => sent().filter(value => value.type === 'input_audio_buffer.commit');
+        try {
+            expect(hook.getCurrent().canHoldToTalk).toBe(true);
+            const early = hook.getCurrent().beginHoldToTalk();
+            expect(early).not.toBeNull();
+            await act(async () => { await early!.release(); });
+            expect(await early!.ready).toBe(false);
+            await vi.waitFor(() => expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false }));
+            await vi.waitFor(() => expect(hook.getCurrent().canHoldToTalk).toBe(true));
+            const begin = hook.getCurrent().beginHoldToTalk;
+            const held = begin();
+            expect(held).not.toBeNull();
+            let ready = false;
+            await act(async () => { ready = await held!.ready; });
+            expect(ready).toBe(true);
+            // The same gesture stays offered while its own start connects.
+            expect(hook.getCurrent().beginHoldToTalk).toBe(begin);
+            expect(hook.getCurrent().canHoldToTalk).toBe(true);
+            expect(commits()).toEqual([]);
+            // The held microphone is open: every surface says so, though the call itself stays muted.
+            expect(hook.getCurrent()).toMatchObject({ muted: false, surfaceState: 'listening', statusWord: t('voiceAssistant.listening') });
+            await act(async () => { await held!.release(); });
+            expect(hook.getCurrent()).toMatchObject({ muted: true, statusWord: t('voicePresence.muted') });
+            expect(commits()).toHaveLength(1);
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+        } finally { await hook.unmount(); await lifecycle.dispose(); }
+    });
+    it('types to Voice from its card, starting it from rest with the microphone closed and then in the same call', async () => {
+        const { lifecycle, sent, serverId, answerInText } = await createHarness(false);
+        await presentBoundConversation(lifecycle, serverId);
+        const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+        const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+        const { VoiceAnnouncer } = await import('@/components/voice/surface/VoiceAnnouncer');
+        function Card() {
+            const model = useVoiceSurfaceModel({ variant: 'sidebar' });
+            return React.createElement(React.Fragment, null, React.createElement(VoiceAnnouncer),
+                model ? React.createElement(VoiceGlance, { model, presentation: 'popover', testID: 'card' }) : null);
+        }
+        const screen = await renderScreen(React.createElement(Card));
+        const field = () => screen.findAllByTestId('new-session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
+        const type = async (words: string) => {
+            await act(async () => { field().props.onChangeText(words); });
+            await pressVoiceControl(screen, 'new-session-composer-send');
+        };
+        const typed = () => sent().filter(value => value.type === 'conversation.item.create'
+            && JSON.stringify(value).includes('"input_text"')).map(value => JSON.stringify(value));
+        try {
+            await type('What needs attention?');
+            await vi.waitFor(() => expect(typed().at(-1)).toContain('What needs attention?'));
+            // Automatic: typed words are answered in text.
+            expect(sent().at(-1)).toMatchObject({ type: 'response.create', response: { output_modalities: ['text'] } });
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+            await vi.waitFor(() => expect(field().props.textSource.getPrompt()).toBe(''));
+            // Showing the transcript is off, as it is for everyone at first; the only answer is still read here.
+            expect(storage.getState().settings.voice.ui.activityFeedEnabled).toBe(false);
+            const announced = () => screen.root.findAll(node => node.props.statusTestID === 'voice-announcer')[0]!.props.announcement;
+            await act(async () => { answerInText('One approval is waiting.'); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('One approval is waiting.'));
+            await vi.waitFor(() => expect(announced()).toContain('One approval is waiting.'));
+            const attempt = getVoiceSessionAttemptId();
+            await type('Open the second failed Run');
+            await vi.waitFor(() => expect(typed().at(-1)).toContain('Open the second failed Run'));
+            await vi.waitFor(() => expect(field().props.textSource.getPrompt()).toBe(''));
+            expect(getVoiceSessionAttemptId()).toBe(attempt);
+        } finally { await screen.unmount(); await lifecycle.dispose(); }
+    });
+    it('keeps typed words and starts once when Voice cannot start for them', async () => {
+        const { lifecycle, serverId, providerRequests, rejectCredentials } = await createHarness(false);
+        await presentBoundConversation(lifecycle, serverId);
+        // A declined start settles without throwing; the attempt itself carries the error.
+        rejectCredentials();
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert');
+        const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+        const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+        function Card() {
+            const model = useVoiceSurfaceModel({ variant: 'sidebar' });
+            return model ? React.createElement(VoiceGlance, { model, presentation: 'popover', testID: 'card' }) : null;
+        }
+        const screen = await renderScreen(React.createElement(Card));
+        const field = () => screen.findAllByTestId('new-session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
+        const mints = () => providerRequests().filter(path => path.endsWith('/client_secrets')).length;
+        try {
+            await act(async () => { field().props.onChangeText('What needs attention?'); });
+            // The words may only follow an open call: a start the service declined doesn't answer as one.
+            const composer = () => screen.root.findAll(node => node.props.voice?.onStartMuted && node.props.connected === false)[0]!;
+            let opened: unknown;
+            await act(async () => { opened = await composer().props.voice.onStartMuted(); });
+            expect(lifecycle.getSnapshot().errorPresentation).toBeTruthy();
+            expect(opened).toBe(false);
+            await pressVoiceControl(screen, 'new-session-composer-send');
+            await vi.waitFor(() => expect(screen.root.findAll(node => node.props.isSending !== undefined)[0]!.props.isSending).toBe(false));
+            expect(mints()).toBe(1);
+            expect(alert).not.toHaveBeenCalled();
+            expect(field().props.textSource.getPrompt()).toBe('What needs attention?');
+        } finally { await screen.unmount(); await lifecycle.dispose(); }
     });
     it('publishes a tapped unmute Ask through the admitted origin daemon and replays its recorded receipt', async () => {
         const machineId = 'voice-unmute-requester-machine';

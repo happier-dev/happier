@@ -445,7 +445,6 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
 
         await chooseStage(screen, 'speak');
         expect(findDropdownByItemTriggerTitle(screen, 'settingsVoice.pages.conversations.voiceEngineTitle')).toBeTruthy();
-        expect(screen.findRowByTitle(t('settingsVoice.local.autoSpeak'))).toBeTruthy();
     });
 
     it('renders the shared selected-daemon model-pack row for web local-neural TTS', async () => {

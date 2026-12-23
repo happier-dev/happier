@@ -808,6 +808,10 @@ export const VoiceConversationCapabilitiesSchema = lazyZodSchema(() => z.strictO
     bargeIn: z.boolean(),
     clearInput: z.optional(z.boolean()),
     exactMessage: z.optional(z.boolean()),
+    /** A person can hold for exactly one turn: the runtime clears, captures, then commits only that input. */
+    holdToTalk: z.optional(z.boolean()),
+    /** The service can answer in text alone, so Spoken replies can be Automatic or Off. */
+    textReplies: z.optional(z.boolean()),
     interruptionPolicy: z.optional(z.enum(['disabled', 'client_two_stage', 'provider_immediate'])),
   }),
 }));

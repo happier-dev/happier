@@ -27,7 +27,7 @@ const SessionEmbeddedTerminalPaneContent = React.memo(function SessionEmbeddedTe
         ? { scopeId: props.scopeId, workspaceScope, sessionId: props.sessionId } : null,
     [props.scopeId, props.sessionId, workspaceScope]);
     return (
-        <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+        <View ref={model.revealHostRef} style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
             <EmbeddedTerminalPane
                 title={model.title}
                 focused={props.focused}
@@ -42,6 +42,7 @@ const SessionEmbeddedTerminalPaneContent = React.memo(function SessionEmbeddedTe
                 toolbarActionsStart={model.toolbarActionsStart}
                 askSelection={askSelection}
             />
+            {model.revealMark}
         </View>
     );
 });

@@ -17,7 +17,6 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { bindVoiceBrowserActions, mountVoiceBrowserPicker } from './browserPicker.js';
 import { computerCaptureReceipt, createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation, presentComputerCapture, readComputerPictureConcealment } from './computerSharing.js';
 import { showDesktopGuidance } from './desktopGuidance.js';
-import { createGlanceController } from './glanceController.js';
 import { createVisualHandoff } from './handoff.js';
 import { createMultimodalClient, prepareMountedVoiceVisualTurn } from './multimodalClient.js';
 import { createBrowserWatchSource, createComputerRegionWatchSource, createRunWatchSource, createVoiceWatch } from './watch.js';
@@ -90,9 +89,6 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         available: true,
         mountVoiceBrowserPicker: (input, signal) => mountVoiceBrowserPicker(feature, input, signal),
         bindVoiceBrowserActions: execute => bindVoiceBrowserActions(feature, host.attemptId, execute),
-        createGlanceController(ports, surfaceSignal) {
-            return createGlanceController(ports, host.mergeSignals([host.signal, surfaceSignal]).signal);
-        },
         createComputerShareDisclosure(proposal, selectionSignal, admit) {
             return createComputerShareDisclosure(proposal, selectionSignal, async (share, signal) => {
                 const lifetime = host.mergeSignals([host.signal, signal]);

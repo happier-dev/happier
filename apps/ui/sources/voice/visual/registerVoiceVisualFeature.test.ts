@@ -514,36 +514,6 @@ it.runIf(packagePresent)('ends visual participation when Voice retires, without 
     }
 });
 
-it.runIf(packagePresent)('cancels the mounted Glance hold when Voice ends while the surface stays open', async () => {
-    const scope = { serverId: 'home', accountId: 'requester' };
-    const preparation = beginVoiceSessionRuntimePreparation(snapshot, { accountScope: scope, conversationScope: null });
-    const surface = new AbortController();
-    const cancelCapture = vi.fn();
-    try {
-        const feature = await preparation.visualFeature;
-        if (!feature?.available) throw new Error('Expected the installed visual feature');
-        preparation.adopt({ ...snapshot, sessionId: 'mounted-voice', status: 'connected' });
-        const glance = feature.createGlanceController({
-            readAttemptId: getVoiceSessionAttemptId,
-            async beginHold(_expectedAttemptId, signal) {
-                signal.addEventListener('abort', cancelCapture, { once: true });
-                return { ok: true, held: { release: () => {} } };
-            },
-        }, surface.signal);
-        await expect(glance.beginHold()).resolves.toEqual({ ok: true });
-
-        retireVoiceSessionAttempt(snapshot.adapterId, 'mounted-voice');
-
-        expect(cancelCapture).toHaveBeenCalledOnce();
-        expect(surface.signal.aborted).toBe(false);
-        await expect(glance.beginHold()).resolves.toMatchObject({ ok: false, errorCode: 'hold_cancelled' });
-    } finally {
-        surface.abort();
-        preparation.dispose();
-        const { resetVoiceSessionStoreForTests } = await import('../session/voiceSessionStore');
-        resetVoiceSessionStoreForTests();
-    }
-});
 
 it.runIf(packagePresent)('keeps the visual helper on the admitted Home and carries reviewed media separately from text', async () => {
     const scope = { serverId: 'background-home', accountId: 'requester' };

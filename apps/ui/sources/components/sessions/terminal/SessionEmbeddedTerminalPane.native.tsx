@@ -20,7 +20,7 @@ export const SessionEmbeddedTerminalPane = React.memo(function SessionEmbeddedTe
 const SessionEmbeddedTerminalPaneContent = React.memo(function SessionEmbeddedTerminalPaneContent(props: SessionEmbeddedTerminalPaneProps & Readonly<{ terminalIdentity: SessionTerminalIdentity }>) {
     const model = useSessionEmbeddedTerminalPaneModel(props);
     return (
-        <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+        <View ref={model.revealHostRef} style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
             <EmbeddedTerminalPane
                 title={model.title}
                 focused={props.focused}
@@ -34,6 +34,7 @@ const SessionEmbeddedTerminalPaneContent = React.memo(function SessionEmbeddedTe
                 nativeSurfaceKey={model.terminalKey}
                 toolbarActionsStart={model.toolbarActionsStart}
             />
+            {model.revealMark}
         </View>
     );
 });

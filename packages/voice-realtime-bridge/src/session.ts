@@ -84,6 +84,11 @@ const hasContext = (item: Message) => item.role === 'tool' || Boolean(item.conte
 const toBufferView = (bytes: Uint8Array): Buffer =>
   Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
+/** Whether an `output_modalities` value asks for text only; undefined when the event leaves it out. */
+function readTextOutput(value: unknown): boolean | undefined {
+  return Array.isArray(value) ? value.length === 1 && value[0] === 'text' : undefined;
+}
+
 export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: HostedVoicePurpose, providers: Providers, limits: VoiceBridgeLimits, send: Send,
   stop: (code: HostedVoiceConversationStopCause) => void,
   usage: VoiceProviderUsage = createProviderUsage(), budget: VoiceProviderBudget = {},
@@ -115,6 +120,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   };
   let autoResponse = true;
   let detectTurns = !dictation;
+  let sttDetectsTurns = detectTurns;
   let interruptResponse = true;
   let active: { id: string; abort: AbortController; awaitingUsage: boolean; reserveInterruptedUsage: () => boolean } | undefined;
   let playingResponseId: string | undefined;
@@ -126,6 +132,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   let closed = false;
   let responseReady = false;
   let responseRequested = false;
+  let sessionTextOutput = false;
   let textOutputRequested = false;
   const requireUsage = budget.maxTokens !== undefined || budget.maxDollars !== undefined;
   let uncommittedAudioBytes = 0;
@@ -277,7 +284,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     pendingContextBytes = 0;
     for (const media of turnMedia.values()) media.queued = false;
     const textOnly = textOutputRequested;
-    textOutputRequested = false;
+    textOutputRequested = sessionTextOutput;
 
     const id = randomUUID();
     const item_id = randomUUID();
@@ -547,6 +554,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             });
             serializedToolsBytes = Buffer.byteLength(JSON.stringify(session.tools));
           }
+          sessionTextOutput = readTextOutput(update.output_modalities) ?? sessionTextOutput;
+          textOutputRequested = sessionTextOutput;
           const audioInput = record(record(update.audio).input);
           const detection = 'turn_detection' in audioInput ? audioInput.turn_detection : update.turn_detection;
           if (detection !== undefined) {
@@ -581,8 +590,13 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             usage.sttAudioBytes -= pcm.length;
             return stop(refusal);
           }
+          if (!input && sttDetectsTurns !== detectTurns) {
+            // The last turn was still open when its detection changed. A new turn needs the new kind.
+            stt?.close();
+            stt = undefined;
+          }
           input ??= { id: randomUUID(), speaking: false, committed: false, requested: false, partial: '' };
-          stt ??= providers.stt(onStt, { detectTurns, finishOnCommit: dictation });
+          stt ??= providers.stt(onStt, { detectTurns: sttDetectsTurns = detectTurns, finishOnCommit: dictation });
           stt.append(pcm);
           break;
         }
@@ -671,8 +685,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           break;
         }
         case 'response.create': {
-          const modalities = record(event.response).output_modalities;
-          textOutputRequested = Array.isArray(modalities) && modalities.length === 1 && modalities[0] === 'text';
+          textOutputRequested = readTextOutput(record(event.response).output_modalities) ?? sessionTextOutput;
           if (input?.committed) input.requested = true;
           else void respond();
           break;

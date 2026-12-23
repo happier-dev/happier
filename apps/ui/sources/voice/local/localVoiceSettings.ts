@@ -29,9 +29,11 @@ export function resolveLocalVoiceAdapterSettings(settings: any): {
 
 /** Already-normalized Voice inputs retain provider-owned config validation without repeating root migration. */
 export function resolveLocalVoiceAdapterSettingsFromVoice(voice: VoiceSettings) {
+  const config = readLocalConversationVoiceSettings(voice);
   return {
     adapterId: 'local_conversation' as const,
-    config: readLocalConversationVoiceSettings(voice),
+    config: voice.spokenReplies === undefined ? config
+      : { ...config, tts: { ...config.tts, autoSpeakReplies: voice.spokenReplies !== 'off' } },
   };
 }
 

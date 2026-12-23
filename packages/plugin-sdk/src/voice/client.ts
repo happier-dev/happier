@@ -318,6 +318,15 @@ export type VoiceRealtimePreparation =
             initialContextDelivery?: 'prepared';
             /** This admitted carrier requires an explicit input commit rather than automatic VAD. */
             inputCommitRequired?: boolean;
+            /**
+             * Events that make one held turn end when the person lets go, on a carrier whose turns
+             * otherwise end by themselves. The host sends `begin` before capture opens and `end`
+             * after the turn was submitted or discarded.
+             */
+            heldInput?: Readonly<{
+                begin: readonly VoiceRealtimeJsonValue[];
+                end: readonly VoiceRealtimeJsonValue[];
+            }>;
         }>;
     }>
     | Readonly<{ kind: 'declined'; code: string; failureCause?: ActionFailureCauseV1 | NonNullable<SessionRuntimeIssueV1['failureCause']> }>
@@ -526,6 +535,8 @@ export type VoiceRealtimeAttemptPolicy = Readonly<{
         /** Host-composed literal in the admitted reply language, when available. */
         text?: string;
     }>;
+    /** The person's choice of when a reply is spoken; absent means speech, as before. */
+    spokenReplies?: 'automatic' | 'always' | 'off';
 }>;
 
 export type RealtimeVoiceProviderSettingsOperations = Readonly<{
@@ -575,13 +586,16 @@ export type RealtimeVoiceProviderRuntime = Readonly<{
     encodePostBargeInControls?(): readonly VoiceRealtimeJsonValue[];
     encodeContextUpdate(text: string): readonly VoiceRealtimeJsonValue[];
     /**
-     * Encode one typed user turn. Element zero is the user-input acceptance
+     * Encode one user turn. Element zero is the user-input acceptance
      * control; later elements may continue/start the provider response. The
      * host persists the accepted user row between those two phases.
+     * `typedByPerson` is set only for words the person typed; a picture sent with
+     * speech and turns the host writes come without it, and are answered aloud.
      */
     encodeTextTurn(
         text: string,
         images?: readonly import('@happier-dev/protocol/voice/voiceVisualFeatureContract').VoiceMediaImagePart[],
+        turn?: Readonly<{ typedByPerson?: true }>,
     ): readonly VoiceRealtimeJsonValue[];
     /** Positive capability and disclosure destination of the open provider connection. */
     readImageTurnDestination?(): string | null;

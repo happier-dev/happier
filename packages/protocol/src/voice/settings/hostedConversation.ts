@@ -85,7 +85,7 @@ const declaration: Extract<VoiceProviderContribution, { kind: 'conversation' }> 
   mark: { kind: 'icon', name: 'mic' },
   roles: ['conversation_stt', 'conversation_tts', 'realtime_conversation', 'turn_control'],
   platforms: ['web', 'ios', 'android'],
-  capabilities: { turn: { cancelResponse: true, bargeIn: true, clearInput: true } },
+  capabilities: { turn: { cancelResponse: true, bargeIn: true, clearInput: true, holdToTalk: true, textReplies: true } },
   client: { artifactId: 'voice-runtime-web', exportName: 'activate' },
   settings: {
     schemaVersion: 1,

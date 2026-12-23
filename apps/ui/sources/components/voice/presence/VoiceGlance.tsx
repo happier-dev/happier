@@ -12,7 +12,7 @@ import { Typography } from '@/constants/Typography';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import type { VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceSurfaceModel';
 import type { VoiceSurfaceTranscriptEntry } from '@/components/voice/surface/mergeVoiceSurfaceTranscriptEntries';
-import { useSessionSelector } from '@/sync/domains/state/storage';
+import { useLocalSetting, useSessionSelector } from '@/sync/domains/state/storage';
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
@@ -34,11 +34,11 @@ import { t } from '@/text';
 
 import { VoiceMark } from './VoiceMark';
 import { resolveVoiceMarkPose } from './resolveVoiceMarkPose';
-import { useVoiceGlanceHold } from './useVoiceGlanceHold';
 import { resolveVoicePresenceCaption } from './resolveVoicePresenceCaption';
 import { VoiceNeedsYouPrompts } from './VoiceNeedsYouPrompts';
 import { VoiceEndedPendingApproval } from './VoiceEndedPendingApproval';
 import { presentVoiceContinuation } from '@/voice/transcript/voiceTranscriptNotePresentation';
+import { VoiceGlanceComposer } from './VoiceGlanceComposer';
 import { VoiceStatusCell } from './VoiceStatusCell';
 import { VoiceTransport } from './VoiceTransport';
 import { VoiceReadAloudStatus, VoiceReadAloudStopPill, type VoiceReadAloud } from './VoiceReadAloud';
@@ -148,12 +148,18 @@ export const VoiceGlance = React.memo(function VoiceGlance(
       body={{
         kind: 'content',
         children: (
-          <VoiceGlanceBody
-            model={model}
-            presentation={props.presentation}
-            readAloud={props.readAloud}
-            testID={testID}
-          />
+          <View style={props.presentation === 'sheet' ? stylesheet.contentSheet : stylesheet.content}>
+            <VoiceGlanceBody
+              model={model}
+              presentation={props.presentation}
+              readAloud={props.readAloud}
+              testID={testID}
+            />
+            {/* One field through rest, call and end: it keeps its place and its words while the state above changes. */}
+            {voice.quotaRecovery ? null : (
+              <VoiceGlanceComposer voice={voice} connected={model.status === 'connected'} testID={`${testID}-composer`} />
+            )}
+          </View>
         ),
       }}
     />
@@ -186,13 +192,13 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
   const { model } = props;
   const voice = model.attemptControl;
   const sheet = props.presentation === 'sheet';
-  const hold = useVoiceGlanceHold(voice, model.onBargeIn);
+  const holdEnabled = useLocalSetting('voiceHoldToTalkEnabled');
   const turn = React.useMemo(() => ({
     canBargeIn: model.canBargeIn,
-    onBargeIn: hold.onBargeIn,
+    onBargeIn: model.onBargeIn,
     canCancelTurn: model.canCancelTurn,
     onCancelTurn: model.onCancelTurn,
-  }), [hold.onBargeIn, model.canBargeIn, model.canCancelTurn, model.onCancelTurn]);
+  }), [model.onBargeIn, model.canBargeIn, model.canCancelTurn, model.onCancelTurn]);
   const reading = resolveVoicePresenceReadAloud(voice, props.readAloud);
   const turns = React.useMemo(
     () =>
@@ -221,7 +227,7 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
   return (
     <View style={sheet ? styles.bodySheet : styles.body}>
       <View style={sheet ? styles.heroSheet : styles.hero}>
-        {hold.beginHoldToTalk ? (
+        {holdEnabled && voice.canHoldToTalk ? (
           <VoiceComposerPlanet
             testID={`${props.testID}-hold`}
             markSize={sheet ? 64 : 44}
@@ -231,7 +237,7 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
             accessibilityLabel={voice.primaryActionLabel ?? t('voiceAssistant.endVoice')}
             accessibilityHint={t('voicePresence.holdToTalkHint')}
             onPress={voice.onToggle}
-            beginHoldToTalk={hold.beginHoldToTalk}
+            beginHoldToTalk={voice.beginHoldToTalk}
           />
         ) : <VoiceMark voice={voice} size={sheet ? 64 : 44} />}
         <View style={styles.heroText}>
@@ -742,6 +748,8 @@ const VoiceGlanceHandoff = React.memo(function VoiceGlanceHandoff(
 });
 
 const stylesheet = StyleSheet.create((theme) => ({
+  content: { gap: theme.space.s8, paddingBottom: theme.space.s4 },
+  contentSheet: { gap: theme.space.s8, paddingBottom: theme.space.s8 },
   body: { gap: theme.space.s12, paddingBottom: theme.space.s4 },
   bodySheet: { gap: theme.space.s16, paddingBottom: theme.space.s8 },
   hero: {

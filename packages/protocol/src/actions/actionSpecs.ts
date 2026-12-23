@@ -404,7 +404,7 @@ import { SESSION_LIFETIME_CONTROL_ACTION_SPECS, SESSION_RECOVERY_ACTION_SPECS, S
 import { ACTION_CATALOG_ACTION_SPECS, ACTION_OPTIONS_ACTION_SPECS, SESSION_TOOLS_ACTION_SPECS_V1 } from './specs/catalog.js';
 import { WorkspaceFilesReplaceActionOutputSchema, WORKSPACE_FILE_ACTION_SPECS } from './specs/workspaceFiles.js';
 import { UI_CONTEXT_ACTION_SPECS } from './specs/uiContext.js';
-export { CurrentUiContextReadInputSchema, type CurrentUiContextReadInput,
+export { CurrentUiContextReadInputSchema, type CurrentUiContextReadInput, type CurrentUiContextRevealInput,
   CurrentUiContextCommandInvokeInputSchema, CurrentUiContextCommandInvokeOutputSchema,
   type CurrentUiContextCommandInvokeInput, type CurrentUiContextCommandInvokeOutput } from './specs/uiContext.js';
 import { CREW_ACTION_SPECS_V1 } from './specs/crews.js';

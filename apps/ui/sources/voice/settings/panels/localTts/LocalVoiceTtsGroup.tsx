@@ -3,7 +3,6 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -31,7 +30,7 @@ const LOCAL_NEURAL_TTS_SETTINGS = Object.entries(VOICE_CONVERSATIONS_SETTINGS.se
     && setting.sectionId === VOICE_CONVERSATIONS_SETTINGS.settings.ttsProvider.sectionId)
   .map(([, setting]) => setting);
 export const VOICE_LOCAL_TTS_SETTINGS = [VOICE_CONVERSATIONS_SETTINGS.settings.ttsProvider,
-  VOICE_CONVERSATIONS_SETTINGS.settings.autoSpeakReplies, VOICE_CONVERSATIONS_SETTINGS.settings.testTts,
+  VOICE_CONVERSATIONS_SETTINGS.settings.testTts,
   ...LOCAL_NEURAL_TTS_SETTINGS];
 
 export function LocalVoiceTtsGroup(props: {
@@ -108,20 +107,6 @@ export function LocalVoiceTtsGroup(props: {
         searchPrerequisite({ settings: [...(spec.id === props.otherSpeechProviderId ? [] : getVoiceContributedSettingRefs(declarations, spec.id)),
             ...(spec.id === 'local_neural' ? LOCAL_NEURAL_TTS_SETTINGS : [])], reason: t('settingsVoice.pages.search.select', { choice: spec.title, control: t('settingsVoice.pages.conversations.voiceEngineTitle') }) })
       ))}
-
-      <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.autoSpeakReplies}>
-      <Item
-        title={t('settingsVoice.local.autoSpeak')}
-        subtitle={t('settingsVoice.local.autoSpeakSubtitle')}
-        rightElement={(
-          <Switch
-            accessibilityLabel={t('settingsVoice.local.autoSpeak')}
-            value={cfg.autoSpeakReplies}
-            onValueChange={(v) => setCfg({ autoSpeakReplies: v })}
-          />
-        )}
-      />
-      </SettingAnchor>
 
       <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.testTts}>
       <Item

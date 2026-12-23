@@ -83,6 +83,7 @@ export function VoiceEnergyAppProvider(props: Readonly<{
         mode: snapshot.mode,
         errorPresentation: snapshot.errorPresentation,
         presentationState: snapshot.presentationState,
+        inputHeld: snapshot.inputHeld,
     });
     const energyState = resolveVoiceEnergyState(surfaceState);
 

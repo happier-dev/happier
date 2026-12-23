@@ -11,7 +11,6 @@ import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { withShortcut } from '@/keyboard/withShortcut';
 import { t } from '@/text';
 import { useLocalSetting } from '@/sync/domains/state/storage';
-import { Modal } from '@/modal';
 import { useHostActivelyFocused } from '@/utils/runtime/useHostActivelyViewed';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 
@@ -78,9 +77,6 @@ function VoiceComposerPlanetRuntime(props: Readonly<{
     const shortcutLabel = useKeyboardShortcutLabel('voice.toggle');
     const holdEnabled = useLocalSetting('voiceHoldToTalkEnabled');
     const isActivelyFocused = useHostActivelyFocused();
-    const onHoldUnavailable = React.useCallback(() => {
-        Modal.alert(t('voicePresence.holdToTalkTitle'), t('voicePresence.holdToTalkUnavailableHere'));
-    }, []);
     const { availability, live, muted, primaryAction, primaryActionHint, primaryActionLabel, onPrimaryAction } = control;
     // The attempt owner decides the press means setup; the composer shows that setup in place above
     // the work (lab T1) instead of leaving for Settings → Voice, and its Try starts this composer's target.
@@ -93,8 +89,8 @@ function VoiceComposerPlanetRuntime(props: Readonly<{
     }, [onPrimaryAction, primaryAction]);
     const startsGlobal = idleTarget.kind === 'global';
     const holdHint = holdEnabled
-        ? control.canHoldToTalk ? t('voicePresence.holdToTalkHint') : t(live
-            ? 'voicePresence.holdToTalkUnavailableHere' : 'voicePresence.holdToTalkNeedsConversation')
+        ? control.canHoldToTalk ? t('voicePresence.holdToTalkHint')
+            : t('voicePresence.holdToTalkUnavailable', { service: control.serviceTitle ?? t('voicePresence.title') })
         : null;
 
     // A transport that cannot do anything is worse than no transport (§2.5).
@@ -127,7 +123,6 @@ function VoiceComposerPlanetRuntime(props: Readonly<{
                 isActivelyFocused={isActivelyFocused}
                 onPress={onPress}
                 beginHoldToTalk={holdEnabled && control.canHoldToTalk ? control.beginHoldToTalk : undefined}
-                onHoldUnavailable={onHoldUnavailable}
             />
             {setupOpen ? <React.Suspense fallback={null}>
                 <VoiceSetupPopover

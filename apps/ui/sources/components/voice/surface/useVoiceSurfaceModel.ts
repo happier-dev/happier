@@ -21,12 +21,14 @@ import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoicePr
 import { getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import {
+    areVoiceTurnsShown,
     reconcileVoiceActivityFeedExpansion,
     useVoiceActivityFeedExpansion,
 } from './voiceActivityFeedExpansionStore';
 import { voiceSurfaceHaptics } from './voiceSurfaceHaptics';
 import { voiceOutputStatusStore } from '@/voice/runtime/outputStatus/voiceOutputStatusStore';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
+import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -121,8 +123,9 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
      * `VOICE_SETTINGS_PROVIDER_FOCUS_TARGET` remains that screen's focus target;
      * the model does not project a control for it.
      */
-    const activityFeedEnabled = voice?.ui?.activityFeedEnabled === true;
     const { expanded } = useVoiceActivityFeedExpansion();
+    const attemptId = getVoiceSessionAttemptId();
+    const activityFeedEnabled = areVoiceTurnsShown(canonicalVoice, attemptId);
     const {
         currentSessionHidden,
         controlledSessionId,
@@ -162,14 +165,14 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
     );
     const baseAttemptControl = useVoiceAttemptControl(idleTarget);
     const providerLabel = baseAttemptControl.serviceTitle ?? null;
-    const attemptId = getVoiceSessionAttemptId();
+    const autoExpand = canonicalVoice.ui.activityFeedAutoExpandOnStart || readVoiceSpokenReplies(canonicalVoice) === 'off';
     React.useEffect(() => {
         reconcileVoiceActivityFeedExpansion({
             attemptId,
             feedEnabled: activityFeedEnabled,
-            autoExpand: canonicalVoice.ui.activityFeedAutoExpandOnStart,
+            autoExpand,
         });
-    }, [activityFeedEnabled, attemptId, canonicalVoice.ui.activityFeedAutoExpandOnStart]);
+    }, [activityFeedEnabled, attemptId, autoExpand]);
     const onToggleExpanded = React.useCallback(() => {
         fireAndForget(executePresentationAction('ui.voice_global.transcript.set_visible', { visible: !expanded }),
             { tag: 'VoiceSurface.transcript' });

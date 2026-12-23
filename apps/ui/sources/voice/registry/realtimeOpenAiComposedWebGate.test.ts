@@ -1238,6 +1238,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await vi.waitFor(() => expect(sent().slice(start).map(event => event.type)).toEqual([
         'conversation.item.create', 'response.create',
       ]));
+      // Spoken words are answered aloud, also when a shared picture goes with them.
+      expect(sent().at(-1)).toEqual({ type: 'response.create' });
       const parts = sent()[start]?.item.content;
       expect(parts).toEqual([
         { type: 'input_image', image_url: expect.stringMatching(/^data:image\/png;base64,/) },
@@ -2605,14 +2607,16 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it.each([false, true])('temporarily opens held capture and restores prior user Mute (%s)', async (userMuted) => {
+  it.each([
+    [false, 'manual'], [true, 'manual'], [false, 'server_vad'], [true, 'server_vad'],
+  ] as const)('temporarily opens held capture and restores prior user Mute (%s, %s)', async (userMuted, turnDetection) => {
     const browser = installVoiceWebRtcBrowserBoundary();
     storage.setState((current) => {
       const voice = voiceSettingsParse(current.settings.voiceSettingsV1);
       const providerId = openAiEntry().providerId;
       const selected = voice.providers[providerId]!;
       const updatedVoice = { ...voice, providers: { ...voice.providers, [providerId]: {
-        ...selected, config: { ...selected.config as Readonly<Record<string, unknown>>, turnDetection: 'manual' },
+        ...selected, config: { ...selected.config as Readonly<Record<string, unknown>>, turnDetection },
       } } };
       return { ...current, settings: { ...current.settings, voiceSettingsV1: updatedVoice,
         voice: { ...updatedVoice, credentialBindings: current.settings.voice.credentialBindings } } };
@@ -2647,9 +2651,15 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await held!.release();
       expect(browser.micSession.setMuted).toHaveBeenLastCalledWith(userMuted);
       expect(composed.runtime.adapter.getSnapshot().micMuted ?? false).toBe(userMuted);
-      expect(browser.peer.channel.sent.slice(sentBefore).map((value) => JSON.parse(value))).toEqual([
+      const sent = browser.peer.channel.sent.slice(sentBefore).map((value) => JSON.parse(value));
+      expect(sent.filter(event => event.type !== 'session.update')).toEqual([
         { type: 'input_audio_buffer.clear' }, { type: 'input_audio_buffer.commit' }, { type: 'response.create' },
       ]);
+      // One held turn ends when the person lets go; the hands-free turn detection returns after it.
+      expect(sent.map(event => event.type === 'session.update' ? event.session.audio.input.turn_detection?.type ?? null : event.type))
+        .toEqual(turnDetection === 'manual'
+          ? ['input_audio_buffer.clear', 'input_audio_buffer.commit', 'response.create']
+          : [null, 'input_audio_buffer.clear', 'input_audio_buffer.commit', 'response.create', 'server_vad']);
       if (userMuted) {
         lifecycle = createVoiceSessionLifecycleController({ getRegistry: getVoiceAdapterRegistry });
         lifecycle.setConfiguredProviderId(composed.runtime.adapter.id);

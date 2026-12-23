@@ -119,22 +119,6 @@ export type VoiceVisualMountedBrowserPicker = VoiceVisualBrowserPicker & Readonl
 type RefusalCode = 'target_unavailable' | 'access_denied' | 'invalid_tool_call' | 'tool_cancelled';
 export type VoiceVisualRefusal = Readonly<{ ok: false; errorCode: RefusalCode; error: RefusalCode }>;
 
-
-type GlanceResult = Readonly<{ ok: true }> | Readonly<{ ok: false; errorCode: string }>;
-
-export type VoiceVisualGlanceHost = Readonly<{
-    readAttemptId(): string | null;
-    beginHold(expectedAttemptId: string | null, signal: AbortSignal): Promise<
-        Readonly<{ ok: true; held: { release(): void | Promise<void> } }> | Extract<GlanceResult, { ok: false }>
-    >;
-}>;
-
-export type VoiceVisualGlanceController = Readonly<{
-    beginHold(): Promise<GlanceResult>;
-    releaseHold(): void | Promise<void>;
-    cancelHold(): void | Promise<void>;
-}>;
-
 export type VoiceVisualComputerShare = Readonly<{
     source: Readonly<{ machineId: string; provider: ComputerProviderIdV1; target: ComputerTargetV1 }>;
     access: VoiceVisualAccess;
@@ -359,7 +343,6 @@ export type VoiceVisualFeatureModule = Readonly<{
     bindVoiceBrowserActions<Result extends { ok: boolean }>(
         execute: VoiceVisualBrowserActionDispatch<Result>,
     ): (call: Omit<VoiceVisualBrowserCall, 'selection'>) => Promise<Result | VoiceVisualRefusal>;
-    createGlanceController(host: VoiceVisualGlanceHost, surfaceSignal: AbortSignal): VoiceVisualGlanceController;
     createComputerShareDisclosure<Result>(
         proposal: VoiceVisualComputerShare,
         selectionSignal: AbortSignal,

@@ -244,6 +244,78 @@ describe('mounted current-context descendant commands', () => {
             .toMatchObject({ ok: false, errorCode: 'unsupported_action' });
     });
 
+    it('shows where a setting is changed from any screen, without changing it', async () => {
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://voice-setting-show.test', accountId: 'account-a' }],
+            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const [{ renderMountedCurrentUiContext }, { createVoiceToolHandlers }, { useCurrentUiContextVoiceToolPort }, { VOICE_ACTION_EXECUTE_TOOL_NAME },
+            { VOICE_CONVERSATIONS_SETTINGS }, { router }, { storage }] = await Promise.all([
+            import('@/dev/testkit/harness/mountedCurrentUiContext'), import('@/voice/tools/handlers'), import('./currentUiContextVoiceToolPort'),
+            import('@/voice/tools/voiceActionExecution'), import('@/voice/settings/voiceSettingsDeclarations'), import('expo-router'),
+            import('@/sync/domains/state/storage'),
+        ]);
+        routeState.pathname = '/';
+        routeState.segments = ['(app)'];
+        const observed: { port: ReturnType<typeof useCurrentUiContextVoiceToolPort> } = { port: null };
+        function ObserveVoicePort() {
+            observed.port = useCurrentUiContextVoiceToolPort();
+            return null;
+        }
+        await renderMountedCurrentUiContext(<ObserveVoicePort />, { withAppShellActions: true, withModalProvider: true });
+        const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: server.id, currentUiContext: observed.port! });
+        const push = vi.mocked(router.push);
+        push.mockClear();
+        const setting = VOICE_CONVERSATIONS_SETTINGS.settings.spokenReplies;
+        const before = storage.getState().settings;
+        const listed = JSON.parse(await handlers[VOICE_ACTION_EXECUTE_TOOL_NAME]!({ actionId: 'settings.list', input: { query: 'spoken replies' } },
+            { turnOrigin: 'person' }));
+        expect(listed).toMatchObject({ ok: true, result: { items: expect.arrayContaining([expect.objectContaining({ anchor: setting.anchor })]) } });
+        expect(JSON.parse(await handlers.revealCurrentUiTarget!({ settingAnchor: setting.anchor }, { turnOrigin: 'person' })))
+            .toMatchObject({ ok: true, revealed: true });
+        expect(push).toHaveBeenCalledExactlyOnceWith(`/settings/voice/conversations?setting=${encodeURIComponent(setting.anchor)}`);
+        expect(storage.getState().settings).toEqual(before);
+        expect(JSON.parse(await handlers.revealCurrentUiTarget!({ settingAnchor: 'nowhere.unknown' }, { turnOrigin: 'person' })))
+            .toMatchObject({ ok: false });
+        expect(push).toHaveBeenCalledTimes(1);
+    });
+
+    it('names the open terminal to Voice and points at it without focusing its input', async () => {
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://voice-terminal-reveal.test', accountId: 'account-a' }],
+            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const [{ useSessionTerminalReveal }, { renderMountedCurrentUiContext }, { createVoiceToolHandlers }, { useCurrentUiContextVoiceToolPort }] = await Promise.all([
+            import('@/components/sessions/terminal/useSessionTerminalReveal'), import('@/dev/testkit/harness/mountedCurrentUiContext'),
+            import('@/voice/tools/handlers'), import('./currentUiContextVoiceToolPort'),
+        ]);
+        routeState.pathname = '/session/session-1';
+        routeState.segments = ['(app)', 'session', '[id]'];
+        const observed: { port: ReturnType<typeof useCurrentUiContextVoiceToolPort> } = { port: null };
+        function ObserveVoicePort() {
+            observed.port = useCurrentUiContextVoiceToolPort();
+            return null;
+        }
+        // The terminal renderer is a native/browser boundary; its host view is all pointing needs.
+        function Terminal(props: Readonly<{ title: string; focused: boolean }>) {
+            const { revealHostRef, revealMark } = useSessionTerminalReveal(props);
+            return <View ref={revealHostRef}>{revealMark}</View>;
+        }
+        const screen = await renderMountedCurrentUiContext(<><ObserveVoicePort />
+            <Terminal title="vitest /home/person/private/app" focused /><Terminal title="zsh" focused={false} /></>,
+        { withAppShellActions: true, withModalProvider: true });
+        const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: server.id, currentUiContext: observed.port! });
+        const read = CurrentUiContextReadResultV1Schema.parse(JSON.parse(await handlers.readCurrentUiContext!({})));
+        const terminals = read.revealableTargets?.filter(target => target.title.startsWith(t('settings.terminal'))) ?? [];
+        expect(terminals.map(target => target.title)).toEqual([`${t('settings.terminal')} · vitest <path_redacted>`]);
+        expect(screen.findAllByTestId('session-terminal-reveal')).toEqual([]);
+        await act(async () => {
+            expect(JSON.parse(await handlers.revealCurrentUiTarget!({ targetId: terminals[0]!.id }, { turnOrigin: 'person' })))
+                .toMatchObject({ ok: true, revealed: true });
+        });
+        expect(screen.findAllByTestId('session-terminal-reveal').length).toBeGreaterThan(0);
+    });
+
     it('reveals the Changes viewer rendered by the native plugin presentation host', async () => {
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://plugin-diff-reveal.test', accountId: 'account-a' }],
             route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });

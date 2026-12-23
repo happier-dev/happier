@@ -16,7 +16,7 @@ import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoicePr
 import { canVoiceAdapterStartNewConversation, resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAdapterRegistry';
 import { voiceSessionManager } from '@/voice/session/voiceSession';
 import { dismissVoiceSessionEndedAttempt, getVoiceSessionEndedAttempt,
-    getRegisteredVoiceVisualFeature, getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding, getVoiceSessionRestartTarget } from '@/voice/session/voiceSessionStore';
+    getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding, getVoiceSessionRestartTarget } from '@/voice/session/voiceSessionStore';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
 import { resolveVoiceExecutionMachinePresentationFromState } from '@/voice/credentials/useExecutionMachinePresentation';
 import { resolveVoiceStartAdmission, resolveCurrentVoiceRuntimePlatform } from '@/components/voice/surface/resolveVoiceStartAdmission';
@@ -39,7 +39,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { resolveSessionRoutePathForSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { revealVoiceCompanionSection, setVoiceGlanceOpen, setVoiceSetupOpen, setVoicePresencePosition } from '@/components/voice/presence/voiceCompanionSectionReveal';
-import { setVoiceActivityFeedExpanded } from '@/components/voice/surface/voiceActivityFeedExpansionStore';
+import { areVoiceTurnsShown, setVoiceActivityFeedExpanded } from '@/components/voice/surface/voiceActivityFeedExpansionStore';
 import { createUiSessionSpawnUserAttemptId } from '@/sync/domains/session/spawn/spawnSessionNonce';
 import { voiceConversationBindingResolver } from '@/voice/binding/VoiceConversationBindingResolver';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
@@ -152,7 +152,8 @@ async function readConversation(target: VoiceStartIntent = { kind: 'default' }):
             : binding?.targetSessionAddress ?? capturedTarget,
         canStart: control.canStart, canStop: control.canStop, canMute: control.canMute,
         canCommitInput: control.canCommitInput === true, canHoldToTalk: state.localSettings.voiceHoldToTalkEnabled === true
-            && snapshot.status === 'connected' && snapshot.canHoldToTalk === true,
+            && (snapshot.status === 'connected' ? snapshot.canHoldToTalk === true
+                : control.canStart && capabilities?.holdToTalk === true),
         muted: control.muted, canDismissFailedAttempt: control.canDismissFailedAttempt === true,
         canDismissEnded: ended !== null, recoveryAction, availability: control.availability,
         inUseVoice: snapshot.status === 'connected' ? snapshot.inUseVoice ?? null : null,
@@ -270,7 +271,7 @@ export async function executeVoiceConversationAction(
                 await deps.navigate(current.navigation.href);
                 presented = true;
             } else {
-                if (value.visible && !voiceSettingsParse(storage.getState().settings.voice).ui.activityFeedEnabled) return unavailable('voice_transcript_unavailable');
+                if (value.visible && !areVoiceTurnsShown(voiceSettingsParse(storage.getState().settings.voice), getVoiceSessionAttemptId())) return unavailable('voice_transcript_unavailable');
                 presented = !value.visible || revealVoiceCompanionSection() || setVoiceGlanceOpen(true) || await openCompanion();
             }
             if (presented) setVoiceActivityFeedExpanded(value.visible);
@@ -281,6 +282,29 @@ export async function executeVoiceConversationAction(
     // toggle's End command for an attempt another surface started while this caller was waiting.
     if (!voiceSessionManager.matchesAttempt(current.voice.attemptId)) return unavailable('stale_voice_attempt');
     let startFailureCode: string | null = null;
+    const startConversation = async (startMuted?: boolean): Promise<void> => {
+        try {
+            await voiceSessionManager.toggle(continuedTarget !== undefined ? continuedTarget
+                : current.idleTarget.kind === 'session' ? current.idleTarget.sessionAddress : null, conversationSelection, startMuted);
+        } catch (error) {
+            if (isPluginError(error)) throw error;
+            startFailureCode = readSafeVoiceRuntimeFailureCode(error);
+            if (!startFailureCode) throw error;
+        }
+    };
+    const holdInput = async (sessionId: string): Promise<boolean> => {
+        const held = voiceSessionManager.beginHoldToTalk(sessionId);
+        if (!held) return false;
+        // Retire a pending capture immediately; waiting for ready before cancel can reopen the mic after release.
+        const cancel = () => { void held.cancel().catch(() => undefined); };
+        deps.signal?.addEventListener('abort', cancel, { once: true });
+        try {
+            if (deps.signal?.aborted) cancel();
+            if (await held.ready && deps.isCurrent?.() !== false && !deps.signal?.aborted) return true;
+            await held.cancel();
+            return false;
+        } finally { deps.signal?.removeEventListener('abort', cancel); }
+    };
     if (actionId === 'ui.voice_global.start' || actionId === 'ui.voice_global.new_conversation' || actionId === 'ui.voice_global.continue_conversation') {
         const latest = voiceSessionManager.getSnapshot();
         if (!current.voice.canStart || latest.status !== 'disconnected' || latest.canStop) return unavailable('voice_start_unavailable');
@@ -290,13 +314,20 @@ export async function executeVoiceConversationAction(
             }
             conversationSelection = { kind: 'new', creationKey: createUiSessionSpawnUserAttemptId() };
         }
-        try {
-            await voiceSessionManager.toggle(continuedTarget !== undefined ? continuedTarget
-                : current.idleTarget.kind === 'session' ? current.idleTarget.sessionAddress : null, conversationSelection);
-        } catch (error) {
-            if (isPluginError(error)) throw error;
-            startFailureCode = readSafeVoiceRuntimeFailureCode(error);
-            if (!startFailureCode) throw error;
+        await startConversation('muted' in value && value.muted === true);
+    } else if (actionId === 'ui.voice_global.hold_begin' && 'expectedAttempt' in value && value.expectedAttempt === null) {
+        const latest = voiceSessionManager.getSnapshot();
+        if (!current.voice.canHoldToTalk || latest.status !== 'disconnected' || latest.canStop) return unavailable('voice_hold_unavailable');
+        // Letting go while it connects ends the start itself: nothing was captured, so nothing is sent.
+        const abandon = () => { void voiceSessionManager.stop(voiceSessionManager.getSnapshot().sessionId ?? '').catch(() => undefined); };
+        if (deps.signal?.aborted) return unavailable('voice_hold_unavailable');
+        deps.signal?.addEventListener('abort', abandon, { once: true });
+        try { await startConversation(true); }
+        finally { deps.signal?.removeEventListener('abort', abandon); }
+        if (deps.signal?.aborted) return unavailable('voice_hold_unavailable');
+        const started = voiceSessionManager.getSnapshot();
+        if (!startFailureCode && (started.status !== 'connected' || !started.sessionId || !await holdInput(started.sessionId))) {
+            return unavailable('voice_hold_unavailable');
         }
     } else {
         if (!('expectedAttempt' in value) || typeof value.expectedAttempt !== 'string'
@@ -355,22 +386,9 @@ export async function executeVoiceConversationAction(
                     await voiceSessionManager.interrupt(sessionId);
                 }
                 break;
-            case 'ui.voice_global.hold_begin': {
-                if (!current.voice.canHoldToTalk || !sessionId) return unavailable('voice_hold_unavailable');
-                const held = voiceSessionManager.beginHoldToTalk(sessionId);
-                if (!held) return unavailable('voice_hold_unavailable');
-                // Retire a pending capture immediately; waiting for ready before cancel can reopen the mic after release.
-                const cancel = () => { void held.cancel().catch(() => undefined); };
-                deps.signal?.addEventListener('abort', cancel, { once: true });
-                try {
-                    if (deps.signal?.aborted) cancel();
-                    if (!await held.ready || deps.isCurrent?.() === false || deps.signal?.aborted) {
-                        await held.cancel();
-                        return unavailable('voice_hold_unavailable');
-                    }
-                } finally { deps.signal?.removeEventListener('abort', cancel); }
+            case 'ui.voice_global.hold_begin':
+                if (!current.voice.canHoldToTalk || !sessionId || !await holdInput(sessionId)) return unavailable('voice_hold_unavailable');
                 break;
-            }
             case 'ui.voice_global.hold_release':
             case 'ui.voice_global.hold_cancel':
                 if (!sessionId || !await voiceSessionManager.finishHoldToTalk(sessionId, actionId === 'ui.voice_global.hold_release' ? 'release' : 'cancel')) return unavailable('voice_hold_unavailable');

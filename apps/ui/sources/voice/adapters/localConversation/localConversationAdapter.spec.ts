@@ -143,7 +143,7 @@ describe('local conversation voice adapter', () => {
     const selected = storage.getState().settings.voice;
     expect(adapter.resolveSurfaceCapabilities?.(selected)).toEqual({ allowsGlobalStart: true,
       controlSessionScope: 'global', requiresVoiceAgentFeature: true, bargeInEnabled: true, cancelResponse: 'immediate',
-      canUseBrowserTools: true });
+      textReplies: true, canUseBrowserTools: true });
     // A stored `local_direct` id folds into this adapter's own configuration at parse
     // (f5d18447478), so the next selection here is a different provider.
     expect(adapter.resolveSurfaceCapabilities?.({ ...selected, providerId: 'happier.voice.openai/realtime-openai' }))

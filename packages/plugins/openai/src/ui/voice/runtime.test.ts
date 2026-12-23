@@ -135,6 +135,7 @@ describe('OpenAI Realtime runtime contribution', () => {
             : { ...VALID_CONFIG, endpointUrl: 'wss://changed-origin.example/realtime' },
           credentials: createCredentialAccess('prepare', account),
           hostedConversation, signal,
+          attemptPolicy: { instructions: '', assistantLanguage: null, spokenReplies: 'automatic', welcome: { enabled: false, mode: 'immediate' } },
         });
         expect(prepared).toMatchObject({ kind: 'prepared', session: { microphoneMode: 'host_pcm' } });
         await leaf.createConnection({ session: prepared.session, attemptId: 1, media, tools: [], execution: { kind: 'direct_media' } });
@@ -200,6 +201,13 @@ describe('OpenAI Realtime runtime contribution', () => {
             content: [{ type: 'input_text', text: 'What is here?' }, { type: 'input_image', image_url: 'data:image/png;base64,CQ==' }],
           } });
           expect(events[1]).toEqual({ type: 'response.create' });
+          // Only words the person typed answer in text. The picture sent along with speech stays spoken, and so do its tools.
+          const textReply = { type: 'response.create', response: { output_modalities: ['text'] } };
+          expect(leaf.encodeTextTurn('What is here?', [picture], { typedByPerson: true })[1]).toEqual(textReply);
+          expect(leaf.encodeToolContinuation('typed')).toEqual(textReply);
+          leaf.protocol.decodeControl({ type: 'input_audio_buffer.committed', event_id: 'spoken', item_id: 'spoken' });
+          expect(leaf.encodeTextTurn('', [picture])[1]).toEqual({ type: 'response.create' });
+          expect(leaf.encodeToolContinuation('spoken')).toEqual({ type: 'response.create' });
         } else {
           expect(leaf.readImageTurnDestination?.()).toBeNull();
           expect(leaf.encodeTextTurn('What is here?', [picture])).toEqual([]);
@@ -321,6 +329,32 @@ describe('OpenAI Realtime runtime contribution', () => {
     expect(parameters.body.session.instructions).toContain('Reply in fr-FR');
     expect(parameters.body.session.instructions).toContain('Use concise project terminology.');
     expect(parameters.body.session.instructions).toContain(instructions);
+  });
+
+  it.each([
+    ['automatic', undefined, { response: { output_modalities: ['text'] } }],
+    ['always', undefined, {}],
+    ['off', ['text'], {}],
+  ] as const)('answers with spoken replies %s', async (spokenReplies, sessionModalities, typedReply) => {
+    const { leaf } = registerPublicLeaf();
+    const account = createAccountOperations();
+    const signal = new AbortController().signal;
+    const prepared = await leaf.protocol.prepare({
+      controlSessionId: 'voice', attemptId: 1, reason: 'initial', request: null, platform: 'web', providerConfig: VALID_CONFIG,
+      credentials: createCredentialAccess('prepare', account), signal,
+      attemptPolicy: { instructions: '', assistantLanguage: null, spokenReplies, welcome: { enabled: false, mode: 'immediate' } },
+    });
+    const minted = account.request.mock.calls[0]![0].parameters as { body: { session: Record<string, unknown> } };
+    expect(minted.body.session.output_modalities).toEqual(sessionModalities);
+    await leaf.createConnection({ session: prepared.session, attemptId: 1, tools: [], execution: { kind: 'direct_media' }, signal,
+      media: { createWebRtcConnection: () => ({ kind: 'webrtc' }), createPcmConnection: vi.fn() } });
+
+    // A typed turn and the tool calls it needs share one way of answering; speaking next answers aloud again.
+    const reply = { type: 'response.create', ...typedReply };
+    expect(leaf.encodeTextTurn('Run the checks', undefined, { typedByPerson: true }).at(-1)).toEqual(reply);
+    expect(leaf.encodeToolContinuation('response-1')).toEqual(reply);
+    leaf.protocol.decodeControl({ type: 'input_audio_buffer.committed', event_id: 'event-1', item_id: 'item-1' });
+    expect(leaf.encodeToolContinuation('response-2')).toEqual({ type: 'response.create' });
   });
 
   it.each(['web', 'ios', 'android'] as const)(

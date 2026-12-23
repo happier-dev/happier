@@ -243,9 +243,8 @@ import { useUnistyles } from "react-native-unistyles";
 import { shouldRequestRemoteControlAfterPendingEnqueue } from "@/sync/domains/session/control/localControlSwitch";
 import { readControlSwitchUiTimeoutMsFromEnv } from "@/sync/domains/session/control/controlSwitchUiTimeout";
 import { getActiveServerSnapshot } from "@/sync/domains/server/serverRuntime";
-import { getVoiceAdapterRegistry } from "@/voice/session/voiceAdapterRegistry";
 import { resolveVoiceSessionComposerRouting } from "@/voice/binding/voiceSessionComposerRouting";
-import { sendVoiceSessionComposerText } from "@/voice/binding/sendVoiceSessionComposerText";
+import { submitVoiceComposerText } from "@/voice/binding/submitVoiceComposerText";
 import { createDefaultActionExecutor } from "@/sync/ops/actions/defaultActionExecutor";
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { createFrontDoorActionExecute } from "@/sync/ops/actions/frontDoorRuntimeActionExecutor";
@@ -8756,48 +8755,17 @@ export function useSessionComposerController({
                                     if (voiceDestination.kind === 'refused') {
                                         return presentRefusedArmedSend(voiceDestination);
                                     }
-                                    const voiceSend = await sendVoiceSessionComposerText({
+                                    const voiceSend = await submitVoiceComposerText({
                                         conversationSessionId: sessionId,
                                         text: outbound.text,
                                         sessionMetadata: ownerMetadata,
-                                        getAdapter: (adapterId) => getVoiceAdapterRegistry().get(adapterId),
-                                        visualObservation: {
-                                            accountScope: outboundAccountLifetime.scope,
-                                            label: t('computerUse.approval.cropA11y', { target: t('computerUse.presentation.tabFallback') }),
-                                            confirm: ({ source, destination }, signal) => Modal.confirm(
-                                                t('common.share'),
-                                                t('computerUse.picker.description', { agent: destination }),
-                                                {
-                                                    signal,
-                                                    confirmText: t('common.share'),
-                                                    facts: [{ label: t('computerUse.presentation.sourceA11y'), value: source }],
-                                                },
-                                            ),
-                                        },
+                                        accountScope: outboundAccountLifetime.scope,
+                                        isCurrent: () => outboundAccountLifetime.isCurrent(),
                                     });
-                                    if (!outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
-                                    if (!voiceSend.ok) {
-                                        if (voiceSend.reason === 'visual_turn_refused') {
+                                    if (voiceSend.status === 'rejected') {
+                                        if (voiceSend.errorCode) {
                                             submissionResult = { ok: false, errorCode: voiceSend.errorCode, error: voiceSend.errorCode };
-                                            if (voiceSend.errorCode !== 'observation_not_approved' && voiceSend.errorCode !== 'tool_cancelled') {
-                                                Modal.alert(t('voicePresence.title'), t('common.unavailable'));
-                                            }
-                                            return { status: 'rejected' };
                                         }
-                                        Modal.alert(
-                                            t('common.error'),
-                                            voiceSend.reason === 'send_failed' && voiceSend.message
-                                                ? voiceSend.message
-                                                : t('errors.voiceServiceUnavailable'),
-                                        );
-                                        return { status: 'rejected' };
-                                    }
-                                    if (voiceSend.disposition === 'pending') return { status: 'rejected' };
-                                    if (voiceSend.disposition === 'ambiguous') {
-                                        Modal.alert(
-                                            t('common.error'),
-                                            voiceSend.message ?? t('errors.voiceServiceUnavailable'),
-                                        );
                                         return { status: 'rejected' };
                                     }
                                     admissionHandoff.accept();

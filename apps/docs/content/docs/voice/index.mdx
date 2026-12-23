@@ -246,22 +246,43 @@ In 0.3 development, the rebindable **Start or end Voice** command defaults to
 binding after customization. See [Keyboard shortcuts](/apps/keyboard-shortcuts).
 
 In 0.3 development, **Hold to talk** under **Settings → Voice → Advanced** is an
-optional, device-local preference, off by default. Start a conversation normally,
-then hold the composer Voice mark for one turn and release to send it and request
-an answer. Dragging away, cancelling the gesture or ending the conversation sends
-no held turn. Your previous Mute policy returns after release; holding does not
-change your Mute choice.
+optional, device-local preference, off by default. Hold the Voice mark in the
+composer, the top bar or the Voice card, speak, and release to send that one turn and request
+an answer. It works during a conversation and from rest: holding at rest starts
+Voice, and releasing before it is ready stops it again and sends nothing. A
+conversation started this way stays open with the microphone closed until you hold
+again or unmute. Dragging away, cancelling the gesture or ending the conversation
+sends no held turn. On a keyboard, hold Space or Enter on the focused mark; Escape
+cancels. In a running conversation, holding does not change your Mute choice.
 
-Hold requires a connected **Manual** conversation with supported microphone
-capture and input controls. The host WebRTC OpenAI conversation supplies that
-boundary; other modes explain the missing prerequisite instead of pretending to
-support it. Tapping still starts or ends Voice, and the shortcut remains a toggle:
+Happier Voice and OpenAI Realtime support Hold, with automatic or manual turns.
+For other services the setting says that the service doesn't support it. Tapping still starts or ends Voice, and the shortcut remains a toggle:
 the keyboard owner currently does not admit a held-key release. Dictation and
 your unsent draft stay independent.
+
+### Type to Voice and choose when it speaks
+
+In 0.3 development, the Voice card has a text field. Send a message there during a
+conversation, or at rest to start one with the microphone closed.
+
+**Spoken replies** under **Settings → Voice → Conversations → During the
+conversation** decides when Voice speaks: **Automatic** speaks when you talk and
+answers in text when you type, **Always** speaks every reply, and **Off** answers
+in text only. The answer is always shown as text. A change applies to the next
+conversation. ElevenLabs, xAI and Codex Realtime always speak; the setting says so.
+
+### Ask Voice to show you something
+
+In 0.3 development, you can ask Voice where a setting is changed. It opens the
+page and marks the row without changing it. On the Runs page it can point at or
+open a Run by its place in the list, and in a Session it knows which terminal is
+open.
 
 ### Conversation transcript
 
 **Show the transcript while talking** shows what you and the agent say while Voice is active.
+Once you type to Voice, or when Spoken replies is **Off**, the card shows that conversation's
+text even with this setting off.
 
 You can also enable **Open it when a conversation starts** to open the transcript automatically.
 
@@ -679,7 +700,7 @@ In 0.3 development builds, you can ask standalone Voice to record the shared
 window, for a specific duration or until you say "stop recording" or stop it in the
 Computer viewer. It also stops when you stop sharing or end Voice. When it finishes, the clip is ready to play
 in the Computer viewer. You can also ask Voice to send the last finished recording, or the
-picture you marked, to a session with your question. Voice tells you the answer.
+picture you marked, to a session with your question. A card shows the item and the session, and nothing is sent until you confirm. Voice tells you the answer.
 
 To hand off a Computer recording from standalone Voice, stop the recording and
 play it back in the Computer viewer. You can review a finished clip after ending

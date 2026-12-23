@@ -31,9 +31,11 @@ export const CurrentUiContextCommandInvokeOutputSchema = lazyZodSchema(() => z.s
 }));
 export type CurrentUiContextCommandInvokeOutput = z.infer<typeof CurrentUiContextCommandInvokeOutputSchema>;
 
+/** Exactly one: a control the current screen already shows, or a setting named by its `settings.list` anchor. */
 export const CurrentUiContextRevealInputSchema = lazyZodSchema(() => z.strictObject({
-  targetId: z.string().check(z.trim(), z.minLength(1)),
-}));
+  targetId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  settingAnchor: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}).check(z.refine(input => (input.targetId === undefined) !== (input.settingAnchor === undefined))));
 export type CurrentUiContextRevealInput = z.infer<typeof CurrentUiContextRevealInputSchema>;
 
 function createUiContextActionSpecs() {
@@ -229,14 +231,17 @@ function createUiContextActionSpecs() {
   {
     id: CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, executionPlacement: 'client', approval: { result: 'required' },
     title: 'Reveal current UI target',
-    description: 'Bring one visible control from the current UI context into view and highlight it.',
+    description: 'Show the person one control without pressing or changing it: a target of the current UI context by targetId, or any setting by the anchor settings.list returned, which opens its page. The control is scrolled into view and highlighted.',
     safety: 'safe',
     sideEffectClass: 'write',
     placements: [],
     prompting: { voiceHotPath: true },
     bindings: { voiceClientToolName: 'revealCurrentUiTarget', mcpToolName: 'reveal_current_ui_target' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: false, rpc: false },
-    inputHints: { fields: [{ path: 'targetId', title: 'Opaque reveal target id', widget: 'text', required: true }] },
+    inputHints: { fields: [
+      { path: 'targetId', title: 'Opaque reveal target id', widget: 'text' },
+      { path: 'settingAnchor', title: 'Setting anchor from settings.list', widget: 'text' },
+    ] },
     inputSchema: CurrentUiContextRevealInputSchema,
     outputSchema: lazyZodSchema(() => z.strictObject({ revealed: z.literal(true) })),
   } satisfies PreNormalizedActionSpec,

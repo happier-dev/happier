@@ -41,7 +41,7 @@ export function projectLocalVoiceSurfaceCapabilities(
     allowsGlobalStart: agentMode, controlSessionScope: agentMode ? 'global' : 'surface',
     ...(agentMode ? { canUseBrowserTools: true } : {}),
     requiresVoiceAgentFeature: agentMode, bargeInEnabled: config.tts.bargeInEnabled !== false,
-    cancelResponse: 'immediate', ...(agentRuntime ? { agentRuntime } : {}),
+    cancelResponse: 'immediate', textReplies: true, ...(agentRuntime ? { agentRuntime } : {}),
   };
 }
 
@@ -62,6 +62,8 @@ export function projectDeclaredVoiceSurfaceCapabilities(input: Readonly<{
     ? projectDeclaredVoiceAgentIdentity(input.pluginId, execution.agent) : null;
   return Object.freeze({
     allowsGlobalStart: true, controlSessionScope: 'global', requiresVoiceAgentFeature: false,
+    ...(turn.holdToTalk === true ? { holdToTalk: true } : {}),
+    ...(turn.textReplies === true ? { textReplies: true } : {}),
     bargeInEnabled: turn.bargeIn, cancelResponse: turn.cancelResponse ? 'immediate' : 'unsupported',
     interruptionPolicy: turn.interruptionPolicy ?? (turn.bargeIn ? 'client_two_stage' : 'disabled'),
     ...(input.localSpeechDetector ? { localSpeechDetector: input.localSpeechDetector } : {}),

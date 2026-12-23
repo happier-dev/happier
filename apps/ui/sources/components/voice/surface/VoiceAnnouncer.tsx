@@ -13,13 +13,15 @@ import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountS
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
+import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
-import { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature } from '@/voice/session/voiceSessionStore';
+import { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
 import { resolveVoiceRunWatchMessage } from '@/voice/visual/resolveVoiceRunWatchMessage';
 import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
 
+import { areVoiceTurnsShown, useVoiceActivityFeedExpansion } from './voiceActivityFeedExpansionStore';
 import { useVoiceSurfaceConversationState } from './useVoiceSurfaceConversationState';
 import type { VoiceSurfaceTranscriptEntry } from './mergeVoiceSurfaceTranscriptEntries';
 
@@ -141,7 +143,11 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
      * window produces them. Consumers preserve that order.
      */
     transcriptEntries: readonly VoiceSurfaceTranscriptEntry[];
+    /** Whether turns are read out now. Turning it on in a call reads what comes next, not what was already said. */
+    transcriptAnnounced?: boolean;
 }>) {
+    const transcriptAnnounced = props.transcriptAnnounced !== false;
+    const transcriptAnnouncedRef = React.useRef(transcriptAnnounced);
     const [announcement, setAnnouncement] = React.useState<VoiceAnnouncement | null>(null);
     const initializedRef = React.useRef(false);
     const activeScopeKeyRef = React.useRef<string | null>(null);
@@ -208,6 +214,13 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
             keys.push(item.transitionKey);
             texts.push(item.text);
         }
+        const transcriptJustAnnounced = transcriptAnnounced && !transcriptAnnouncedRef.current;
+        transcriptAnnouncedRef.current = transcriptAnnounced;
+        if (transcriptJustAnnounced) {
+            for (const entry of candidates) {
+                rememberAnnouncement(observedAnnouncements.current, scopedAnnouncementKey(props.announcementScopeKey, entry.announcementId));
+            }
+        }
         for (const entry of candidates) {
             const key = entry.announcementId;
             const scopedKey = scopedAnnouncementKey(props.announcementScopeKey, key);
@@ -228,6 +241,7 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
         props.statusTransitionKey,
         props.stateAnnouncements,
         props.transcriptEntries,
+        transcriptAnnounced,
     ]);
 
     return (
@@ -273,18 +287,21 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
     const canonicalVoice = React.useMemo(() => voiceSettingsParse(voice), [voice]);
     const providerId = resolveVoicePresentedProviderId(snap, canonicalVoice, voiceProviderRegistry) ?? 'off';
     /*
-     * Gated on the same setting the surfaces are (`useVoiceSurfaceModel.ts:153`).
+     * Gated on the same rule the surfaces are (`areVoiceTurnsShown`).
      * Reading canonical transcript state directly would start announcing the
      * conversation to users who switched the activity feed off — and would open
-     * the session-message subscription for them too.
+     * the session-message subscription for them too. With Spoken replies on Always
+     * Voice itself says the answer to typed words, so it is not said twice.
      */
-    const activityFeedEnabled = canonicalVoice.ui.activityFeedEnabled === true;
+    useVoiceActivityFeedExpansion();
+    const transcriptAnnounced = canonicalVoice.ui.activityFeedEnabled || (readVoiceSpokenReplies(canonicalVoice) !== 'always'
+        && areVoiceTurnsShown(canonicalVoice, getVoiceSessionAttemptId()));
     const { visibleTranscriptEntries } = useVoiceSurfaceConversationState({
         providerId,
         activeControlSessionId: control.sessionId,
         // Placement-free by construction: the announcer follows the attempt, not a route.
         surfaceSessionId: null,
-        transcriptEnabled: activityFeedEnabled && snap.status !== 'disconnected',
+        transcriptEnabled: transcriptAnnounced && snap.status !== 'disconnected',
         voiceSettings: voice,
     });
     /*
@@ -359,6 +376,7 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
             statusTransitionKey={`voice-status:${control.surfaceState}`}
             stateAnnouncements={stateAnnouncements}
             transcriptEntries={visibleTranscriptEntries}
+            transcriptAnnounced={transcriptAnnounced}
         />
     );
 }

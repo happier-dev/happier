@@ -19,6 +19,7 @@ import { voiceSurfaceHaptics } from '@/components/voice/surface/voiceSurfaceHapt
 import { useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import {
@@ -310,6 +311,8 @@ export type VoiceAttemptControlProjection = VoiceAttemptControl & Readonly<{
     onNewConversation?: () => Promise<boolean>;
     /** Starts the caller's idle target when idle; ends the running attempt otherwise. Never re-targets. */
     onToggle: () => void | Promise<boolean>;
+    /** Starts the caller's idle target with the microphone closed, for words typed before any call runs. */
+    onStartMuted?: () => Promise<boolean>;
     onToggleMute: () => void;
     commitInputLabel?: string | null;
     onCommitInput?: () => void;
@@ -387,9 +390,9 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     });
     const { executeValue, isCurrent } = useMountedActionExecution(currentAccountScope);
     const commandBridge = useCurrentUiContextCommandBridge();
-    const executeControl = React.useCallback(async function executeVoiceControl(
+    const executeControlForOutput = React.useCallback(async function executeVoiceControl(
         actionId: VoiceConversationActionId, input: unknown, tag: string, operation?: UiActionOperation,
-    ): Promise<boolean> {
+    ): Promise<unknown> {
         try {
             // Approval can await: retain the originating tab and focus-return target, not the then-focused destination.
             const navigation = actionId === 'ui.voice_global.recover' || actionId === 'ui.voice_global.open_conversation'
@@ -399,7 +402,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
                 ...(navigation ? { openRoute: (route: string) => navigation.navigate(() => router.push(route as never)) } : {}),
             });
             const output = VoiceConversationActionOutputSchemas[actionId].parse(result);
-            return 'status' in output && output.status === 'completed';
+            return 'status' in output && output.status === 'completed' ? output : null;
         } catch (error) {
             if (error instanceof HappyError && error.code === SERVER_UNREACHABLE_ERROR_CODE && error.effectAttempted === false) {
                 if (isCurrent()) {
@@ -411,9 +414,12 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             } else {
                 fireAndForget(Promise.reject(error), { tag });
             }
-            return false;
+            return null;
         }
     }, [commandBridge, executeValue, isCurrent, navigateWithFocusReturn, router]);
+    const executeControl = React.useCallback(async (
+        actionId: VoiceConversationActionId, input: unknown, tag: string, operation?: UiActionOperation,
+    ): Promise<boolean> => await executeControlForOutput(actionId, input, tag, operation) !== null, [executeControlForOutput]);
     const recoveryAction = resolveVoiceSnapshotRecoveryAction(snap);
     const recovery = React.useMemo(
         () => resolveVoiceSurfaceRecovery(recoveryAction),
@@ -797,30 +803,41 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const pendingRequestSessionAddress = presentConversationRequest ? otherRequestAddress : primaryRequestSessionAddress;
     const sessionStatus = presentConversationRequest ? conversationStatus : primaryStatus;
     const elapsedStartedAt = getVoiceSessionAttemptStartedAt();
-    // Hold is not inferred from commitInput or mute: the capture-input owner must admit the gesture.
-    const canHoldToTalk = snap.status === 'connected' && snap.canHoldToTalk === true;
-    const beginHoldToTalk = React.useCallback(() => {
-        if (!canHoldToTalk || !snapSessionId || !expectedAttempt || !voiceSessionManager.matchesAttempt(expectedAttempt)) return null;
+    // Hold is not inferred from commitInput or mute: a running call's capture owner admits the gesture,
+    // and at rest the configured service says whether its call can. It stays offered while that call connects.
+    const canHoldToTalk = snap.status === 'connected' ? snap.canHoldToTalk === true
+        : capabilities?.holdToTalk === true && (snap.status === 'connecting'
+            || (snap.status === 'disconnected' && ownsVoiceRuntime && startAdmission.canStart));
+    // One identity for the whole gesture: the call it starts must not look like a new control to the finger holding it.
+    const beginHoldToTalk = useEventCallback((): VoiceHeldInput | null => {
+        const running = snap.status === 'connected';
+        if (!canHoldToTalk || (running ? !snapSessionId || !expectedAttempt : snap.status !== 'disconnected' || snap.canStop)
+            || !voiceSessionManager.matchesAttempt(expectedAttempt)) return null;
         const admission = new AbortController();
         const finishAction = createFrontDoorUiActionExecutor(undefined, currentAccountScope
             ? { serverId: currentAccountScope.serverId, expectedAccountId: currentAccountScope.accountId } : undefined);
-        let admitted = false;
+        let heldAttempt: string | null = null;
         let finishing: Promise<void> | null = null;
-        const ready = executeControl('ui.voice_global.hold_begin', { expectedAttempt }, 'VoiceAttemptControl.holdBegin',
-            { signal: admission.signal }).then(result => { admitted = result; return result; });
+        const ready = executeControlForOutput('ui.voice_global.hold_begin',
+            running ? { expectedAttempt } : { expectedAttempt: null, target: resolvedIdleTarget }, 'VoiceAttemptControl.holdBegin',
+            { signal: admission.signal }).then(result => {
+            const output = VoiceConversationActionOutputSchemas['ui.voice_global.hold_begin'].safeParse(result);
+            heldAttempt = output.success ? output.data.voice.attemptId : null;
+            return heldAttempt !== null;
+        });
         const finish = (outcome: 'release' | 'cancel'): Promise<void> => {
             if (finishing) return finishing;
             // Releasing before admission must never open capture later, including while Ask first is pending.
-            if (!admitted) admission.abort();
+            if (heldAttempt === null) admission.abort();
             finishing = (async () => {
                 if (!await ready) return;
                 // The admitted gesture must release capture even when its presenter just unmounted.
-                await finishAction(outcome === 'release' ? 'ui.voice_global.hold_release' : 'ui.voice_global.hold_cancel', { expectedAttempt });
+                await finishAction(outcome === 'release' ? 'ui.voice_global.hold_release' : 'ui.voice_global.hold_cancel', { expectedAttempt: heldAttempt });
             })();
             return finishing;
         };
-        return { ready, release: () => finish('release'), cancel: () => finish('cancel') } satisfies VoiceHeldInput;
-    }, [canHoldToTalk, currentAccountScope, executeControl, expectedAttempt, snapSessionId]);
+        return { ready, release: () => finish('release'), cancel: () => finish('cancel') };
+    });
     const control = React.useMemo(() => projectVoiceAttemptControlSnapshot({
         snapshot: snap,
         capturing,
@@ -848,6 +865,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         snap.canCommitInput,
         snap.inputEndsOnSilence,
         snap.micMuted,
+        snap.inputHeld,
         snap.sessionId,
         snap.status,
         snap.adapterId,
@@ -902,6 +920,14 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         voiceSurfaceHaptics.notify('start_stop');
         return await executeControl('ui.voice_global.start', { target: resolvedIdleTarget, expectedAttempt: null }, 'VoiceAttemptControl.toggle');
     }, [canStart, canStop, executeControl, expectedAttempt, resolvedIdleTarget, snapSessionId]);
+
+    const onStartMuted = React.useCallback(async () => {
+        if (!canStart || !voiceSessionManager.matchesAttempt(expectedAttempt)) return false;
+        const output = VoiceConversationActionOutputSchemas['ui.voice_global.start'].safeParse(await executeControlForOutput(
+            'ui.voice_global.start', { target: resolvedIdleTarget, expectedAttempt: null, muted: true }, 'VoiceAttemptControl.startMuted'));
+        // A declined start completes with its failure on the attempt; only an open call can take what was typed.
+        return output.success && output.data.voice.status === 'connected';
+    }, [canStart, executeControlForOutput, expectedAttempt, resolvedIdleTarget]);
 
     // New differs from Start only for an executable conversation whose Start continues the last one.
     const newConversationOffered = canStart && canVoiceAdapterStartNewConversation(capabilities, resolvedIdleTarget.kind)
@@ -1084,6 +1110,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             onDismissEnded,
             onDismissFailedAttempt,
             onToggle,
+            onStartMuted,
             onToggleMute,
             onCommitInput,
             commitInputLabel,
@@ -1145,6 +1172,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             onRecover,
             onResumeAfterTopUp,
             onToggle,
+            onStartMuted,
             onToggleMute,
             openConversationSessionId,
             openConversationSessionAddress,

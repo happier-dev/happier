@@ -4101,8 +4101,6 @@ export type {
   VoiceVisualDraftReceipt,
   VoiceVisualFeatureHost,
   VoiceVisualFeatureModule,
-  VoiceVisualGlanceController,
-  VoiceVisualGlanceHost,
   VoiceVisualGuidanceResult,
   VoiceVisualGuidanceSource,
   VoiceVisualGuidanceTerminal,

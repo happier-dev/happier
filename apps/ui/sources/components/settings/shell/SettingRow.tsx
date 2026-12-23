@@ -152,7 +152,7 @@ export function useSettingReveal(
  * in the sheet gives it (first and last rows are concentric with the sheet), a section with the
  * sheet radius. It carries no border: it pulses and settles back to nothing.
  */
-function RevealOverlay(props: Readonly<{ highlight: Animated.Value; testID: string; shape?: 'row' | 'section' }>) {
+export function RevealOverlay(props: Readonly<{ highlight: Animated.Value; testID: string; shape?: 'row' | 'section' }>) {
     const { theme } = useUnistyles();
     const rowPosition = useItemGroupRowPosition();
     return (

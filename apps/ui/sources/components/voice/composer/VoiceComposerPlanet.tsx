@@ -1,11 +1,9 @@
 import * as React from 'react';
-import { View } from 'react-native';
 
-import { IconButton } from '@/components/ui/buttons/IconButton';
+import { VoiceHoldButton } from '@/components/voice/attempt/VoiceHoldButton';
 import { AGENT_INPUT_SEND_LEADING_GAP_PX } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
 import { VoiceMarkArt, type VoiceMarkEvent, type VoiceMarkPose } from '@/components/voice/presence/VoiceMark';
 import type { VoiceHeldInput } from '@/voice/runtime/controller/VoiceConversationController';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /**
  * The composer's Voice control is drawn at 32pt, the submit button's peer (§2.3); its press frame
@@ -49,27 +47,10 @@ export const VoiceComposerPlanet = React.memo(function VoiceComposerPlanet(props
     onPress: () => void;
     /** Omitted until the device preference opts in; the owner may decline admission. */
     beginHoldToTalk?: () => VoiceHeldInput | null;
-    onHoldUnavailable?: () => void;
 }>) {
     const testID = props.testID ?? 'session-composer-voice';
-    const heldInput = React.useRef<VoiceHeldInput | null>(null);
-    const secondaryGesture = React.useRef(false);
-    const moved = React.useRef(false);
-    const cancel = React.useCallback(() => {
-        moved.current = true;
-        const held = heldInput.current;
-        heldInput.current = null;
-        if (held) fireAndForget(held.cancel(), { tag: 'VoiceComposerPlanet.cancelHold' });
-    }, []);
-    const release = React.useCallback(() => {
-        const held = heldInput.current;
-        heldInput.current = null;
-        if (held) fireAndForget(held.release(), { tag: 'VoiceComposerPlanet.releaseHold' });
-    }, []);
-    React.useEffect(() => cancel, [cancel, props.beginHoldToTalk]);
-    React.useEffect(() => { if (props.isActivelyFocused === false) cancel(); }, [cancel, props.isActivelyFocused]);
-    const button = (
-        <IconButton
+    return (
+        <VoiceHoldButton
             testID={testID}
             accessibilityLabel={props.accessibilityLabel}
             accessibilityHint={props.accessibilityHint}
@@ -82,33 +63,10 @@ export const VoiceComposerPlanet = React.memo(function VoiceComposerPlanet(props
             // Stacked above Send the two sit 2 px apart: each hit area reaches 1 px of it, never over the other.
             interactiveTargetVerticalGapPx={2}
             disabled={props.disabled}
-            onPress={() => { if (!secondaryGesture.current) props.onPress(); }}
-            onPressIn={() => { secondaryGesture.current = false; moved.current = false; }}
-            onPressOut={(event) => {
-                const native = event?.nativeEvent;
-                const type = event && 'type' in event && typeof event.type === 'string' ? event.type
-                    : native && typeof native === 'object' && 'type' in native && typeof native.type === 'string' ? native.type : null;
-                // Native Pressability owns the press rectangle. Its move/cancel
-                // deactivation cancels; ordinary release is handled below.
-                if (type && ['touchmove', 'mousemove', 'pointermove', 'touchcancel', 'pointercancel', 'responderterminate'].includes(type.toLowerCase())) cancel();
-            }}
-            onFocusChange={(focused) => { if (!focused) cancel(); }}
-            onLongPress={props.beginHoldToTalk ? () => {
-                secondaryGesture.current = true;
-                if (moved.current || heldInput.current || props.isActivelyFocused === false) return;
-                const held = props.beginHoldToTalk?.() ?? null;
-                heldInput.current = held;
-                if (!held) props.onHoldUnavailable?.();
-            } : undefined}
+            onPress={props.onPress}
+            isActivelyFocused={props.isActivelyFocused}
+            beginHoldToTalk={props.beginHoldToTalk}
             icon={<VoiceMarkArt pose={props.pose} event={props.markEvent} muted={props.muted} size={props.markSize ?? VOICE_COMPOSER_MARK_SIZE} />}
         />
     );
-    // Successful release is distinct from press-out (which also fires for cancellation).
-    // The host handle, not this gesture adapter, owns currentness and exactly one commit.
-    return props.beginHoldToTalk ? (
-        <View testID={`${testID}-gesture`} onTouchEnd={release} onTouchCancel={cancel}
-            onPointerUp={release} onPointerCancel={cancel} onPointerLeave={cancel}>
-            {button}
-        </View>
-    ) : button;
 });

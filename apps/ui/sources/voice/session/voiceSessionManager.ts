@@ -9,7 +9,7 @@ export type VoiceSessionManager = Readonly<{
   bargeIn: (sessionId: string) => Promise<void>;
   retry: (sessionId: string, continuation?: VoiceSessionBinding) => Promise<void>;
   dismissFailedAttempt: (sessionId: string | null) => Promise<void>;
-  toggle: (targetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection) => Promise<void>;
+  toggle: (targetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection, startMuted?: boolean) => Promise<void>;
   stop: (sessionId: string) => Promise<void>;
   interrupt: (sessionId: string) => Promise<void>;
   commitInput: (sessionId: string) => Promise<void>;
@@ -34,7 +34,7 @@ export function createVoiceSessionManager(deps: Readonly<{
   const resolveLifecycleController = (): VoiceSessionLifecycleController | null => deps.getLifecycleController?.() ?? null;
   let preparing: Readonly<{ cancellation: AbortController; target: SessionAddress | null }> | null = null;
 
-  const toggle = async (targetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection) => {
+  const toggle = async (targetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection, startMuted?: boolean) => {
     if (preparing) {
       preparing.cancellation.abort();
       return;
@@ -51,7 +51,7 @@ export function createVoiceSessionManager(deps: Readonly<{
         });
         if (!lifecycle || request.cancellation.signal.aborted) return;
         // toggle synchronously admits this Start before handing presentation to its owner.
-        const starting = lifecycle.toggle(targetSessionAddress, conversationSelection);
+        const starting = lifecycle.toggle(targetSessionAddress, conversationSelection, startMuted);
         runtime.adopt(lifecycle.getSnapshot());
         preparing = null;
         await starting;
@@ -63,7 +63,7 @@ export function createVoiceSessionManager(deps: Readonly<{
     }
     const lifecycleController = resolveLifecycleController();
     if (!lifecycleController) return;
-    await lifecycleController.toggle(targetSessionAddress, conversationSelection);
+    await lifecycleController.toggle(targetSessionAddress, conversationSelection, startMuted);
   };
 
   const bargeIn = async (sessionId: string) => {

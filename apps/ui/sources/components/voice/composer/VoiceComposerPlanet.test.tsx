@@ -185,7 +185,7 @@ describe('VoiceComposerPlanet', () => {
         expect(onPress).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['release', 'jitter', 'drag', 'cancel', 'blur', 'background'] as const)('admits a held turn through the real input owner (%s)', async (outcome) => {
+    it.each(['release', 'keyboard', 'jitter', 'drag', 'cancel', 'blur', 'background'] as const)('admits a held turn through the real input owner (%s)', async (outcome) => {
         const initialStorage = storage.getState();
         const previousBinding = voiceSessionBindingStore.getState().getByConversationSessionId('composer-hold-history');
         const entry = BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.find(value => value.declaration.id === 'realtime-openai')!;
@@ -193,7 +193,7 @@ describe('VoiceComposerPlanet', () => {
         if (!recipient) throw new Error('OpenAI recipient contract is missing');
         // Manual input is produced by the shipped settings/preparation leaf;
         // neither inputCommitRequired nor the controller's capabilities are overridden.
-        const voice = voiceSettingsParse({ providerId: entry.providerId, welcome: { enabled: false }, providers: {
+        const voice = voiceSettingsParse({ providerId: entry.providerId, welcome: { enabled: false }, privacy: { hostedProcessingAcceptedV1: true }, providers: {
             [entry.providerId]: { schemaVersion: 1, config: { ...OPENAI_REALTIME_DEFAULT_SETTINGS, turnDetection: 'manual' } },
         } });
         const saved = saveAndUseAccountVoiceCredential({ settings: settingsParse({ voiceSettingsV1: voice }),
@@ -255,7 +255,12 @@ describe('VoiceComposerPlanet', () => {
             await adapter.setMuted({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, muted: true });
             const firstHeldFrame = browser.peer.channel.sent.length;
             render(scene({ beginHoldToTalk }));
-            await act(async () => { control().props.onLongPress(); });
+            await act(async () => {
+                if (outcome !== 'keyboard') return control().props.onLongPress();
+                control().props.onKeyDown({ key: ' ', repeat: false, preventDefault() {}, stopPropagation() {} });
+                expect(browser.micTrack.enabled).toBe(false);
+                control().props.onKeyDown({ key: ' ', repeat: true, preventDefault() {}, stopPropagation() {} });
+            });
             expect(browser.micTrack.enabled).toBe(true);
             const gesture = tree!.root.findAll((node) => typeof node.type === 'string'
                 && node.props.testID === 'session-composer-voice-gesture')[0]!;
@@ -275,6 +280,7 @@ describe('VoiceComposerPlanet', () => {
                     if (!onFocusChange) throw new Error('Expected the held Voice button to handle focus changes');
                     onFocusChange(false);
                 }
+                if (outcome === 'keyboard') return gesture.props.onKeyUp({ key: ' ' });
                 gesture.props.onTouchEnd();
                 gesture.props.onPointerUp();
             });
@@ -282,7 +288,7 @@ describe('VoiceComposerPlanet', () => {
             // The same channel also carries the initial tool/session envelope;
             // assert the held turn's wire contract after that real preparation.
             const sent = browser.peer.channel.sent.slice(firstHeldFrame).map(value => JSON.parse(value) as unknown);
-            expect(sent).toEqual(outcome === 'release' || outcome === 'jitter' ? [
+            expect(sent).toEqual(outcome === 'release' || outcome === 'keyboard' || outcome === 'jitter' ? [
                 { type: 'input_audio_buffer.clear' }, { type: 'input_audio_buffer.commit' }, { type: 'response.create' },
             ] : [{ type: 'input_audio_buffer.clear' }, { type: 'input_audio_buffer.clear' }]);
             expect(onPress).not.toHaveBeenCalled();
