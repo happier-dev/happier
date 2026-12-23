@@ -86,6 +86,8 @@ const reactNativeWebAliases = [
   reactNativeWebAlias,
   // Native/Metro chooses this web implementation by platform extension; Vite does not.
   { find: /^react-native-svg$/u, replacement: requireUiDependency.resolve('react-native-svg/lib/module/elements.web.js') },
+  { find: /^.*\/lib\/resolveAssetUri$/u, replacement: requireUiDependency.resolve('react-native-svg/lib/module/lib/resolveAssetUri.web.js') },
+  { find: /^@react-native\/assets-registry\/registry$/u, replacement: requireUiDependency.resolve('react-native-web/dist/modules/AssetRegistry/index.js') },
   // The same external author proof also has a source-only inner loop; package preparation
   // and loaded-platform certification remain owned by their integrated lanes.
   { find: '@external-authoring/plugin', replacement: resolve('fixtures/external-authoring/src/index.ts') },
