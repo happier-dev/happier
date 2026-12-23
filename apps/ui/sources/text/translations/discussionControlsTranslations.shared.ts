@@ -4,6 +4,7 @@ type More = Readonly<{ first: string; count: number }>;
 /** The Discussion menu's check-in row (a positive switch: on keeps agents going here, F11) and the composer's Send to chip (C3 DISC-17, DISC-18). */
 export const discussionControlsCopy = {
   en: {
+    questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Question posted. Start failed. ${reason}`,
     commentsOnItems: 'Comments on items',
     taskShareRequired: 'Share first? Share the Task with the people you mentioned, then post again.',
     itemCommentsEmpty: 'No comments yet',
@@ -46,6 +47,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'No agents to choose yet',
   },
   ca: {
+    questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Pregunta publicada. No s’ha pogut iniciar. ${reason}`,
     commentsOnItems: 'Comentaris sobre elements',
     taskShareRequired: 'Vols compartir la tasca primer? Comparteix-la amb les persones que has mencionat i torna a publicar el missatge.',
     itemCommentsEmpty: 'Encara no hi ha comentaris',
@@ -88,6 +90,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'Encara no hi ha agents per triar',
   },
   de: {
+    questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Frage veröffentlicht. Start fehlgeschlagen. ${reason}`,
     commentsOnItems: 'Kommentare zu Elementen',
     taskShareRequired: 'Zuerst teilen? Teile die Aufgabe mit den erwähnten Personen und poste dann erneut.',
     itemCommentsEmpty: 'Noch keine Kommentare',
@@ -130,6 +133,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'Noch keine Agents zur Auswahl',
   },
   es: {
+    questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Pregunta publicada. No se pudo iniciar. ${reason}`,
     commentsOnItems: 'Comentarios sobre elementos',
     taskShareRequired: '¿Compartir primero? Comparte la tarea con las personas que mencionaste y vuelve a publicar el mensaje.',
     itemCommentsEmpty: 'Aún no hay comentarios',
@@ -172,6 +176,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'Aún no hay agentes para elegir',
   },
   fr: {
+    questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Question publiée. Le démarrage a échoué. ${reason}`,
     commentsOnItems: 'Commentaires sur les éléments',
     taskShareRequired: 'Partager d’abord ? Partage la tâche avec les personnes mentionnées, puis publie à nouveau le message.',
     itemCommentsEmpty: 'Aucun commentaire pour l’instant',
@@ -212,6 +217,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'Aucun agent à choisir pour l’instant',
   },
   it: {
+    questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Domanda pubblicata. Avvio non riuscito. ${reason}`,
     commentsOnItems: 'Commenti sugli elementi',
     taskShareRequired: 'Vuoi condividere prima l’attività? Condividila con le persone che hai menzionato, poi pubblica di nuovo il messaggio.',
     itemCommentsEmpty: 'Ancora nessun commento',
@@ -254,6 +260,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'Ancora nessun agente da scegliere',
   },
   ja: {
+    questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `質問を投稿しました。開始できませんでした。 ${reason}`,
     commentsOnItems: '項目へのコメント',
     taskShareRequired: '先に共有しますか？ メンションした相手にタスクを共有してから、もう一度投稿してください。',
     itemCommentsEmpty: 'まだコメントはありません',
@@ -291,6 +298,7 @@ export const discussionControlsCopy = {
     whoEmpty: '選べるエージェントはまだありません',
   },
   pl: {
+    questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Pytanie opublikowane. Nie udało się uruchomić. ${reason}`,
     commentsOnItems: 'Komentarze do elementów',
     taskShareRequired: 'Najpierw udostępnić? Udostępnij zadanie osobom, które oznaczasz, a następnie opublikuj wiadomość ponownie.',
     itemCommentsEmpty: 'Brak komentarzy',
@@ -331,6 +339,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'Nie ma jeszcze agentów do wyboru',
   },
   pt: {
+    questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Pergunta publicada. Não foi possível iniciar. ${reason}`,
     commentsOnItems: 'Comentários sobre itens',
     taskShareRequired: 'Compartilhar primeiro? Compartilhe a tarefa com as pessoas mencionadas e publique a mensagem novamente.',
     itemCommentsEmpty: 'Ainda não há comentários',
@@ -373,6 +382,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'Ainda não há agentes para escolher',
   },
   ru: {
+    questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Вопрос опубликован. Не удалось запустить. ${reason}`,
     commentsOnItems: 'Комментарии к элементам',
     taskShareRequired: 'Сначала поделиться? Откройте доступ к задаче упомянутым людям, затем опубликуйте сообщение ещё раз.',
     itemCommentsEmpty: 'Комментариев пока нет',
@@ -410,6 +420,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'Пока нет агентов для выбора',
   },
   'zh-Hans': {
+    questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `问题已发布。启动失败。 ${reason}`,
     commentsOnItems: '条目评论',
     taskShareRequired: '要先分享任务吗？请先将任务分享给你提及的人，然后重新发布。',
     itemCommentsEmpty: '还没有评论',
@@ -446,6 +457,7 @@ export const discussionControlsCopy = {
     whoEmpty: '暂无可选的智能体',
   },
   'zh-Hant': {
+    questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `問題已發佈。啟動失敗。 ${reason}`,
     commentsOnItems: '項目留言',
     taskShareRequired: '要先分享任務嗎？請先將任務分享給你提及的人，然後重新發布。',
     itemCommentsEmpty: '還沒有留言',

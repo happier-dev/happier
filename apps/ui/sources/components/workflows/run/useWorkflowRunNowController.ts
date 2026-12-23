@@ -11,6 +11,7 @@ import {
     type WorkflowProblemPresentation,
 } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { Modal } from '@/modal';
+import { t } from '@/text';
 import { randomUUID } from '@/platform/randomUUID';
 import {
     useTransientCommandAcknowledgement,
@@ -515,13 +516,21 @@ export function useWorkflowRunNowController(
             let didSubmit = false;
             let accepted = false;
             let submitted: PreparedWorkflowRunNowRequest | null = null;
+            let discussionQuestionPosted = false;
             const result = await command.run({
                 commandId: runId,
                 submit: async () => {
                     didSubmit = true;
-                    submitted = admission.request ?? prepareWorkflowRunNowRequest(await resolveWorkflowRunNowPlacement({
-                        ...('prepareRequest' in request ? await request.prepareRequest(runId) : request), runId,
-                    }, requestLifetime));
+                    if (admission.request) {
+                        submitted = admission.request;
+                        discussionQuestionPosted = 'prepareRequest' in request && submitted.input.origin?.kind === 'discussion';
+                    } else {
+                        const prepared = 'prepareRequest' in request ? await request.prepareRequest(runId) : request;
+                        discussionQuestionPosted = 'prepareRequest' in request && prepared.origin?.kind === 'discussion';
+                        submitted = prepareWorkflowRunNowRequest(await resolveWorkflowRunNowPlacement({
+                            ...prepared, runId,
+                        }, requestLifetime));
+                    }
                     if (admission.request !== submitted) {
                         admission.request = submitted;
                         requestState.publish(key);
@@ -574,7 +583,10 @@ export function useWorkflowRunNowController(
                     const problem = resolveWorkflowProblemPresentation(admission.unresolved ? unresolvedAdmission() : error,
                         undefined, { machineName: machine ? getMachineDisplayName(machine) : null });
                     if (request.refusal === 'inline') {
-                        requestState.refusals.set(key, problem);
+                        requestState.refusals.set(key, discussionQuestionPosted && !admission.unresolved ? {
+                            ...problem,
+                            message: t('session.collaboration.discussion.controls.questionPostedStartFailed', { reason: problem.message }),
+                        } : problem);
                         requestState.publish(key);
                     }
                     else await Modal.alert(problem.title, problem.message);

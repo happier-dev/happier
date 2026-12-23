@@ -1811,7 +1811,10 @@ it('advances a visible message age without rerendering its message body', async 
     } finally { unsubscribe(); }
 });
 
-it('starts a no-input Pattern with the current Discussion draft after its panel opened empty', async () => {
+it.each([
+    { kind: 'blank composer', edit: null },
+    { kind: 'edited question', edit: 'A different question' },
+])('retries a refused Discussion Start with a $kind', async ({ edit }) => {
     const { DiscussionWorkflowStartDetails } = await import('./DiscussionWorkflowStartDetails');
     const { WorkflowStartDetailsBody, createWorkflowStartDetailsTab } = await import('@/components/workflows/run/WorkflowStartDetails');
     const { useWorkflowComposerStart } = await import('@/components/workflows/run/useWorkflowComposerStart');
@@ -1827,25 +1830,49 @@ it('starts a no-input Pattern with the current Discussion draft after its panel 
     await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowStartDetailsBody)).toHaveLength(1));
     const body: React.ComponentProps<typeof WorkflowStartDetailsBody> = screen.root.findByType(WorkflowStartDetailsBody).props;
     expect(body.retainedDraft).toBe('');
-    const start = await renderHook(() => useWorkflowComposerStart({ accountLifetime, project: { machineId: 'machine-1', directory: '/repo' },
+    const start = await renderHook(() => useWorkflowComposerStart({ accountLifetime, intentKey: tab.key, project: { machineId: 'machine-1', directory: '/repo' },
         prepareOrigin: body.prepareOrigin, onStarted: () => undefined }));
     const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'wait', id: 'wait',
         document: { text: 'Continue when ready', references: [], attachments: [] } }] });
     await act(async () => { start.getCurrent().start({ id: 'wait-pattern', name: 'Pause for thought', description: '', definition,
         source: { kind: 'saved', definitionId: 'wait-pattern', revision: { headerVersion: 1, bodyVersion: 1 } } }, { retainedDraft: '' }); });
     await act(async () => { writeDiscussionSessionDraft({ scope: accountLifetime.scope, address, patch: { text: 'A fresh question' } }); });
+    // The Discussion's own composer stays mounted beside the review: it settles the observed question and clears its draft.
+    const { useDiscussionDraft } = await import('./useDiscussionDraft');
+    const { useDiscussionPost } = await import('./useDiscussionPost');
+    const { useDiscussionRepositorySnapshot } = await import('@/sync/ops/discussions/useDiscussionRepositorySnapshot');
+    const composer = await renderHook(() => {
+        const draft = useDiscussionDraft({ scope: accountLifetime.scope, address });
+        const { mutations, threads } = useDiscussionRepositorySnapshot(repository);
+        useDiscussionPost({ scope: accountLifetime.scope, discussionId: discussion.discussionId, repository, mutations,
+            messages: threads[discussion.discussionId]?.messages ?? [], draft, draftAddress: address, canPost: true,
+            recipientSelection: { prepareContent: content => content } });
+        return draft;
+    });
     const postsBefore = homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST').length;
     await act(async () => { start.getCurrent().composerProps!.onRun(undefined); });
     await vi.waitFor(() => expect(fixture.messages.some(message => message.localId?.startsWith('workflow-run:')
         && JSON.stringify(message.content).includes('A fresh question'))).toBe(true));
     expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST')).toHaveLength(postsBefore + 1);
-    const submission = Object.values(repository.getSnapshot().mutations).find(mutation => mutation.localId.startsWith('workflow-run:'))?.draftSubmission;
-    expect(submission).toBeDefined();
-    const { useDiscussionDraft } = await import('./useDiscussionDraft');
-    const draft = await renderHook(() => useDiscussionDraft({ scope: accountLifetime.scope, address }));
-    await act(async () => { await draft.getCurrent().clearAfterObservedSuccess(submission!); });
-    expect(draft.getCurrent().text).toBe('');
-    await draft.unmount();
+    await vi.waitFor(() => expect(repository.getSnapshot().mutations).toEqual({}));
+    expect(composer.getCurrent().text).toBe('');
+    await vi.waitFor(() => expect(start.getCurrent().composerProps?.startProblem).toBeTruthy());
+    const refusal = start.getCurrent().composerProps?.startProblem;
+
+    if (edit !== null) {
+        await act(async () => { writeDiscussionSessionDraft({ scope: accountLifetime.scope, address, patch: { text: edit } }); });
+    }
+    await act(async () => { start.getCurrent().composerProps!.onRun(undefined); });
+    await flushHookEffects();
+    await vi.waitFor(() => expect(start.getCurrent().composerProps?.startProblem).toBeTruthy());
+    const expectedQuestions = edit === null ? ['A fresh question'] : ['A fresh question', edit];
+    expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST'))
+        .toHaveLength(postsBefore + expectedQuestions.length);
+    expect(fixture.messages.filter(message => message.localId?.startsWith('workflow-run:')).map(message => message.content))
+        .toEqual(expectedQuestions.map(text => ({ t: 'plain', v: { v: 1, parts: [{ t: 'text', text }] } })));
+    expect(start.getCurrent().composerProps?.startProblem?.message).toBe(refusal?.message);
+    expect(refusal?.message).toContain('Question posted. Start failed.');
+    await composer.unmount();
     await start.unmount();
     await screen.unmount();
 });
