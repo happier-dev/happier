@@ -1,12 +1,14 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     DeploymentTargetFindPreviewInputV1Schema,
     DeploymentTargetFindPreviewResultV1ProtocolSchema,
     DeploymentTargetFindPreviewResultV1Schema,
+    DeploymentTargetRoleInputProtocolSchemasV1,
     DeploymentTargetRoleInputProtocolSchemasV1 as inputs,
+    DeploymentTargetRoleResultV1ProtocolSchema,
     DeploymentTargetRoleResultV1Schema,
 } from './deploymentTargetRolesV1.js';
-import { isDeploymentTargetRoleReadOnlyV1 } from './deploymentTargets.js';
+import { deploymentTargetRoleWithNativeSelectorV1, isDeploymentTargetRoleReadOnlyV1, validateDeploymentTargetContributionsV1 } from './deploymentTargets.js';
 
 it('retains provider-observed built-in addresses separately from deployment URLs', () => {
     const result = { v: 1, state: 'succeeded', observedAtMs: 1,
@@ -81,4 +83,73 @@ it('validates the optional read-only findPreview role input and discriminated ma
     expect(DeploymentTargetFindPreviewResultV1Schema.parse(unmatched)).toEqual(unmatched);
     expect(DeploymentTargetFindPreviewResultV1ProtocolSchema.parse(matched)).toEqual(matched);
     expect(DeploymentTargetFindPreviewResultV1Schema.safeParse({ ...matched, url: 'https://user:secret@app-pr42.vercel.app' }).success).toBe(false);
+});
+
+describe('checkDeploymentTargetContributionsV1 schema reuse', () => {
+  it('reuses normalized expected role schemas across repeated validations with the same native selector', async () => {
+    const schemaMod = await import('../actions/protocolComposableSchema.js');
+    const nativeSelector = {
+      type: 'object' as const,
+      properties: { projectId: { type: 'string' as const, minLength: 1 } },
+      required: ['projectId'],
+      additionalProperties: false,
+    };
+    const buildActions = () => ([
+      {
+        id: 'env.observe',
+        execution: { target: 'daemon' as const },
+        dangerLevel: 'safe' as const,
+        readOnly: true,
+        inputSchema: deploymentTargetRoleWithNativeSelectorV1(DeploymentTargetRoleInputProtocolSchemasV1.observe.jsonSchema, nativeSelector),
+        resultSchema: DeploymentTargetRoleResultV1ProtocolSchema.jsonSchema,
+      },
+      {
+        id: 'env.deploy',
+        execution: { target: 'daemon' as const },
+        dangerLevel: 'moderate' as const,
+        readOnly: false,
+        inputSchema: deploymentTargetRoleWithNativeSelectorV1(DeploymentTargetRoleInputProtocolSchemasV1.deploy.jsonSchema, nativeSelector),
+        resultSchema: DeploymentTargetRoleResultV1ProtocolSchema.jsonSchema,
+      },
+    ]);
+    const target = {
+      id: 'demo-target',
+      title: 'Demo',
+      role: 'runtime' as const,
+      nativeSelectorSchema: nativeSelector,
+      actions: { observe: 'env.observe', deploy: 'env.deploy' },
+    };
+    const issues1: unknown[] = [];
+    validateDeploymentTargetContributionsV1({
+      deploymentTargets: [target as never],
+      actions: buildActions() as never,
+      resources: [],
+    }, { addIssue: (issue) => issues1.push(issue) } as never);
+    expect(issues1).toEqual([]);
+
+    // On a second admission with a freshly parsed selector of the same shape (e.g. repeated manifest check),
+    // expected role schemas must hit the normalized cache without re-running deploymentTargetRoleWithNativeSelectorV1
+    // or re-normalizing the composed expected schemas from scratch.
+    const clonedSelector = JSON.parse(JSON.stringify(nativeSelector));
+    const preparedActions = buildActions().map(a => ({
+      ...a,
+      inputSchema: schemaMod.normalizePluginJsonSchema(a.inputSchema),
+      resultSchema: schemaMod.normalizePluginJsonSchema(a.resultSchema),
+    }));
+    const spy = vi.spyOn(schemaMod, 'normalizePluginJsonSchema');
+    try {
+      const issues2: unknown[] = [];
+      validateDeploymentTargetContributionsV1({
+        deploymentTargets: [{ ...target, nativeSelectorSchema: clonedSelector } as never],
+        actions: preparedActions as never,
+        resources: [],
+      }, { addIssue: (issue) => issues2.push(issue) } as never);
+      expect(issues2).toEqual([]);
+      // Only: 1x nativeSelectorSchema + 2x action.inputSchema + 2x action.resultSchema + 2x constant resultSchema = 7 calls,
+      // NOT extra calls for composing + normalizing deploymentTargetRoleWithNativeSelectorV1 on every role.
+      expect(spy.mock.calls.length).toBeLessThanOrEqual(7);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

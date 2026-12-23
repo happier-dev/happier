@@ -8,17 +8,45 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ProtocolValueConstraintsSchema, type ProtocolValueConstraint } from '../actions/protocolValueConstraints.js';
 
+function allRecordSchemasClosed(record: Record<string, PluginJsonSchemaV2> | undefined): boolean {
+  if (!record) return true;
+  for (const key in record) {
+    if (Object.hasOwn(record, key) && !isRecursivelyClosedPluginJsonSchemaV2(record[key]!)) return false;
+  }
+  return true;
+}
+
+function allListSchemasClosed(list: readonly PluginJsonSchemaV2[] | undefined): boolean {
+  if (!list) return true;
+  for (let i = 0; i < list.length; i += 1) {
+    if (!isRecursivelyClosedPluginJsonSchemaV2(list[i]!)) return false;
+  }
+  return true;
+}
+
 /** Shared portable declaration rule: every object remains closed, including union arms. */
 export function isRecursivelyClosedPluginJsonSchemaV2(schema: PluginJsonSchemaV2): boolean {
   if ((schema.type === 'object' || schema.properties) && schema.additionalProperties !== false) return false;
-  return Object.values(schema.properties ?? {}).every(isRecursivelyClosedPluginJsonSchemaV2)
-    && Object.values(schema.definitions ?? {}).every(isRecursivelyClosedPluginJsonSchemaV2)
-    && Object.values(schema.$defs ?? {}).every(isRecursivelyClosedPluginJsonSchemaV2)
-    && (Array.isArray(schema.items) ? schema.items.every(isRecursivelyClosedPluginJsonSchemaV2)
-      : !schema.items || isRecursivelyClosedPluginJsonSchemaV2(schema.items))
-    && (typeof schema.additionalItems !== 'object' || isRecursivelyClosedPluginJsonSchemaV2(schema.additionalItems))
-    && (!schema.not || isRecursivelyClosedPluginJsonSchemaV2(schema.not))
-    && [...(schema.anyOf ?? []), ...(schema.oneOf ?? []), ...(schema.allOf ?? [])].every(isRecursivelyClosedPluginJsonSchemaV2);
+  if (!allRecordSchemasClosed(schema.properties)) return false;
+  if (!allRecordSchemasClosed(schema.definitions)) return false;
+  if (!allRecordSchemasClosed(schema.$defs)) return false;
+  const items = schema.items;
+  if (items !== undefined) {
+    if (Array.isArray(items)) {
+      if (!allListSchemasClosed(items)) return false;
+    } else if (!isRecursivelyClosedPluginJsonSchemaV2(items)) {
+      return false;
+    }
+  }
+  if (typeof schema.additionalItems === 'object' && schema.additionalItems !== null
+    && !isRecursivelyClosedPluginJsonSchemaV2(schema.additionalItems)) {
+    return false;
+  }
+  if (schema.not && !isRecursivelyClosedPluginJsonSchemaV2(schema.not)) return false;
+  if (!allListSchemasClosed(schema.anyOf)) return false;
+  if (!allListSchemasClosed(schema.oneOf)) return false;
+  if (!allListSchemasClosed(schema.allOf)) return false;
+  return true;
 }
 
 /**
