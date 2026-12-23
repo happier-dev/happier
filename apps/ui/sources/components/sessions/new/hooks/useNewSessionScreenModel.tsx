@@ -4907,6 +4907,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         inheritsPresetDirectory,
         permissionModeExplicit,
         modelSelectionForPersistence,
+        startDefaultsLeaveOpen: previewStart?.ok ? { agent: previewStart.provenance.target === 'account',
+            model: previewStart.provenance.model === 'none' } : undefined,
         transcriptStorageExplicit: hasUserSelectedTranscriptStorageRef.current,
         getRequestedPath: cloudUsesManagedDirectory ? undefined : getRequestedPath,
         selectedMachine,

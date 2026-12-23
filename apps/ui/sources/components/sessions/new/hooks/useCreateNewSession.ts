@@ -441,12 +441,18 @@ function readCurrentLaunchFailure(failure: NewSessionLaunchFailure | null,
     return failure.profile === profile || isLaunchProfileReviewCurrent(failure.profile, profile) ? failure : null;
 }
 
-/** A start profile, Role or Crew chooses the Agent when the Start is admitted. */
-function startDefaultsSupplyAgent(start: Readonly<{
+/** A start profile, Role or Crew fills in what the composer leaves out when the Start is admitted. */
+function startInheritsDefaults(start: Readonly<{
     selectedProfileId: string | null; authoringDraft?: SessionAuthoringDraft | null;
 }>): boolean {
     const choice = start.authoringDraft?.authoredAgentChoice?.kind;
     return Boolean(start.selectedProfileId) || choice === 'role' || choice === 'crew';
+}
+
+function startDefaultsSupplyAgent(start: Parameters<typeof startInheritsDefaults>[0] & Readonly<{
+    startDefaultsLeaveOpen?: Readonly<{ agent: boolean }>;
+}>): boolean {
+    return startInheritsDefaults(start) && !start.startDefaultsLeaveOpen?.agent;
 }
 
 export function useCreateNewSession(params: Readonly<{
@@ -460,6 +466,8 @@ export function useCreateNewSession(params: Readonly<{
     inheritsPresetDirectory?: boolean;
     permissionModeExplicit?: boolean;
     modelSelectionForPersistence?: SessionAuthoringDraft['modelSelection'];
+    /** What the start profile, Role or Crew doesn't choose: the last used one on screen starts instead. */
+    startDefaultsLeaveOpen?: Readonly<{ agent: boolean; model: boolean }>;
     transcriptStorageExplicit?: boolean;
     getRequestedPath?: () => string;
     selectedMachine: any;
@@ -1884,7 +1892,8 @@ export function useCreateNewSession(params: Readonly<{
                 return;
             }
 
-            const inheritsStartDefaults = startDefaultsSupplyAgent(current);
+            const inheritsStartDefaults = startInheritsDefaults(current);
+            const inheritsStartAgent = startDefaultsSupplyAgent(current);
             // This history stores local Machine IDs, so its Account Settings
             // scope must be the Home where those IDs were selected.
             // A private folder is never a recent folder: only a chosen one is remembered.
@@ -2119,7 +2128,7 @@ export function useCreateNewSession(params: Readonly<{
                 initialTriggers: current.authoringDraft?.initialTriggers,
                 prompt: normalizedSessionPrompt,
                 displayText: normalizedSessionPrompt,
-                agentTarget: poolSuppliesLaunchRoute || inheritsStartDefaults
+                agentTarget: poolSuppliesLaunchRoute || inheritsStartAgent
                     ? current.authoringDraft?.agentTarget ?? null : agentTarget,
                 transcriptStorage: current.transcriptStorage ?? null,
                 profileId: current.selectedProfileId ?? '',
@@ -2273,7 +2282,7 @@ export function useCreateNewSession(params: Readonly<{
                 : displayedInitialInput;
 
             if (shouldSpawnForNewSessionLaunchAttempt(launchAttempt)) {
-                if (!agentTarget && !poolSuppliesLaunchRoute && !inheritsStartDefaults) {
+                if (!agentTarget && !poolSuppliesLaunchRoute && !inheritsStartAgent) {
                     launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
                         phase: 'spawning',
                         error: Object.assign(new Error(t('newSession.agentUnavailable')), { code: 'agent_unavailable' }),
@@ -2292,7 +2301,9 @@ export function useCreateNewSession(params: Readonly<{
                             directory: current.inheritsPresetDirectory !== true,
                             permission: current.permissionModeExplicit === true,
                             transcriptStorage: current.transcriptStorageExplicit === true,
-                            modelSelection: current.modelSelectionForPersistence,
+                            modelSelection: current.modelSelectionForPersistence === undefined
+                                && current.startDefaultsLeaveOpen?.model && !poolSuppliesLaunchRoute
+                                ? spawnModelSelection ?? undefined : current.modelSelectionForPersistence,
                         } } : {}),
                         authoredConnectedServices: current.authoredConnectedServices,
                         selectedDirectoryPath: effectiveSelectedPath,
