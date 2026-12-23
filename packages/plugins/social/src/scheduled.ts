@@ -700,7 +700,9 @@ async function countScheduledAttention(campaign: string | undefined, context: Pl
         cursor = page.nextCursor ?? undefined;
     } while (cursor);
     if (unfinishedByAutomation.size > 0) {
-        const projection = await services.actions.execute('workflow.trigger.list', { scope: 'account_inline' }, { signal });
+        const projection = await services.actions.execute('workflow.trigger.list', {
+            scope: 'account_inline', automationIds: [...unfinishedByAutomation.keys()],
+        }, { signal });
         if (!('sets' in projection)) return projection;
         for (const set of projection.sets) {
             if (set.enabled && set.missedSchedules?.length) needYou += unfinishedByAutomation.get(set.automationId) ?? 0;
@@ -722,8 +724,9 @@ export async function listScheduled({ cursor, campaign, summary, calendar }: {
     if (isPluginActionApprovalRequestCreated(page)) return page;
     const { rows: publications, nextCursor } = page;
     const rows = campaign === undefined ? publications : publications.filter(({ value }) => value.campaign === campaign);
-    const projection = !calendar && rows.some(({ value }) => value.automationId !== null)
-        ? await services.actions.execute('workflow.trigger.list', { scope: 'account_inline' }, { signal }) : { sets: [] };
+    const automationIds = calendar ? [] : [...new Set(rows.flatMap(({ value }) => value.automationId ?? []))];
+    const projection = automationIds.length > 0
+        ? await services.actions.execute('workflow.trigger.list', { scope: 'account_inline', automationIds }, { signal }) : { sets: [] };
     if (!('sets' in projection)) return projection;
     const automations = new Map(projection.sets.map(set => [set.automationId, set]));
     const items = rows.map(({ value, revision }) => ({

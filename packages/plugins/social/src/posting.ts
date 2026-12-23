@@ -338,7 +338,8 @@ async function siteVisits(
 /** Site visits of several saved posts, with one Analytics read for each Site they link to. */
 export async function readPostSiteVisits(rows: readonly SavedPostValue[], context: PluginInvocationContext) {
     const posts = rows.map(row => ({ id: row.id, post: attributedPost(row, context.invokedAtMs) }));
-    const bySite = Map.groupBy(posts.flatMap(({ post }) => post ?? []), post => post.siteId);
+    const bySite = new Map<string, NonNullable<(typeof posts)[number]['post']>[]>();
+    for (const { post } of posts) if (post) bySite.set(post.siteId, [...bySite.get(post.siteId) ?? [], post]);
     const visits = new Map(await Promise.all([...bySite].map(async ([siteId, group]) =>
         [siteId, await readSiteVisits(siteId, group, context)] as const)));
     return new Map<string, SiteVisits>(posts.map(({ id, post }) =>

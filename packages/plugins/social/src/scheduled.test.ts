@@ -1773,7 +1773,9 @@ describe('Social scheduled publication', () => {
                 { id: first.scheduledPostId, automation: { automationId: first.automationId } },
             ],
         });
-        expect(fixture.trigger.mock.calls.map(([id, input]) => [id, input])).toEqual([['workflow.trigger.list', { scope: 'account_inline' }]]);
+        expect(fixture.trigger.mock.calls.map(([id, input]) => [id, input])).toEqual([['workflow.trigger.list', {
+            scope: 'account_inline', automationIds: [second.automationId, first.automationId],
+        }]]);
     });
 
     it('surfaces disappeared scheduled files before provider mutations', async () => {

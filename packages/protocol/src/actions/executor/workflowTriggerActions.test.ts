@@ -4889,6 +4889,31 @@ describe('workflow trigger Automation composition', () => {
     expect(inputs).toEqual([{ workflowDefinitionId: workflow }, { scope: 'account_inline' },
       { scopeSessionId: 'session-one' }, { workflowDefinitionId: workflow }]);
   });
+  it('reads only selected Automation IDs for an inline list and retains inline eligibility', async () => {
+    const f = fixture();
+    const selected = await f.actions.add({ target: { kind: 'inline', definition }, project, trigger });
+    const saved = await f.actions.add({ workflow, project, trigger });
+    const unrelated = { ...f.rows.get(selected.set.automationId)!, id: 'unrelated-inline' };
+    f.rows.set(unrelated.id, unrelated);
+    const listDetails = vi.fn(async (input) => {
+      const query = AutomationDefinitionDetailsRequestSchema.parse({ ...input, details: true });
+      return AutomationDefinitionDetailsResponseSchema.parse({
+        automations: [...f.rows.values()].filter(row => query.automationIds?.includes(row.id)), nextCursor: null,
+      });
+    });
+    const actions = createWorkflowTriggerActions({ ...f.deps, automations: { ...f.deps.automations, listDetails } });
+    const automationIds = [selected.set.automationId, saved.set.automationId];
+    const exact = WorkflowTriggerListRequestV1Schema.safeParse({ scope: 'account_inline', automationIds });
+    expect(exact.success).toBe(true);
+    if (!exact.success) return;
+    expect((await actions.list(exact.data)).sets.map(set => set.automationId)).toEqual([selected.set.automationId]);
+    expect(listDetails.mock.calls).toEqual([[{ automationIds }]]);
+
+    listDetails.mockClear();
+    const empty = WorkflowTriggerListRequestV1Schema.parse({ scope: 'account_inline', automationIds: [] });
+    expect(await actions.list(empty)).toEqual({ sets: [] });
+    expect(listDetails).not.toHaveBeenCalled();
+  });
   it.each(['plain', 'e2ee'] as const)('loads only unavailable saved Account trigger bodies for Library cleanup (%s)', async mode => {
     const f = fixture();
     const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'

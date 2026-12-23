@@ -8,7 +8,7 @@ import type {
   AutomationDefinitionDetailsResponse, AutomationTriggerEventDeclarationsRequest, AutomationTriggerEventDeclarationsResponse,
   AutomationDefinitionReconcileRequest, AutomationTriggerReconcileExistingItem, AutomationDefinitionListRequest, AutomationDeleteResponse,
 } from '../../automations/automationApiV3.js';
-import { AutomationV3RunMutationResponseSchema, type AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
+import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationV3RunMutationResponseSchema, type AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
 import { validateAutomationActionOccurrenceFilterV1 } from '../../automations/automationActionOccurrenceV1.js';
 import { isDeploymentReceiptChangedEventV1, isDeploymentReceiptEventSourceV1, readDeploymentPreviewReceiptTemplateV1,
@@ -461,6 +461,15 @@ async function automationRows<T>(readPage: (input: Readonly<Partial<AutomationDe
     rows.push(...page.automations);
     cursor = page.nextCursor ?? undefined;
   } while (cursor);
+  return rows;
+}
+
+async function selectedAutomationRows(readPage: WorkflowTriggerAutomationOperations['listDetails'], automationIds: readonly string[]) {
+  const rows: AutomationDefinitionDetail[] = [];
+  for (let offset = 0; offset < automationIds.length; offset += AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS) {
+    rows.push(...await automationRows(readPage, {
+      automationIds: automationIds.slice(offset, offset + AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS) }));
+  }
   return rows;
 }
 
@@ -1743,7 +1752,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const deploymentBackupEnvironment = 'deploymentBackupEnvironment' in input ? input.deploymentBackupEnvironment : null;
       const all = deploymentBackup !== null || deploymentBackupEnvironment !== null || managedTarget !== null
         || ('scope' in input && input.scope === 'account_all');
-      const rows = await automationRows(deps.automations.listDetails, managedTarget
+      const rows = 'automationIds' in input ? await selectedAutomationRows(deps.automations.listDetails, input.automationIds)
+        : await automationRows(deps.automations.listDetails, managedTarget
         ? { managedTarget, includeUnindexedManagedTargets: true } : all ? {} : 'workflow' in input
           ? { workflowDefinitionId: input.workflow } : { scope: 'account_inline' });
       const selectedRows = all ? rows : 'workflow' in input

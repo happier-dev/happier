@@ -270,6 +270,8 @@ export const WorkflowTriggerListRequestV1Schema = lazyZodSchema(() => z.union([
     AutomationEnvironmentHealthCheckSelectionV1Schema,
   ]) }),
   z.strictObject({ scope: z.enum(['account_inline', 'account_all', 'account_source_unavailable']) }),
+  /** Only these inline sets, so a caller that knows its Automations need not open every inline set. */
+  z.strictObject({ scope: z.literal('account_inline'), automationIds: z.array(asProtocolZod(AutomationIdV1Schema)) }),
   z.strictObject({ lifetimeSession: z.pick(WorkflowTriggerLifetimeSessionV1Schema, { sessionId: true }) }),
   z.strictObject({ lifetimeSession: z.pick(WorkflowTriggerLifetimeSessionV1Schema, { sessionId: true }), automationId: asProtocolZod(AutomationIdV1Schema) }),
   z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema), review: z.literal(true) }),
