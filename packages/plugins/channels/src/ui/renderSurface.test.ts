@@ -11067,6 +11067,8 @@ describe('Channels collapsed row identity', () => {
     const viewport = { top: 0, bottom: 390 };
     const sessionReads: string[] = [];
     let reply = 'Initial reply';
+    const changedRowReplyAt = 1000;
+    const otherRowReplyAt = 2000;
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'phone-index-window', mountNonce: 'phone-index-window' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
@@ -11091,7 +11093,8 @@ describe('Channels collapsed row identity', () => {
           return {
             sessionId, lifecycle: 'active', runtime: 'idle', operational: 'none', pendingPermissions: [],
             workStatus: { state: 'waiting', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Idle' },
-            latestActivity: { kind: 'ready', text: sessionId === 'session-window-000' ? reply : 'Other reply', createdAt: 1000 },
+            latestActivity: { kind: 'ready', text: sessionId === 'session-window-000' ? reply : 'Other reply',
+              createdAt: sessionId === 'session-window-000' ? changedRowReplyAt : otherRowReplyAt },
           };
         },
       },
@@ -11106,8 +11109,23 @@ describe('Channels collapsed row identity', () => {
       expect(document.querySelector('[data-testid="channels-page-row-binding-window-045"]')).toBeNull();
       reply = 'Updated reply';
       sessionReads.length = 0;
-      await act(async () => { fixture.invalidateSession('session-window-000', `sha256:${'a'.repeat(64)}`); });
-      await vi.waitFor(async () => { expect((await firstRow()).text).toContain('Updated reply'); });
+      const formattedReplyTimes: number[] = [];
+      const readFormat = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, 'format')!.get!;
+      const formatSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'format', 'get').mockImplementation(function (this: Intl.DateTimeFormat) {
+        const format = readFormat.call(this) as Intl.DateTimeFormat['format'];
+        return (value) => {
+          if (value instanceof Date) formattedReplyTimes.push(value.getTime());
+          return format(value);
+        };
+      });
+      try {
+        await act(async () => { fixture.invalidateSession('session-window-000', `sha256:${'a'.repeat(64)}`); });
+        await vi.waitFor(async () => { expect((await firstRow()).text).toContain('Updated reply'); });
+        expect(formattedReplyTimes).toContain(changedRowReplyAt);
+        expect(formattedReplyTimes).not.toContain(otherRowReplyAt);
+      } finally {
+        formatSpy.mockRestore();
+      }
       expect(sessionReads).toEqual(['session-window-000']);
       expect(document.querySelector('[data-testid="channels-page-bots"]')).not.toBeNull();
     } finally {

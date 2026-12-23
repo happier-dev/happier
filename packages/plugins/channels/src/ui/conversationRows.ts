@@ -1125,11 +1125,12 @@ export function useConversationSessionStates(bindings: readonly ChannelsBinding[
   return useSessionStates(ids, { select: selectChannelsConversationSessionState }).sessions;
 }
 
-type MountedConversationSessionState = ReturnType<typeof useConversationSessionStates> extends ReadonlyMap<string, infer T> ? T : never;
+type MountedConversationSessionState = SessionStateReadV1<ChannelsConversationSessionState>;
 
 type MountedConversationSessionsContextValue = Readonly<{
-  sessions: ReadonlyMap<string, MountedConversationSessionState>;
   acquire: (sessionId: string) => () => void;
+  getSession: (sessionId: string) => MountedConversationSessionState | undefined;
+  subscribeSession: (sessionId: string, listener: () => void) => () => void;
 }>;
 
 const MountedConversationSessionsContext = React.createContext<MountedConversationSessionsContextValue | null>(null);
@@ -1137,12 +1138,15 @@ const MountedConversationSessionsContext = React.createContext<MountedConversati
 /**
  * Batches Session state reads across all currently mounted rows of a
  * virtualized conversation list into one `useSessionStates` hook without
- * subscribing to off-screen rows.
+ * subscribing to off-screen rows. Only the rows following a changed Session
+ * consume its new snapshot.
  */
 export function MountedConversationSessionsProvider(
   props: Readonly<{ children: React.ReactNode }>,
 ): React.ReactElement {
   const countsRef = React.useRef(new Map<string, number>());
+  const sessionsRef = React.useRef<ReadonlyMap<string, MountedConversationSessionState> | undefined>(undefined);
+  const listenersRef = React.useRef(new Map<string, Set<() => void>>());
   const [sessionIds, setSessionIds] = React.useState<readonly string[]>([]);
   const acquire = React.useCallback((sessionId: string) => {
     const counts = countsRef.current;
@@ -1160,7 +1164,26 @@ export function MountedConversationSessionsProvider(
     };
   }, []);
   const sessions = useSessionStates(sessionIds, { select: selectChannelsConversationSessionState }).sessions;
-  const value = React.useMemo(() => ({ sessions, acquire }), [acquire, sessions]);
+  React.useLayoutEffect(() => {
+    const previous = sessionsRef.current;
+    sessionsRef.current = sessions;
+    for (const [sessionId, listeners] of listenersRef.current) {
+      if (previous?.get(sessionId) === sessions.get(sessionId)) continue;
+      for (const listener of [...listeners]) listener();
+    }
+  }, [sessions]);
+  const getSession = React.useCallback((sessionId: string) => sessionsRef.current?.get(sessionId), []);
+  const subscribeSession = React.useCallback((sessionId: string, listener: () => void) => {
+    const bySession = listenersRef.current;
+    const listeners = bySession.get(sessionId) ?? new Set<() => void>();
+    listeners.add(listener);
+    bySession.set(sessionId, listeners);
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0) bySession.delete(sessionId);
+    };
+  }, []);
+  const value = React.useMemo(() => ({ acquire, getSession, subscribeSession }), [acquire, getSession, subscribeSession]);
   return React.createElement(MountedConversationSessionsContext.Provider, { value }, props.children);
 }
 
@@ -1173,7 +1196,13 @@ export function useMountedConversationSessionState(
     if (acquire === undefined || sessionId === undefined) return;
     return acquire(sessionId);
   }, [acquire, sessionId]);
-  return sessionId === undefined ? undefined : ctx?.sessions.get(sessionId);
+  const subscribe = React.useCallback((listener: () => void) => (
+    ctx === null || sessionId === undefined ? () => undefined : ctx.subscribeSession(sessionId, listener)
+  ), [ctx, sessionId]);
+  const getSnapshot = React.useCallback(() => (
+    sessionId === undefined ? undefined : ctx?.getSession(sessionId)
+  ), [ctx, sessionId]);
+  return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 /**
