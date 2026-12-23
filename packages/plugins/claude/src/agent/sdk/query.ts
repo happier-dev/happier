@@ -486,11 +486,12 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         throw error;
     }
 
+    /** Without `cancel_queued` Claude goes on by itself with a message it had taken but not yet read. */
     async interrupt(): Promise<void> {
         const handle = this.handle ?? await this.handlePromise;
         await this.writeRecordOrThrow(handle.client, {
             type: 'control_request',
-            request: { subtype: 'interrupt' },
+            request: { subtype: 'interrupt', cancel_queued: true },
         });
     }
 

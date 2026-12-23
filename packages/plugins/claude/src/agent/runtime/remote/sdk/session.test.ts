@@ -255,6 +255,27 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     });
   });
 
+  it('leaves a message that Stop cancelled before Claude read it for the person to send again', async () => {
+    const exec = createSdkExecFixture({ acknowledgePrompts: false });
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {},
+      happierSessionId: 'sdk-stop-unread', permissionMode: 'default' });
+    const userIds = () => exec.written.flatMap(record => record && typeof record === 'object' && Reflect.get(record, 'type') === 'user'
+      ? [Reflect.get(record, 'uuid') as string] : []);
+    try {
+      operations.beginProviderTurn('stopped-turn');
+      const first = operations.sendProviderTurnPrompt('work');
+      await vi.waitFor(() => expect(userIds()).toHaveLength(1));
+      await exec.emit({ type: 'command_lifecycle', command_uuid: userIds()[0], state: 'started', session_id: 'native' });
+      await expect(first).resolves.toEqual({ kind: 'accepted' });
+      const followUp = operations.steerProviderTurn('also this');
+      await vi.waitFor(() => expect(userIds()).toHaveLength(2));
+      await operations.cancelProviderTurn('stopped-turn');
+      await exec.emit({ type: 'command_lifecycle', command_uuid: userIds()[1], state: 'cancelled', session_id: 'native' });
+      await expect(followUp).resolves.toMatchObject({ kind: 'rejected_before_effect', retryable: false });
+    } finally { await operations.disposeProviderSession(); }
+  });
+
   it('reserves SDK host prompts before native transcript replay can publish them as user facts', async () => {
     const exec = createSdkExecFixture();
     let releaseReservation!: () => void;

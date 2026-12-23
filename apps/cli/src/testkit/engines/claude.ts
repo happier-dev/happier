@@ -10,8 +10,8 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { fillRecording } from './recordings/fill';
 import type { VendorPrompt, WithSimulatedEngine } from './types';
 
-type WireRecord = Readonly<{ type?: string; request_id?: string; message?: { content?: unknown };
-  request?: { subtype?: string }; response?: { request_id?: string; response?: { behavior?: string; updatedPermissions?: readonly unknown[] } } }>;
+type WireRecord = Readonly<{ type?: string; request_id?: string; uuid?: string; message?: { content?: unknown };
+  request?: { subtype?: string; cancel_queued?: boolean }; response?: { request_id?: string; response?: { behavior?: string; updatedPermissions?: readonly unknown[] } } }>;
 
 const flag = (args: readonly string[], name: string) => {
   const at = args.findIndex(arg => arg === name || arg.startsWith(`${name}=`));
@@ -32,6 +32,8 @@ export const withClaudeEngine: WithSimulatedEngine = run => withTempDir('happier
   let answerLost = false;
   const prompts: VendorPrompt[] = [];
   const steers: string[] = [];
+  /** Messages Claude has taken but not yet read; it reads them at the next tool boundary or the end of the turn. */
+  let unread: { uuid: string | undefined; text: string }[] = [];
   let stops = 0;
   let running = 0;
   const owners = createSessionHostServiceOwners();
@@ -50,13 +52,14 @@ export const withClaudeEngine: WithSimulatedEngine = run => withTempDir('happier
   };
   const result = (extra: object) => {
     turnRunning = false;
+    unread = [];
     return sdk.emit({ type: 'result', uuid: randomUUID(), subtype: 'success', is_error: false, session_id: sessionId, result: '', ...extra });
   };
   const base = createDetachedClaudeExec(sdk, async value => {
     const record = value as WireRecord;
     if (record.type === 'user') {
       const text = readText(record.message?.content);
-      if (turnRunning) { steers.push(text); return; }
+      if (turnRunning) { steers.push(text); unread.push({ uuid: record.uuid, text }); return; }
       turnRunning = true;
       if (refusal !== null) { void sdk.exitWith({ exitCode: 1, signal: null, stderr: refusal }); return; }
       // The hooks answer over the same stdio, so the vendor does not hold its input for them.
@@ -68,8 +71,18 @@ export const withClaudeEngine: WithSimulatedEngine = run => withTempDir('happier
       })();
     } else if (record.type === 'control_request' && record.request?.subtype === 'interrupt') {
       stops += 1;
+      const held = unread;
+      unread = [];
+      if (record.request.cancel_queued) for (const { uuid } of held) {
+        await sdk.emit({ type: 'command_lifecycle', command_uuid: uuid, state: 'cancelled', session_id: sessionId });
+      }
       await sdk.emit({ type: 'control_response', response: { subtype: 'success', request_id: record.request_id, response: {} } });
       await result({ subtype: 'error_during_execution', is_error: true });
+      // Claude Code 2.1.353 goes on by itself with what it has not read yet, unless the Stop cancels that too.
+      if (!record.request.cancel_queued && held.length) {
+        turnRunning = true;
+        prompts.push({ text: held.map(({ text }) => text).join('\n'), model: flag(args, '--model'), effort: flag(args, '--effort'), conversation: sessionId, resumed: flag(args, '--resume') });
+      }
     }
   });
   const exec = { ...base, clients: { ...base.clients, spawn: (async (request: { launch: { args?: readonly string[] } }) => {

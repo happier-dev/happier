@@ -362,7 +362,8 @@ function projectPromptTransportOutcome(outcome: ClaudeSdkPromptTransportOutcome)
     const failureCause = projectSessionRuntimeFailureCause(outcome.error, startupFailure ? 'client_start' : 'turn_start', 'agent.turn');
     return startupFailure?.code === CLAUDE_RESUME_STATE_MISSING_CODE
         ? { kind: 'rejected_before_effect', reason, ...startupFailure, failureCause }
-        : { kind: outcome.kind, reason, ...startupFailure, failureCause };
+        : { kind: outcome.kind, reason, ...startupFailure, failureCause,
+            ...(outcome.kind === 'rejected_before_effect' && outcome.retryable === false ? { retryable: false } : {}) };
 }
 
 function sanitizeProviderErrorPreview(value: unknown): string | null {

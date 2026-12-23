@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { computeSessionConfigOptionControlsFromOverride, resolveSessionConfigOptionOverridesFromMetadata } from '@happier-dev/agents';
 import { CLAUDE_CODE_STATIC_MODELS } from '../../../../../packages/plugins/claude/src/provider/catalog';
-import { openSession } from './host';
+import { openSession, startRun } from './host';
 import { withClaudeEngine } from './claude';
 import recording from './recordings/claude.json';
 import { describeEngine } from './engineContract';
@@ -29,6 +29,28 @@ it('shows the applied effort from a running Session until a later choice takes e
       expect(readEffortControl()).toMatchObject({ option: { currentValue: 'high' }, requestedValue: 'low', isPending: true });
     } finally {
       await engine.vendor.finishTurn();
+      await conversation.dispose();
+    }
+  });
+});
+
+it.each([['Session', openSession], ['background Run', startRun]] as const)('does not go on with an unread message after Stop, as a %s', async (_surface, start) => {
+  await withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const conversation = await start(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(conversation.working).toBe(true));
+      const followUp = conversation.sendWhileBusy('Also this', 'add to turn').catch(() => undefined);
+      await vi.waitFor(() => expect(vendor.steers).toHaveLength(1));
+      await conversation.stop();
+      expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
+      await followUp;
+      // The conversation stays usable, and its next turn is the one the person asks for.
+      await conversation.send('Next message');
+      await vi.waitFor(() => expect(vendor.prompts.at(-1)!.text).toContain('Next message'));
+      expect(vendor.prompts.some(prompt => prompt.text.includes('Also this'))).toBe(false);
+    } finally {
       await conversation.dispose();
     }
   });

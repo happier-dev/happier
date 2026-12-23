@@ -2,7 +2,7 @@ import type { SDKMessage } from './types.js';
 
 export type ClaudeSdkPromptTransportOutcome =
     | Readonly<{ kind: 'accepted' }>
-    | Readonly<{ kind: 'rejected_before_effect'; error: Error }>
+    | Readonly<{ kind: 'rejected_before_effect'; error: Error; retryable?: false }>
     | Readonly<{ kind: 'effect_may_have_occurred'; error: Error }>;
 
 function readResultUserMessageUuids(message: SDKMessage): readonly string[] {
@@ -73,6 +73,15 @@ export function createClaudePromptSettlementTracker() {
             if (message.type === 'command_lifecycle' && message.state === 'started'
                 && typeof message.command_uuid === 'string') {
                 settleSubmission(message.command_uuid, { kind: 'accepted' });
+            } else if (message.type === 'command_lifecycle' && message.state === 'cancelled'
+                && typeof message.command_uuid === 'string') {
+                // Only a message Claude never read is still waiting for its acknowledgement here.
+                settleSubmission(message.command_uuid, {
+                    kind: 'rejected_before_effect',
+                    error: new Error('Claude was stopped before it read this message.'),
+                    // The person stopped it, so only the person sends it again.
+                    retryable: false,
+                });
             } else if (message.type === 'user' && typeof message.uuid === 'string') {
                 settleSubmission(message.uuid, { kind: 'accepted' });
             } else {

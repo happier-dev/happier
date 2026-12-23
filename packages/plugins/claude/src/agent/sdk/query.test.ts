@@ -133,6 +133,24 @@ describe('Claude plugin SDK query', () => {
         } finally { await running.dispose(); }
     });
 
+    it('reports a message that Stop cancelled before Claude read it as not delivered, and leaves a read one accepted', async () => {
+        const { ctx, stream } = createContextFixture();
+        const running = query(ctx, { prompt: prompt() });
+        try {
+            const cancelled = (uuid: string) => stream.emit({ type: 'command_lifecycle', command_uuid: uuid, state: 'cancelled', session_id: 'native-1' });
+            const read = running.sendUserMessage('already read', 'read-input');
+            await vi.waitFor(() => expect(stream.written).toContainEqual(expect.objectContaining({ uuid: 'read-input' })));
+            await stream.emit({ type: 'command_lifecycle', command_uuid: 'read-input', state: 'started', session_id: 'native-1' });
+            const unread = running.sendUserMessage('not read yet', 'unread-input');
+            await vi.waitFor(() => expect(stream.written).toContainEqual(expect.objectContaining({ uuid: 'unread-input' })));
+            await running.interrupt();
+            await cancelled('read-input');
+            await cancelled('unread-input');
+            await expect(read).resolves.toEqual({ kind: 'accepted' });
+            await expect(unread).resolves.toMatchObject({ kind: 'rejected_before_effect', retryable: false });
+        } finally { await running.dispose(); }
+    });
+
     it('blocks native generation and fails the query when pre-generation publication fails', async () => {
         const { ctx, stream } = createContextFixture();
         const failure = Object.assign(new Error('private Home endpoint and credential fixture'), { code: 'provider_operation_not_current' });
@@ -246,7 +264,7 @@ describe('Claude plugin SDK query', () => {
         const running = query(ctx, { prompt: prompt(), options: { onSessionHook: async () => {} } });
         await vi.waitFor(() => expect(stream.written[0]).toMatchObject({ type: 'control_request' }));
         await running.interrupt();
-        expect(stream.written).toContainEqual({ type: 'control_request', request: { subtype: 'interrupt' } });
+        expect(stream.written).toContainEqual({ type: 'control_request', request: { subtype: 'interrupt', cancel_queued: true } });
         await running.dispose();
         expect(dispose).toHaveBeenCalledOnce();
         expect(stream.written).not.toContainEqual(expect.objectContaining({ type: 'user' }));
