@@ -5,7 +5,6 @@ import { renderScreen } from '@/dev/testkit';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
 import { createNewSessionWizardTestProps } from './newSessionWizardTestFixtures';
-import { english } from '@/text/translations/teamsTranslations.shared';
 
 installNewSessionComponentsCommonModuleMocks({
     reactNative: async () => {
@@ -18,10 +17,13 @@ installNewSessionComponentsCommonModuleMocks({
 });
 const runtime = installSessionPaneRuntimeTestHarness();
 
+// Loaded with the file, so a cold compile isn't charged to the first case.
+const { NewSessionWizard } = await import('./NewSessionWizard');
+
 describe('NewSessionWizard real keyboard scaffold', () => {
     it.each(['team', 'group'] as const)('attributes a fresh member permission default to its %s source', async source => {
-        const { NewSessionWizard } = await import('./NewSessionWizard');
         const { useNewSessionPermissionModeState } = await import('../hooks/screenModel/useNewSessionPermissionModeState');
+        const { describeInheritedDefaultSource } = await import('@/components/settings/teams/defaults/inheritedDefaultSourceLabel');
         const { ManagedDefaultsV1Schema } = await import('@happier-dev/protocol/teams/managedDefaults');
         const values = { permissionModeByAgentTargetKey: { 'agent:happier.agent.claude/claude': 'read-only' } };
         function MemberSession() {
@@ -36,15 +38,15 @@ describe('NewSessionWizard real keyboard scaffold', () => {
             });
             const props = createNewSessionWizardTestProps();
             props.machine.serverId = runtime.serverId;
-            return <NewSessionWizard {...props} agent={{ ...props.agent, ...permission }} popoverBoundaryRef={{ current: null }} />;
+            return <NewSessionWizard {...props} agent={{ ...props.agent, ...permission,
+                permissionModeAttribution: describeInheritedDefaultSource(permission.permissionModeSource) }} popoverBoundaryRef={{ current: null }} />;
         }
         const screen = await renderScreen(<runtime.Wrapper><MemberSession /></runtime.Wrapper>);
-        expect(screen.getTextContent()).toContain(english.teams.settings.memberDefaults[
-            source === 'team' ? 'teamDefault' : 'groupDefault']);
+        expect(screen.getTextContent()).toContain(source === 'team'
+            ? 'teams.settings.memberDefaults.teamDefault' : 'teams.settings.memberDefaults.groupDefault');
     });
 
     it('renders through the shared scaffold and caps the real AgentInput panel to the native viewport', async () => {
-        const { NewSessionWizard } = await import('./NewSessionWizard');
         const { AgentInput } = await import('@/components/sessions/agentInput');
         const { ComposerKeyboardScaffold } = await import('@/components/sessions/keyboardAvoidance');
         const props = createNewSessionWizardTestProps();
@@ -62,7 +64,6 @@ describe('NewSessionWizard real keyboard scaffold', () => {
     });
 
     it('shows the selected-agent setup blocker supplied by the canonical composer without duplicate banners', async () => {
-        const { NewSessionWizard } = await import('./NewSessionWizard');
         const props = createNewSessionWizardTestProps();
         props.machine.serverId = runtime.serverId;
         props.agent.cliAvailability = { ...props.agent.cliAvailability, available: { codex: false } };
