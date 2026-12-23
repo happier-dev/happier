@@ -162,6 +162,7 @@ import { createHostApprovalOriginCurrentness } from '@/session/actions/approvals
 import { buildWorkflowActionContext, resolveWorkflowSessionConversation, createWorkflowAcceptedAuthorizationCurrentness } from './daemonRuntime';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { DiscussionAgentPostResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 
 const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
 const accountId = 'account-1';
@@ -1101,7 +1102,7 @@ function productionExecution(
     serverId: 'server-1',
 
     machineAdmissionTransport: vi.fn(async () => ({ status: 'accepted' as const, localId: 'local-1' })),
-    resolveExistingSessionConversation: async () => ({ sessionId: 'session-1', machineId, directory: '/repo' }),
+    resolveExistingSessionConversation: async ({ sessionId }) => ({ sessionId, machineId, directory: '/repo' }),
     ...(sessionInput ? { sessionInput } : {}),
     detachedRun: {
       actionExecutor: actionExecutor as never,
@@ -1615,7 +1616,7 @@ describe('production workflow coordinator', () => {
     });
     try {
       // The actual coordinator reaches the machine input boundary before time advances.
-      await new Promise<void>(resolve => setImmediate(resolve));
+      for (let turn = 0; turn < 500 && !nativeEntered; turn += 1) await new Promise<void>(resolve => setImmediate(resolve));
       expect(nativeEntered).toBe(true);
       if (scenario !== 'healthy') {
         await vi.advanceTimersByTimeAsync(polling.leaseDurationMs);
@@ -1773,6 +1774,20 @@ describe('production workflow coordinator', () => {
       discussion: NonNullable<Parameters<NonNullable<WorkflowProductionExecutionDeps['sessionInput']>['enqueue']>[0]['discussionAddressing']> }>();
     const parents: string[] = [];
     const pendingC2 = new Set(concurrentRound ? ['session-2'] : scenario === 'round_native_no_outcome' || reclaimedPublished ? ['session-1'] : []);
+    const materializedInputs = new Set<string>();
+    const settleOriginalReply = (sessionId: string, localId: string) => {
+      if (!pendingC2.delete(sessionId)) return;
+      if (reclaimedPublished) {
+        // C3 committed the answer while attempt 1 was observing native
+        // completion; its lease expires before any terminal Workflow fact.
+        publishedInputs.set(localId, 'published-answer');
+        committedPosts.set(deriveSessionMessageReplyReturnLocalIdV1({ sessionId, localId, acceptedTurnId: 'accepted-turn' }), 'published-answer');
+        expiredClaim.abort(new Error('automation_claim_lease_expired'));
+      }
+      for (const socket of observationConnections.get(sessionId) ?? []) {
+        socket.trigger('ephemeral', { type: 'session-message-reply-pending-v1', v: 1, sessionId, requestLocalId: localId });
+      }
+    };
     const observedNative = new Set<string>();
     const observationConnections = new Map<string, ReturnType<typeof createApiSessionSocketStub>[]>();
     observationSockets.connect.mockImplementation(({ sessionId }: { sessionId: string }) => {
@@ -1793,6 +1808,11 @@ describe('production workflow coordinator', () => {
       if (url.includes('/by-local-id/') && url.endsWith('/reply')) {
         const localId = decodeURIComponent(/\/by-local-id\/([^/]+)\/reply$/.exec(url)![1]!);
         const admitted = admittedInputs.get(localId)!;
+        // An input's materialization and its original-reply C2 settlement are separate
+        // committed facts. Settle it, with its canonical custody wake, while the observer waits for the reply.
+        if (materializedInputs.has(localId) && pendingC2.has(admitted.discussion.participantSessionId)) {
+          setImmediate(() => settleOriginalReply(admitted.discussion.participantSessionId, localId));
+        }
         const publicationId = publishedInputs.get(localId) ?? (scenario === 'round_already_returned'
           && observedNative.has(admitted.discussion.participantSessionId) ? 'published-answer' : undefined);
         return { status: 200, data: { v: 1, status: 'available', progress: {
@@ -1819,25 +1839,16 @@ describe('production workflow coordinator', () => {
           workflowInvocation: { runId, invocationRecordId: source.workflow.invocationRecordId },
           transcriptAnchors: { startUserMessageSeq: 1, userMessageSeqs: [1], finalAssistantMessageSeq: 2 },
         }] } };
-        if (url.includes('/by-local-id/')) return { status: 200, data: { message: input } };
+        if (url.includes('/by-local-id/')) {
+          materializedInputs.add(localId);
+          return { status: 200, data: { message: input } };
+        }
         const answer = { id: 'exact-result', seq: 2, createdAt: 2, updatedAt: 2, content: { t: 'plain',
           v: buildAcpAgentMessageEnvelope({ provider: 'external-agent', body: { type: 'message', message: 'answer' },
             meta: { runtimeTurnId: 'accepted-turn', runtimeEventKind: 'transcript-message-committed' } }) } };
-        // Native completion and original-input C2 settlement are separate
-        // committed facts. Deliver the canonical custody wake during this read.
-        if (pendingC2.delete(sessionId)) {
-          if (reclaimedPublished) {
-            // C3 committed the answer while attempt 1 was observing native
-            // completion; its lease expires before any terminal Workflow fact.
-            publishedInputs.set(localId, 'published-answer');
-            committedPosts.set(deriveSessionMessageReplyReturnLocalIdV1({ sessionId, localId, acceptedTurnId: 'accepted-turn' }), 'published-answer');
-            expiredClaim.abort(new Error('automation_claim_lease_expired'));
-          }
-          for (const socket of observationConnections.get(sessionId) ?? []) {
-            socket.trigger('ephemeral', { type: 'session-message-reply-pending-v1', v: 1, sessionId, requestLocalId: localId });
-          }
-        }
-        return { status: 200, data: { hasMore: false, messages: [input, answer] } };
+        const exactMessageId = new URL(url).searchParams.get('messageId');
+        return { status: 200, data: { hasMore: false,
+          messages: [input, answer].filter(row => exactMessageId === null || row.id === exactMessageId) } };
       }
       return previousGet(url, config);
     });
@@ -3339,7 +3350,7 @@ describe('production workflow coordinator', () => {
       blocks: [onlyStep, { kind: 'workflow', id: 'nested', workflowRef: 'builtin:child', input: {} }] };
     const child: WorkflowDefinitionV1 = { ...definition, blocks: [onlyStep] };
     const role = (instructions: string): NonNullable<WorkflowMaterializedLeafV1['role']> => ({
-      roleId: instructions, name: instructions, instructions, runsAs: { kind: 'session' },
+      roleId: instructions, name: instructions, instructions: roleInstructionsFromTextV1(instructions), runsAs: { kind: 'session' },
       workspaceWrites: 'allow', secondOpinion: 'off', enabled: true,
     });
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
@@ -4837,6 +4848,7 @@ describe('production workflow coordinator', () => {
           requestId: 'material-action-request', phase: 'after', status: 'succeeded', machineId: admittedMachineId } },
       causeWorkDepth: 0,
       definitionEnvelope: JSON.stringify({ t: 'plain', v: { executionTarget: { kind: 'session' },
+        workflowTarget: { workflowDefinitionId: 'builtin:repository-review', owner: null },
         inputs: { cwd: '/actor-home', reviewers: [], instructions: 'Review the actor workspace' } } }),
       automationEvidenceEnvelope: null,
     });
@@ -4935,6 +4947,7 @@ describe('production workflow coordinator', () => {
         workflowDefinitionId: runId, causeWorkDepth: 0,
         automationCause: { kind: 'manual', invokedAt: 1 },
         definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+          workflowTarget: { workflowDefinitionId: runId, owner: { kind: 'account', accountId } },
           workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
         } }),
       })).resolves.toEqual({ state: 'failed', reason: 'source_unavailable', admission: 'refused' });
@@ -4952,6 +4965,7 @@ describe('production workflow coordinator', () => {
           run: { id: runId, automationId: 'automation-1', attempt: 0, leaseExpiresAt: Date.now() + 120_000, revision: 0, recipeKind: 'workflow-v2',
             triggerId: null, cause: { kind: 'manual', invokedAt: 1 }, causeWorkDepth: 0,
             resultDelivery: { kind: 'none' }, executionInputEnvelope: JSON.stringify({ t: 'plain', v: {
+              workflowTarget: { workflowDefinitionId: runId, owner: { kind: 'account', accountId } },
               workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
             } }),
           },
@@ -5033,7 +5047,8 @@ describe('production workflow coordinator', () => {
       }) }),
     } }));
     const params = {
-      target: { kind: 'workflow' as const, ref: runId }, credentials: { token: 'token', encryption: null },
+      target: { kind: 'workflow' as const, ref: runId }, // The Account in this token owns the Workflow the Trigger names.
+      credentials: { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null },
       encryption: { kind: 'available' as const, witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null } },
     };
     try {
@@ -5052,7 +5067,7 @@ describe('production workflow coordinator', () => {
         token: 'token', accountId, machineId,
         resolveAccountEncryption: async () => params.encryption,
         isAcceptedAuthorizationCurrent: async () => true,
-        execution: productionExecution(), onCommittedTransition: vi.fn(),
+        execution: { ...productionExecution(), credentials: params.credentials }, onCommittedTransition: vi.fn(),
         resolveMaterializationHost: productionMaterializationHost,
         prepareAcceptedWorkspaceTarget: async () => ({ ok: true,
           workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
@@ -5074,6 +5089,7 @@ describe('production workflow coordinator', () => {
         automationCause: { kind: 'manual' as const, invokedAt: 1 },
         definitionEnvelope: JSON.stringify({ t: 'plain', v: {
           visibleTeamId: 'team-chosen',
+          workflowTarget: { workflowDefinitionId: runId, owner: { kind: 'account', accountId } },
           workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
         } }),
       };

@@ -138,10 +138,10 @@ async function restoreServerAccountForTest(params: Parameters<typeof restoreAcco
             let response: Response | null;
             try {
                 const url = new URL(String(input));
-                if (peer && url.pathname === '/v1/machines') return Response.json([boundary.machine, peer.machine]);
+                if (peer && url.pathname === '/v1/machines') return Response.json([boundary.projectMachineRow(init), peer.projectMachineRow(init)]);
                 if (peer && url.pathname === '/v1/machines/read-batch') {
                     return createMachineReadBatchResponseFixture(init?.body, id =>
-                        id === boundary.machine.id ? boundary.machine : id === peer.machine.id ? peer.machine : null);
+                        id === boundary.machine.id ? boundary.projectMachineRow(init) : id === peer.machine.id ? peer.projectMachineRow(init) : null);
                 }
                 const body = peer && url.pathname.startsWith('/v1/actions/') && typeof init?.body === 'string'
                     ? JSON.parse(init.body) : null;

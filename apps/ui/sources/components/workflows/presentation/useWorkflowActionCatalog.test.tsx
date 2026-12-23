@@ -581,7 +581,10 @@ describe('useWorkflowActionCatalog', () => {
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
-            if (path === '/v3/automations/query') return Response.json({ automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 });
+            if (path === '/v3/automations/query') {
+                const query: { details?: true } = JSON.parse(String(init?.body));
+                return Response.json({ automations: [], nextCursor: null, ...(query.details ? {} : { attached: [], skippedNotSharedCount: 0 }) });
+            }
             if (path === '/v3/automations' && (!init?.method || init.method === 'GET')) return Response.json({ automations: [], nextCursor: null });
             if (path === '/v3/automations' && init?.method === 'POST') {
                 const parsed = AutomationDefinitionCreateRequestSchema.parse(JSON.parse(String(init.body)));

@@ -1,5 +1,6 @@
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import * as React from 'react';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import type { View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
@@ -116,6 +117,12 @@ const addMenu = (screen: RenderedScreen, prefix: string) =>
 async function addTrigger(screen: RenderedScreen, prefix: string, startId: string) {
     await act(async () => { addMenu(screen, prefix).props.onOpenChange(true); });
     await act(async () => { addMenu(screen, prefix).props.onSelect(startId); });
+}
+/** Without a place to run yet, a new schedule is set up first and joins the draft on Add. */
+async function finishScheduleSetup(screen: RenderedScreen) {
+    await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-new-trigger-popover-submit')?.props.disabled ?? 'absent').toBe(false));
+    await screen.pressByTestIdAsync('workflows-column-new-trigger-popover-submit');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-new-trigger-popover-submit')).toBeNull());
 }
 const DAILY_TRIGGER = { kind: 'schedule' as const, enabled: true,
     schedule: { kind: 'cron' as const, scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'Europe/Zurich' } };
@@ -783,7 +790,7 @@ describe('Run a workflow trigger inputs', () => {
         await removeTrigger(screen, 'event-workflow-trigger:saved:event-row');
         expect(change).toHaveBeenLastCalledWith({ adds: [], updates: {}, removes: ['event-row'] });
     });
-    it('adds schedules and Any Session starts immediately and keeps an unselected Action incomplete', async () => {
+    it('adds Any Session starts immediately, a schedule once it is set up, and keeps an unselected Action incomplete', async () => {
         const change = vi.fn();
         const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="starts-workflow" set={null}
             draft={{ adds: [], updates: {}, removes: [] }} onChangeDraft={change} status="ready" onRetry={vi.fn()}
@@ -800,6 +807,8 @@ describe('Run a workflow trigger inputs', () => {
         expect(screen.getTextContent()).toContain('workflows.triggers.card.incomplete');
         expect(screen.getTextContent()).not.toContain('workflows.triggers.card.empty');
         await addTrigger(screen, 'starts-workflow', 'schedule');
+        expect(change).not.toHaveBeenCalled();
+        await finishScheduleSetup(screen);
         expect(change).toHaveBeenCalledTimes(1);
         expect(change.mock.calls[0]?.[0].adds).toMatchObject([{ trigger: { kind: 'schedule', enabled: true,
             schedule: { kind: 'cron', scheduleExpr: '0 9 * * *' } } }]);
@@ -817,6 +826,7 @@ describe('Run a workflow trigger inputs', () => {
         }
         const screen = await renderScreen(<Editor />);
         await addTrigger(screen, 'once-workflow', 'schedule');
+        await finishScheduleSetup(screen);
         expect(current.adds).toMatchObject([{ trigger: { kind: 'schedule', enabled: true,
             schedule: { kind: 'cron', scheduleExpr: '0 9 * * *' } } }]);
         const clientId = current.adds[0]!.clientId;
@@ -886,7 +896,9 @@ describe('Run a workflow trigger inputs', () => {
         const sentenceAdd = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'sentence-workflow-sentence-add-trigger-menu')!;
         await act(async () => { sentenceAdd().props.onOpenChange(true); });
         await act(async () => { sentenceAdd().props.onSelect('schedule'); });
+        await finishScheduleSetup(screen);
         await addTrigger(screen, 'card-workflow', 'schedule');
+        await finishScheduleSetup(screen);
         const { clientId: _sentenceClient, ...fromSentence } = sentence.mock.calls[0]![0].adds[0];
         const { clientId: _cardClient, ...fromCard } = card.mock.calls[0]![0].adds[0];
         expect(fromSentence).toEqual(fromCard);
@@ -1021,14 +1033,14 @@ describe('Run a workflow trigger inputs', () => {
     });
     it.each([false, true])('only offers Roles for used roles and keeps the trigger rows while they are open: used=%s', async (used) => {
         const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
-        const { PromptLibraryRowsListResponseV1Schema, sealPromptLibraryContentV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+        const { PromptLibraryRowReadResponseV1Schema, sealPromptLibraryContentV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-        home.answer(serverId, '/v1/account/entity-rows/prompt-library', { body: PromptLibraryRowsListResponseV1Schema.parse({
-            status: 'listed', rows: [{ key: 'role-overrides', revision: 1, content: sealPromptLibraryContentV1({
+        home.answer(serverId, '/v1/account/entity-rows/prompt-library/role-overrides', { body: PromptLibraryRowReadResponseV1Schema.parse({
+            status: 'present', revision: 1, content: sealPromptLibraryContentV1({
                 writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
                 record: { key: 'role-overrides', value: { v: 1, overrides: {} } }, mode: 'plain', material: null,
-            }) }],
+            }),
         }) });
         const connection = await restoreServerAccountForTest({ serverUrl: getActiveServerSnapshot().serverUrl,
             accountId: 'account-a', request: home.request,
@@ -1036,7 +1048,7 @@ describe('Run a workflow trigger inputs', () => {
         onTestFinished(() => connection.dispose());
         const definition = createWorkflowDefinitionFixture({
             defaults: used ? { roleId: 'portable_builder' } : {},
-            roles: [{ roleId: 'portable_builder', name: 'Builder', instructions: 'Build carefully', runsAs: { kind: 'session' } }],
+            roles: [{ roleId: 'portable_builder', name: 'Builder', instructions: roleInstructionsFromTextV1('Build carefully'), runsAs: { kind: 'session' } }],
             inputs: [{ name: 'release', valueType: 'string', required: false }],
         });
         const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');

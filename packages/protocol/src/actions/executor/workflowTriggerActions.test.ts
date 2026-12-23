@@ -926,10 +926,11 @@ it.each(['rejects', 'succeeds'] as const)('keeps a signed Account schedule open 
     },
     admitOpenApprovalDecision: ({ request }) => resolveApprovalExecutor(request).kind === 'app' ? { kind: 'local' } : null,
     approvalRequestApprovedReplay: async () => null,
-    isApprovalExecutionOriginCurrent: async ({ origin, request, signal }) => {
-      if (signal === closed.signal) {
+    // The approved work no longer carries the deciding app's signal; the app closes during the first verification.
+    isApprovalExecutionOriginCurrent: async ({ origin, request }) => {
+      if (!closed.signal.aborted) {
         closed.abort();
-        if (verification === 'rejects') signal.throwIfAborted();
+        if (verification === 'rejects') closed.signal.throwIfAborted();
       }
       return Boolean(origin.target && verifyExternalActionApprovalInputV1({ authorizationToken: authorization.token,
         actionId: request.actionId, input: request.actionArgs, target: origin.target,
@@ -1928,6 +1929,7 @@ describe('person-saved exact-input trigger consent', () => {
       actions: { 'workflow.trigger.add': { approvalRequiredSurfaces: ['cli'] } } });
     const executor = f.executor(f.actions, {
       readActionsSettings: () => settings,
+      readApprovalProfile: async id => ({ profile: { v: 1, id, name: id, actions: {} }, resolution: { status: 'available', requestedId: id } }),
       approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'profile-review' }; },
       approvalsGet: async () => approval,
       approvalsUpdate: async ({ request }) => { approval = request; return { ok: true }; },
@@ -1935,18 +1937,18 @@ describe('person-saved exact-input trigger consent', () => {
     });
     const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home',
       runtimeAccountId: 'owner', actionRequestId: 'trigger-profile-review', actionCaller: { kind: 'host' as const },
-      approvalProfileId: 'builtin:apply-safe' };
+      approvalProfileId: 'profile:review' };
     expect(await executor.execute('workflow.trigger.add', { workflow, project, trigger }, { ...context, surface: 'cli' }))
       .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(f.rows.size).toBe(0);
     expect(await executor.execute('approval.request.decide', { artifactId: 'profile-review', decision: 'approve' },
-      { ...context, actionRequestId: 'decision', approvalProfileId: 'builtin:full-trust' })).toMatchObject({ ok: true });
+      { ...context, actionRequestId: 'decision', approvalProfileId: 'profile:other' })).toMatchObject({ ok: true });
     const terminal = ApprovalRequestV2Schema.parse(approval);
     expect(terminal).toMatchObject({ status: 'executed', execution: { ok: true } });
     if (!terminal.execution?.ok) throw new Error('Expected the approved trigger receipt');
     const receipt = WorkflowTriggerWriteResultV1Schema.parse(terminal.execution.result);
     expect((await f.actions.list({ workflow })).sets.find(set => set.automationId === receipt.set.automationId)?.context)
-      .toHaveProperty('approvalProfileId', 'builtin:apply-safe');
+      .toHaveProperty('approvalProfileId', 'profile:review');
   });
   it.each(['profile:review', null, undefined] as const)('inherits an omitted trigger profile only when creating its saved context (%s)', async approvalProfileId => {
     const f = fixture();

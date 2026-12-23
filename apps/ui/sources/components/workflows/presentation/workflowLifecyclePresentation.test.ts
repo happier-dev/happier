@@ -66,8 +66,7 @@ describe('describeWorkflowInvocationLifecycle', () => {
     });
     it('presents every canonical Run state, including an unsettled review wait', () => {
         for (const state of WORKFLOW_RUN_STATES_V1) {
-            expect(describeWorkflowRunState(state)).toMatchObject({ state, label: state === 'waiting_for_review'
-                ? 'workStatus.buckets.needs_you' : `workflows.runState.${state}` });
+            expect(describeWorkflowRunState(state)).toMatchObject({ state, label: `workflows.runState.${state}` });
         }
         expect(describeWorkflowRunState('waiting_for_review')).toMatchObject({ terminal: false, variant: 'attention' });
     });
@@ -76,10 +75,10 @@ describe('describeWorkflowInvocationLifecycle', () => {
         expect(describeWorkflowRunState('running', { inAttentionWindow: true })).toMatchObject({
             label: 'workStatus.buckets.needs_you', variant: 'attention' });
         expect(describeWorkflowRunState('claimed', { inAttentionWindow: true }).label).toBe('workStatus.buckets.needs_you');
-        // A held Run uses the same short attention word even before window membership arrives.
-        expect(describeWorkflowRunState('waiting_for_review').label).toBe('workStatus.buckets.needs_you');
+        // A Run held for a review says so, also before window membership arrives.
+        expect(describeWorkflowRunState('waiting_for_review').label).toBe('workflows.runState.waiting_for_review');
         expect(describeWorkflowRunState('waiting_for_review', { inAttentionWindow: true }).label)
-            .toBe('workStatus.buckets.needs_you');
+            .toBe('workflows.runState.waiting_for_review');
         expect(describeWorkflowRunState('failed', { inAttentionWindow: true }).label).toBe('workflows.runState.failed');
         // Interrupted is already the attention word, and says why the person is needed; the row and the
         // Run page header name it the same way.
@@ -208,7 +207,7 @@ describe('summarizeWorkflowInvocationCoverage', () => {
             historyComplete: true,
         })).toEqual({
             observedLeafCounts: { completed: 2, failed: 0, attention: 1 },
-            coverage: 'complete', knownFailure: false,
+            coverage: 'complete', knownFailure: false, approvalOnly: true,
         });
     });
 

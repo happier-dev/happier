@@ -302,9 +302,11 @@ function serve(set: ReturnType<typeof fixture>) {
     }
 }
 function writes() { return mutations.filter(value => value.input.removedTriggers.length === 0).map(value => value.input); }
+/** An Automation request may also carry query facts about this App (hostedWorkflowSite). */
+function automationPath(request: Readonly<{ path: string }>): string { return new URL(request.path, 'https://home.test').pathname; }
 function listRequests() {
     return home.requests.filter(request => (request.method === 'GET' && request.path.startsWith('/v3/automations?'))
-        || (request.method === 'POST' && request.path === '/v3/automations/query'));
+        || (request.method === 'POST' && automationPath(request) === '/v3/automations/query'));
 }
 function writtenContext(input: ReturnType<typeof AutomationDefinitionReconcileRequestSchema.parse>) {
     if (input.executionRecipe?.v !== 2 || input.executionRecipe.workflow.t !== 'plain') throw new Error('Expected a canonical plain recipe');
@@ -724,7 +726,7 @@ describe('Account Workflow Library and settings', () => {
             summary: { kind: 'schedule' as const, schedule: trigger('t1').schedule },
             setUpBy: { accountId: 'account-a', displayName: 'Owner' } };
         const exactReads = () => home.requests.filter(request => request.method === 'GET'
-            && request.path === `/v3/automations/${set.automationId}`);
+            && automationPath(request) === `/v3/automations/${set.automationId}`);
         const lifetimePage = createDeferred<void>();
         if (scope !== 'session-cold') lifetimePage.resolve();
         home.answer(serverId, 'POST /v3/automations/query', { select: async input => {
@@ -812,7 +814,7 @@ describe('Account Workflow Library and settings', () => {
             }), { wrapper: ({ children }) => <PluginSurfaceFocusEligibilityProvider active>{children}</PluginSurfaceFocusEligibilityProvider> });
             await waitForHomeGovernance(() => expect(hook.getCurrent().rows[0]?.subtitle).toContain('Release readiness'));
             expect(hook.getCurrent().read.sets).toEqual([]);
-            expect(home.requests.filter(request => request.path === '/v3/automations/selected-saved')).toEqual([]);
+            expect(home.requests.filter(request => automationPath(request) === '/v3/automations/selected-saved')).toEqual([]);
             await hook.unmount();
         } finally { account.dispose(); }
     });
@@ -918,7 +920,7 @@ describe('Account Workflow Library and settings', () => {
         let outcome: Awaited<ReturnType<ReturnType<typeof hook.getCurrent>['link']['submit']>> | undefined;
         await act(async () => { outcome = await hook.getCurrent().link.submit('accept'); });
         if (outcome && !outcome.ok && outcome.phase === 'link') {
-            expect(home.requests.filter(request => request.method === 'POST' && request.path === '/v3/automations')).toEqual([]);
+            expect(home.requests.filter(request => request.method === 'POST' && automationPath(request) === '/v3/automations')).toEqual([]);
             throw outcome.error;
         }
         expect(outcome).toMatchObject({ ok: true, shared: [] });
@@ -961,7 +963,7 @@ describe('Account Workflow Library and settings', () => {
         expect(screen.findByTestId('resource-link-submit')!.props.disabled).toBe(false);
         await act(async () => screen.findByTestId('resource-link-submit')!.props.onPress());
         await waitForHomeGovernance(() => expect(rows, screen.getTextContent()).toHaveLength(1));
-        const creates = home.requests.filter(request => request.method === 'POST' && request.path === '/v3/automations');
+        const creates = home.requests.filter(request => request.method === 'POST' && automationPath(request) === '/v3/automations');
         expect(creates).toHaveLength(1);
         const submitted = AutomationDefinitionCreateRequestSchema.parse(creates[0]!.input);
         expect(submitted.assignments ?? []).toEqual([]);
@@ -1440,7 +1442,7 @@ describe('Account Workflow Library and settings', () => {
         await waitForHomeGovernance(() => expect(hook.getCurrent().read.status).toBe('ready'));
         expect(hook.getCurrent().project).toBeUndefined();
         expect(hook.getCurrent().rows).toHaveLength(1);
-        const reads = () => home.requests.filter(request => request.method === 'GET' && request.path === '/v3/automations/digest');
+        const reads = () => home.requests.filter(request => request.method === 'GET' && automationPath(request) === '/v3/automations/digest');
         expect(reads()).toEqual([]);
         await hook.unmount();
     });
@@ -1497,7 +1499,7 @@ describe('Account Workflow Library and settings', () => {
         expect(outcome).toMatchObject({ ok: true, shared: [], write: { set: { target: { kind: 'workflow', ref: 'builtin:review-and-converge' } } } });
         expect(rows).toHaveLength(1);
         const submitted = AutomationDefinitionCreateRequestSchema.parse(home.requests.find(request =>
-            request.method === 'POST' && request.path === '/v3/automations')?.input);
+            request.method === 'POST' && automationPath(request) === '/v3/automations')?.input);
         if (kind === 'lifetimeSession') {
             expect(hook.getCurrent().project).toBeUndefined();
             expect(submitted.scopeSessionId).toBe('session-link');
@@ -2199,7 +2201,7 @@ describe('Account Workflow Library and settings', () => {
         });
         await screen.unmount();
         routeState.params = { trigger: saved.id };
-        const reopened = await renderAccountScreen(<AccountTriggersSection />);
+        const reopened = await renderAccountScreen(<LinkedAccountTriggers />);
         await waitForHomeGovernance(() => expect(reopened.findAllByType(TriggerPopover)).toHaveLength(1));
         expect(reopened.findByType(TriggerPopover).props.initial.when).toEqual({ kind: 'runLifecycle', source, condition: 'terminal' });
         await reopened.pressByTestIdAsync('workflows-column-trigger-popover-delete');
@@ -2287,7 +2289,7 @@ describe('Account Workflow Library and settings', () => {
             });
             expect(rows).toHaveLength(1);
             expect(home.requests.slice(requestsBeforeIntake).filter(request => request.method === 'GET'
-                && request.path === `/v3/automations/${id}`)).toHaveLength(1);
+                && automationPath(request) === `/v3/automations/${id}`)).toHaveLength(1);
             await intake.unmount();
         }
 
@@ -2452,7 +2454,7 @@ describe('Account Workflow Library and settings', () => {
             expect(refusal?.props.diagnosticCode).toBe('automation_resource_consent_required');
         }
         expect(home.requests.slice(requestsBeforeIntake).filter(request => request.method === 'GET'
-            && rows.some(row => request.path === `/v3/automations/${row.id}`)).map(request => request.path).sort())
+            && rows.some(row => automationPath(request) === `/v3/automations/${row.id}`)).map(automationPath).sort())
             .toEqual(rows.map(row => `/v3/automations/${row.id}`).sort());
         expect(screen.findAllByType(TriggerPopover)).toHaveLength(0);
         expect(rows).toHaveLength(savedCount);
@@ -2519,7 +2521,7 @@ describe('Account Workflow Library and settings', () => {
             expect(screen.findByTestId(submit)?.props.disabled).toBe(true);
             await act(async () => result()?.props.onSelect('read'));
             await screen.pressByTestIdAsync(submit);
-            const scheduleWrites = () => home.requests.filter(request => request.method === 'POST' && request.path === '/v3/automations');
+            const scheduleWrites = () => home.requests.filter(request => request.method === 'POST' && automationPath(request) === '/v3/automations');
             expect(scheduleWrites()).toEqual([]);
             await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-new-trigger-popover-failure')).toBeTruthy());
             expect(screen.getTextContent()).toContain('workflows.bi.hostedBrokerSignerUnavailable');
@@ -2884,7 +2886,7 @@ describe('Account Workflow Library and settings', () => {
         const confirm = 'actions.confirmation-review.decision-approve';
         await waitForHomeGovernance(() => expect(screen.findHostByTestId(confirm)).not.toBeNull());
         expect(screen.findAllHostsByTestId('actions.confirmation-review')).toHaveLength(1);
-        const removes = () => home.requests.filter(request => request.method === 'DELETE' && request.path === `/v3/automations/${id}`);
+        const removes = () => home.requests.filter(request => request.method === 'DELETE' && automationPath(request) === `/v3/automations/${id}`);
         expect(removes()).toEqual([]);
         await screen.pressByTestIdAsync(confirm);
         await waitForHomeGovernance(() => expect(removes()).toHaveLength(1));

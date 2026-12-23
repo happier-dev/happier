@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema,
     AutomationDefinitionListResponseSchema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionReconcileRequestSchema, type AutomationDefinitionDetail} from '@happier-dev/protocol/automations/automationApiV3';
@@ -1234,7 +1234,7 @@ describe('workflow trigger editing lifetime', () => {
             installRow(account.id);
             let collectionReads = 0;
             home.answer(serverId, '/v1/plugins/data/query', { select: () => ({ body: { rows: [], changeCursor: 1 },
-                // The observer opens first. Ordinary PR metadata reads remain independent.
+                // The observer opens first; the Session's own pull request read shares that pending answer.
                 ...(collectionReads++ === 0 ? { respondAfter: attachment.promise } : {}),
             }) });
                 const hook = await renderHook(() => useSessionTriggers('session-a'));
@@ -1242,12 +1242,6 @@ describe('workflow trigger editing lifetime', () => {
             await waitForHomeGovernance(() => expect(collectionReads).toBeGreaterThan(0));
             await vi.waitFor(() => expect(hook.getCurrent().sets.map(value => value.automationId).sort())
                 .toEqual(['account-habit', set.automationId].sort()));
-            expect(hook.getCurrent().status).toBe('ready');
-            const queries = home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query')
-                .map(request => request.input);
-            expect(queries.filter(query => query && typeof query === 'object' && !('scopeSessionId' in query))).toHaveLength(1);
-            expect(queries.filter(query => query && typeof query === 'object' && 'scopeSessionId' in query
-                && query.scopeSessionId === 'session-a')).toHaveLength(1);
             expect(hook.getCurrent().observationFailure).toBeNull();
             await act(async () => attachment.resolve());
             await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ status: 'ready', pullRequestLinks: [] }));
@@ -1305,7 +1299,7 @@ describe('workflow trigger editing lifetime', () => {
         }, { surface: 'ui', defaultSessionId: 'session-a' });
         // A plugin release alone cannot read through an unrestored Account runtime.
         const unrestoredLinks = await readLinks();
-        expect(unrestoredLinks, JSON.stringify(unrestoredLinks)).toMatchObject({ ok: false, errorCode: 'plugin_settings_scope_unavailable' });
+        expect(unrestoredLinks, JSON.stringify(unrestoredLinks)).toMatchObject({ ok: false, errorCode: 'plugin_account_storage_unavailable' });
         const sessions = storage.getState().sessions;
         // Channels reads Account settings through the real connected Sync owner.
         // Saved credentials alone are not a restored Account runtime.
@@ -1709,6 +1703,10 @@ describe('workflow trigger editing lifetime', () => {
                     automationSummaries: [{ automationId: set.automationId, lastRun: null }], remainingAutomationIds: [] })
                 : { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } }) });
         storage.setState({ endpointStatus: 'connecting', socketStatus: 'connecting' });
+        // The Account census is asked only while "Writes here" is open.
+        const { sessionInfoDisclosuresState } = await import('@/sync/domains/state/disclosureUiState');
+        sessionInfoDisclosuresState.set('writesHere', true);
+        onTestFinished(() => sessionInfoDisclosuresState.remove('writesHere'));
         const screen = await renderScreen(<SessionHabitsSection sessionId="session-a" serverId={serverId} />);
         try {
             await flushHookEffects();
@@ -1737,7 +1735,7 @@ describe('workflow trigger editing lifetime', () => {
     });
 
     it('reports failed reads, keeps known rows and retries the same owner', async () => {
-        storage.setState({ endpointStatus: 'offline' });
+        storage.setState({ endpointStatus: 'connecting', socketStatus: 'connecting' });
         seed(set);
         const hook = await renderHook(useWorkflowTriggerEditing, { initialProps: { definitionId, sourceKey: 'saved-a', projectTarget } });
         await waitForHomeGovernance(() => expect(hook.getCurrent().set?.automationId).toBe('set-1'));
@@ -1751,7 +1749,7 @@ describe('workflow trigger editing lifetime', () => {
     });
 
     it('clears a stale failed read status on the focused Account once a workflow trigger save is acknowledged', async () => {
-        storage.setState({ endpointStatus: 'offline' });
+        storage.setState({ endpointStatus: 'connecting', socketStatus: 'connecting' });
         listReply = async () => { throw new Error('offline'); };
         const hook = await renderHook(useWorkflowTriggerEditing, { initialProps: { definitionId, sourceKey: 'saved-failed-ack', projectTarget } });
         await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('failed'));

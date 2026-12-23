@@ -3,7 +3,7 @@ import { z } from 'zod/mini';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog';
-import { isWorkflowRunSummaryActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isWorkflowRunSummaryActionIdV1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { createDailyHealthDigestWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/backupExamples';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -115,13 +115,13 @@ describe('workflow executing-machine Action catalog', () => {
         runtime.dispose();
     });
 
-    it('carries the shared trigger-list union fields into Action steps without losing required inputs', () => {
+    it('carries the shared trigger-list union fields into Action steps, where any one selector is enough', () => {
         const step = listWorkflowStepActionSpecs().find(spec => spec.id === 'workflow.trigger.list');
         expect(step).toBeDefined();
         const input = { workflow: 'builtin:keep-going' };
         const fields = resolveEffectiveActionInputFields(step!, input);
         expect(fields.find(field => field.path === 'workflow'))
-            .toMatchObject({ required: true, optionsSourceId: 'workflows.references.available' });
+            .toMatchObject({ required: false, optionsSourceId: 'workflows.references.available' });
         const candidate = Object.fromEntries(fields.flatMap(field => field.path in input
             ? [[field.path, input[field.path as keyof typeof input]]] : []));
         expect(getActionSpec('workflow.trigger.list').inputSchema.parse(candidate)).toEqual(input);
@@ -149,15 +149,15 @@ describe('workflow executing-machine Action catalog', () => {
     });
     it('offers host Actions by their execution-placement metadata, excluding client UI and composition controls', () => {
         const specs = listWorkflowStepActionSpecs();
-        const eligible = listActionSpecs().filter((spec) => spec.surfaces.agent
-            && spec.executionPlacement !== 'client'
+        const eligible = listActionSpecs().filter((spec) => spec.id === REVIEW_SETTLE_ROUND_ACTION_ID_V1 // only a Workflow step may use it
+            || spec.surfaces.agent && spec.executionPlacement !== 'client'
             && (!spec.id.startsWith('workflow.run.') || isWorkflowRunSummaryActionIdV1(spec.id)));
         expect(specs.map((spec) => spec.id).sort()).toEqual(eligible.map((spec) => spec.id).sort());
         expect(specs.slice(0, 2).map(spec => spec.id)).toEqual(['notifications.notify_me', 'review.start']);
         expect(specs.some((spec) => spec.id === 'notifications.notify_me')).toBe(true);
         expect(specs.some((spec) => spec.id === 'session.terminals.open')).toBe(false);
         expect(specs.find((spec) => spec.id === 'artifact.create')?.title).toBe('Create a document');
-        expect(specs.find((spec) => spec.id === 'session.role.set')?.title).toBe('Set a session’s role');
+        expect(specs.find((spec) => spec.id === 'session.role.set')?.title).toBe('Set a Session’s role');
         expect(specs.filter((spec) => spec.title === 'Action').map((spec) => spec.id),
             'Every offered Action needs a human catalog title').toEqual([]);
     });

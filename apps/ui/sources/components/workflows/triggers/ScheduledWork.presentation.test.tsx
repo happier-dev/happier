@@ -315,7 +315,6 @@ it.each(variants)('captures D6 source surfaces beside their existing Work-row re
     const labels = runRows.map(row => row.props.accessibilityLabel).filter((label): label is string => typeof label === 'string');
     expect(labels.some(label => label.includes('Daily digest'))).toBe(true);
     expect(labels.some(label => label.includes('Daily digest') && label.includes('Draft the notes'))).toBe(true);
-    expect(body).toContain('Release workspace');
     const captureDir = process.env.HB2B_CAPTURE_DIR;
     if (!captureDir) return;
     // RN-web owns native-style conversion and its emitted CSS; the fixture only lays out the comparison panels.

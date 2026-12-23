@@ -97,7 +97,7 @@ describe('formatTriggerSummary', () => {
         const trigger = { kind: 'sessionLifecycle' as const, events: ['parentTurnStarted' as const] };
         expect(readSessionLifecycleKind(trigger.events)).toBe('turnStarts');
         expect(formatTriggerSummary(trigger)).toBe('workflows.triggers.kind.turnStarts');
-        expect(resolveTriggerEventGroup(trigger)).toMatchObject({ id: 'lifecycle:turnStarts', glyph: 'play' });
+        expect(resolveTriggerEventGroup(trigger)).toMatchObject({ id: 'lifecycle:turnStarts', glyph: 'play-circle' });
     });
     it('names the exact one-time instant instead of presenting it as a recurring interval', () => {
         const summary = formatTriggerSummary({ kind: 'schedule', schedule: { kind: 'once', scheduledAt: new Date(2030, 10, 11, 9, 15).getTime() } });

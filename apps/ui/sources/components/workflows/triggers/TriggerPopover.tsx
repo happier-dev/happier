@@ -504,14 +504,16 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     const workflowReadFailure = then.kind === 'runWorkflow' && workflow.status === 'failed'
         ? { message: t('workflows.loadFailedBody'), retry: workflow.retry } : null;
     // A failed read of the destinations stays under Send to, which keeps its place (R13).
+    const sendToProblem = notifyChannelFailure ? resolveWorkflowProblemPresentation(notifyChannelFailure.error).message : '';
     const sendToFailure = notifyChannelFailure
         ? {
             message: resolveActionExecutionErrorMessage(
                 notifyChannelFailure.error instanceof WorkflowActionError
                     ? { errorCode: notifyChannelFailure.error.rawCode, details: notifyChannelFailure.error.rawDetails }
                     : notifyChannelFailure.error,
-                resolveWorkflowProblemPresentation(notifyChannelFailure.error).message,
-                { closedCodesOnly: true },
+                sendToProblem,
+                // A target refusal carries its exact reason; the Workflow owner words it.
+                { closedCodesOnly: true, targetUnavailableMessage: sendToProblem },
             ),
             retry: notifyChannels.retry,
         }

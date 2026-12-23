@@ -245,6 +245,7 @@ beforeEach(() => {
     document.body.appendChild(region);
     announcementWrites = vi.spyOn(region, 'textContent', 'set');
     vi.stubGlobal('document', document);
+    vi.stubGlobal('HTMLElement', announcementDocument.window.HTMLElement);
     promptFocus.mockClear();
     executeWorkflowCommand = () => false;
     restoreKeyboardWindow = withPopoverWebGlobals();

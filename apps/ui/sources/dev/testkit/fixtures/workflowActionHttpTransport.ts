@@ -123,7 +123,8 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
             return json(AccountSettingsV2UpdateResponseSchema.parse({ success: true, version: settings.version }));
         }
         if (target.pathname === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 0 }));
-        const machineRead = createPlainMachineReadHttpResponseFixture(target.pathname, init, requestAccountId);
+        // The Account's own Machines carry Full access, as their Home answers an access-class read.
+        const machineRead = createPlainMachineReadHttpResponseFixture(target.pathname, init, requestAccountId, { accessClass: 'full' });
         if (machineRead) return machineRead;
         if (target.pathname === '/v1/artifacts') {
             // Sync's header census reads the fixture's current storage snapshot.

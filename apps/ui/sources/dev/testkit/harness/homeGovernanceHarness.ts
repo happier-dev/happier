@@ -44,7 +44,7 @@ import { setSocketInitialCurrentnessBoundary } from './serverAccountConnectionHa
 import { testResetsForTests } from '@/dev/vitestTestResets';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema,
-    AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+    AutomationDefinitionListResponseSchema, type AutomationDefinitionListResponse } from '@happier-dev/protocol/automations/automationApiV3';
 import { createCompactSessionListFetchBoundary } from './sessionReadBatchHttpBoundary';
 import { createUsageQueryBatchHttpBoundary } from './usageQueryBatchHttpBoundary';
 import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1,
@@ -506,18 +506,7 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 if (!seed) return { body: { automations: [], nextCursor: null } };
                 const response = await renderHomeDomainAnswer(seed, path, 'GET', null, request.signal);
                 if (!response.ok) return { status: response.status, body: await response.json() };
-                const page = AutomationDefinitionListResponseSchema.parse(await response.json());
-                const rows = [];
-                for (const row of page.automations) {
-                    const exactPath = `/v3/automations/${encodeURIComponent(row.id)}`;
-                    const detail = await selectHomeDomainAnswer(record, exactPath, 'GET', null,
-                        new URL(exactPath, request.url).href, request.init);
-                    if (!detail) return { status: 404, body: { error: 'automation_not_found' } };
-                    const result = await renderHomeDomainAnswer(detail, exactPath, 'GET', null, request.signal);
-                    if (!result.ok) return { status: result.status, body: await result.json() };
-                    rows.push(await result.json());
-                }
-                return { body: AutomationDefinitionDetailsResponseSchema.parse({ automations: rows, nextCursor: page.nextCursor }) };
+                return await composeAutomationDetailsPage(record, AutomationDefinitionListResponseSchema.parse(await response.json()), request);
             } });
             if ((options.accountEncryptionMode ?? 'plain') === 'plain') {
                 record.answers.set(`POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture() });
@@ -895,6 +884,21 @@ async function answerForEndpoint(
     finally { notifyHomeRequests(current); }
 }
 
+/** A private details page over a seeded list page: each row comes from that Automation's own answer. */
+async function composeAutomationDetailsPage(record: HomeRecord, page: Pick<AutomationDefinitionListResponse, 'automations' | 'nextCursor'>,
+    request: Readonly<{ url: string; init: RequestInit | undefined; signal?: AbortSignal | null }>): Promise<HomeDomainAnswer> {
+    const rows = [];
+    for (const row of page.automations) {
+        const exactPath = `/v3/automations/${encodeURIComponent(row.id)}`;
+        const detail = await selectHomeDomainAnswer(record, exactPath, 'GET', null, new URL(exactPath, request.url).href, request.init);
+        if (!detail) return { status: 404, body: { error: 'automation_not_found' } };
+        const result = await renderHomeDomainAnswer(detail, exactPath, 'GET', null, request.signal);
+        if (!result.ok) return { status: result.status, body: await result.json() };
+        rows.push(await result.json());
+    }
+    return { body: AutomationDefinitionDetailsResponseSchema.parse({ automations: rows, nextCursor: page.nextCursor }) };
+}
+
 async function answerForEndpointBody(
     current: HomeGovernanceHarness,
     serverUrl: string,
@@ -924,7 +928,14 @@ async function answerForEndpointBody(
     notifyHomeRequests(current);
 
     const route = new URL(path, serverUrl).pathname;
-    const answer = await selectHomeDomainAnswer(record, path, method, input, url, init);
+    let answer = await selectHomeDomainAnswer(record, path, method, input, url, init);
+    if (answer && record && method === 'POST' && route === '/v3/automations/query'
+        && input && typeof input === 'object' && 'details' in input && input.details === true
+        && !AutomationDefinitionDetailsResponseSchema.safeParse(answer.body).success) {
+        // One seeded list page also answers the private read of the same rows, as a Home does.
+        const page = AutomationDefinitionListResponseSchema.safeParse(answer.body);
+        if (page.success) answer = { ...answer, ...await composeAutomationDetailsPage(record, page.data, { url, init, signal: init?.signal }) };
+    }
     if (answer && record && method === 'GET' && route === '/v1/deployments/environments'
         && new URL(url).searchParams.get('includeArtifacts') === 'true') {
         const page = DeploymentEnvironmentListResultV1Schema.safeParse(answer.body);

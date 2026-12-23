@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -45,7 +46,7 @@ vi.mock('@/components/ui/popover', async (importOriginal) => {
 const child = createWorkflowDefinitionFixture({ inputs: [{ name: 'topic', valueType: 'string', required: true }],
     defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } });
 const definition = createWorkflowDefinitionFixture({ roles: [{ roleId: 'local_builder', name: 'Builder',
-    instructions: 'Build carefully', runsAs: { kind: 'session' }, workspaceWrites: 'deny' }] });
+    instructions: roleInstructionsFromTextV1('Build carefully'), runsAs: { kind: 'session' }, workspaceWrites: 'deny' }] });
 let harness: Awaited<ReturnType<typeof loadHarness>>;
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -493,7 +494,7 @@ describe('workflow editor declared bindings', () => {
         expect(current.roles?.map((role) => role.roleId)).toEqual(['local_builder', 'workflow_role_1']);
         await act(async () => screen.changeTextByTestId('editor-more-settings-roles-role-workflow_role_1-name', 'Local reviewer'));
         await act(async () => screen.changeTextByTestId('editor-more-settings-roles-role-workflow_role_1-instructions', 'Review this workflow'));
-        expect(current.roles?.[1]).toMatchObject({ name: 'Local reviewer', instructions: 'Review this workflow' });
+        expect(current.roles?.[1]).toMatchObject({ name: 'Local reviewer', instructions: roleInstructionsFromTextV1('Review this workflow') });
         await screen.pressByTestIdAsync('editor-more-settings-roles-role-workflow_role_1-reset');
         expect(current.roles).toEqual(initial.roles);
         expect(getStorage().getState().settings).toBe(settings);
