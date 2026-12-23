@@ -53,8 +53,6 @@ import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
-import { resolveSettingsSecretsKeySet } from '@/sync/encryption/resolveSettingsSecretsKeySet';
-import { normalizeAccountSettingsForLocalStorage } from '@/sync/domains/settings/accountSettingsNormalization';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -258,7 +256,7 @@ describe('confidential approval human continuation', () => {
                         header: encodePlainArtifactStoredContent(artifact.header), body: encodePlainArtifactStoredContent({ body: artifact.body }) });
                 }
                 if (path === '/v2/account/settings') return Response.json(AccountSettingsV2GetResponseSchema.parse({
-                    content: { t: 'plain', v: { secrets: savedResourceForChoice ? [] : personal,
+                    content: { t: 'plain', v: { secrets: [],
                         actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'secrets.shared.create': ['ui'] } } } }, version: 1,
                 }));
                 if (path === '/v1/account/saved-secrets/resources/materials' && rememberOutcomeUnknown && rememberedResource) return new Response('{}', { status: 503 });
@@ -289,11 +287,6 @@ describe('confidential approval human continuation', () => {
             expect(storage.getState().profile.id).toBe('account-a');
             expect(storage.getState().profileScope).toEqual({ serverId, accountId: 'account-a' });
         });
-        const keySet = await resolveSettingsSecretsKeySet({ credentials: connection.credentials,
-            scope: { serverId, accountId: 'account-a' } });
-        const local = normalizeAccountSettingsForLocalStorage({ raw: { secrets: personal }, mode: 'plain',
-            settingsSecretsKey: keySet?.writeKey ?? null });
-        storage.getState().applySettingsLocal({ secrets: local.secrets });
         storage.setState({ settingsVersion: 1 });
         await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [presentMachine(true)]);
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
