@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-const listServerProfiles = vi.fn();
+const listServerProfiles = vi.hoisted(() => vi.fn());
 vi.mock('@/server/serverProfiles', async importOriginal => ({
   ...await importOriginal<typeof import('@/server/serverProfiles')>(),
   listServerProfiles,

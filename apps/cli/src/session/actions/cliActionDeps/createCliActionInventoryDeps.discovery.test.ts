@@ -247,7 +247,7 @@ describe('native Action configuration discovery', () => {
       expect(unavailable).toMatchObject({ ok: false, errorCode: 'not_authenticated' });
       const foreignHome = await inventory.agentsConfigOptionsList!({ agentId, backendTargetKey, modelId: 'small',
         machineId: 'machine', serverId: 'other-home' });
-      expect(foreignHome).toMatchObject({ ok: false, errorCode: 'agent_inventory_probe_failed' });
+      expect(foreignHome).toMatchObject({ ok: false, errorCode: 'server_scope_mismatch' });
     } finally { await fixture.dispose(); }
   });
 });

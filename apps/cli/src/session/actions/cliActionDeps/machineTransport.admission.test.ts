@@ -1,3 +1,4 @@
+import '@/daemon/agentIsolation/agentIsolationTailscaleOs.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -132,7 +133,7 @@ describe('isolation and admin-access Machine admission', () => {
     const run = async (rootActionId: string, effectActionId: string, method: string) => {
       const local = vi.fn<MachineActionDirectTargetTransport['invoke']>().mockResolvedValue({ ok: true });
       // Home is the boundary this host child must not re-enter: its signed root admits Undo, not the child's family.
-      const home = vi.spyOn(machineRpc, 'callExactMachineRpc').mockRejectedValue(new Error('home_signed_authorization_rejected:effect_family'));
+      const home = vi.spyOn(machineRpc, 'callExactMachineRpc').mockReset().mockRejectedValue(new Error('home_signed_authorization_rejected:effect_family'));
       const transport = createCliMachineActionTransport({
         credentials: { token: 'fixture', encryption: null, credentialProvenance: 'stored_session' },
         serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.example.test',
@@ -335,7 +336,8 @@ describe('an Account\'s own local automation of a requester-isolation method', (
   const plugin = { kind: 'plugin', pluginId: 'acme.channel-wake' } as unknown as NonNullable<RpcActionExecutorContext['actionCaller']>;
 
   it.each([
-    ['a background plugin wake', { surface: 'plugin', authority: 'account_automation', actionCaller: plugin }],
+    ['a background plugin wake', { surface: 'plugin', authority: 'account_automation', actionCaller: plugin,
+      requesterWorkAttributionV1: { serverId: 'home', accountId: 'owner', machineId: 'machine-1', installationId: 'installation' } }],
     ['host automation', { surface: 'cli', authority: 'account_automation' }],
   ] as const)('sends %s through Home Machine ingress as its own Account', async (_name, context) => {
     const { result, effects, homeCalls } = await run({ ...context, actionRequestId: 'wake-1' });
@@ -348,8 +350,10 @@ describe('an Account\'s own local automation of a requester-isolation method', (
     ['an agent Session caller', { surface: 'agent', authority: 'account_automation',
       actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } }],
     ['work attributed to another Account', { surface: 'plugin', authority: 'account_automation', actionCaller: plugin,
-      runtimeAccountId: 'another-person' }],
+      runtimeAccountId: 'another-person',
+      requesterWorkAttributionV1: { serverId: 'home', accountId: 'another-person', machineId: 'machine-1', installationId: 'installation' } }],
     ['a Session-originated plugin call', { surface: 'plugin', authority: 'account_automation', actionCaller: plugin,
+      requesterWorkAttributionV1: { serverId: 'home', accountId: 'owner', machineId: 'machine-1', installationId: 'installation' },
       sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } } }],
   ] as const)('keeps refusing %s without reaching Home or the receiver', async (_name, context) => {
     const { result, effects, homeCalls } = await run({ ...context, actionRequestId: 'wake-2' } as RpcActionExecutorContext);

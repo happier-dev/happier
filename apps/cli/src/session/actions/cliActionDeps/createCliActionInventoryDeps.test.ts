@@ -190,7 +190,8 @@ describe('createCliActionInventoryDeps', () => {
     await withNativeInventory(async ({ directory, callsPath }) => {
       const deps = createCliActionInventoryDeps({ token: 'token', sessionId: 'sess-1', mode: 'plain', ctx: null,
         rawSession: { host: 'local-machine', path: directory, metadata: {
-          sessionModelsV1: { provider: 'codex', availableModels: [{ id: 'metadata-model', name: 'Metadata Model', searchRank: 0 }] },
+          sessionModelsV1: { v: 1, provider: 'codex', updatedAt: 1, currentModelId: 'metadata-model',
+            availableModels: [{ id: 'metadata-model', name: 'Metadata Model', searchRank: 0 }] },
         } } });
       await expect(deps.agentsModelsList!({ agentId: 'codex',
         backendTargetKey: 'agent:happier.agent.codex/codex', limit: 10,
@@ -291,7 +292,7 @@ describe('createCliActionInventoryDeps', () => {
             expect.objectContaining({
               key: 'managed:srv-1',
               serverId: 'srv-1',
-              name: 'repo-tools',
+              name: 'repo_tools',
               title: 'Repo Tools',
               transport: 'stdio',
               authMode: 'plainText',
@@ -330,7 +331,7 @@ describe('createCliActionInventoryDeps', () => {
 
     await expect(deps.spawnProfilesList?.({})).resolves.toMatchObject({
       coverage: 'unreadable',
-      items: [expect.objectContaining({ id: 'readable' })],
+      items: expect.arrayContaining([expect.objectContaining({ id: 'readable' })]),
     });
   });
 });

@@ -10,7 +10,7 @@ import { prepareCliManagedMachineWake } from './managedMachineWake';
 const wire = vi.hoisted(() => {
     const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
     const emit = (event: string, ...args: unknown[]) => { for (const listener of [...(listeners.get(event) ?? [])]) listener(...args); };
-    const socket = { connected: false, io: { timeout() {}, on() {}, off() {} },
+    const socket = { connected: false, io: { opts: {}, timeout() {}, on() {}, off() {} },
         on(event: string, listener: (...args: unknown[]) => void) { const group = listeners.get(event) ?? new Set(); group.add(listener); listeners.set(event, group); },
         off(event: string, listener: (...args: unknown[]) => void) { listeners.get(event)?.delete(listener); },
         connect() { socket.connected = true; emit('connect'); },

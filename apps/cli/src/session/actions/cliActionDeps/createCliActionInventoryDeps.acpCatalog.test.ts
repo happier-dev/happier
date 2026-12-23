@@ -3,7 +3,6 @@ import { once } from 'node:events';
 import axios from 'axios';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { AccountSettingsV2HistoryMutationRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { MachineAcpInventoryRequestSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { ACP_CATALOG_ROWS_ROUTE_V1, type AcpCatalogRecordV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -59,19 +58,14 @@ async function createInventory(status: 'ready' | 'partial' | 'unavailable' = 're
   retireOnRead?: boolean; retireOnWrite?: boolean;
   initialRevision?: number;
   initialRecord?: AcpCatalogRecordV1;
-  history?: 'complete' | 'unavailable';
   initialRowAbsent?: boolean;
-  interleaveOnHistoryRead?: boolean;
   admitPurposes?: boolean; beforeRowRead?: () => Promise<void>;
 }> = {}) {
   const requests: string[] = [];
   const writes: unknown[] = [];
-  const historyWrites: unknown[] = [];
-  let historySettings: Record<string, unknown> = { neighboringRoot: { keep: true }, acpCatalogSettingsV1: { v: 2, backends: record.definitions } };
   let currentRecord: AcpCatalogRecordV1 = options.initialRecord ?? record;
   let revision = options.initialRowAbsent ? -1 : options.initialRevision ?? 4;
   let current = true;
-  let interleaved = false;
   let purposeStatus: 'ready' | 'unavailable' | 'absent' = 'ready';
   const server = createServer(async (request, response) => {
     requests.push(`${request.method} ${request.url}`);
@@ -108,29 +102,6 @@ async function createInventory(status: 'ready' | 'partial' | 'unavailable' = 're
       response.end(JSON.stringify({ version: 7, content: { t: 'plain', v: {
         neighboringRoot: { keep: true }, acpCatalogSettingsV1: { v: 2, backends: record.definitions },
       } } }));
-    } else if (options.history && request.url === '/v2/account/settings/history') {
-      if (options.interleaveOnHistoryRead && !interleaved) {
-        interleaved = true;
-        currentRecord = { v: 1, definitions: [{ ...record.definitions[0], title: 'Later writer' }] };
-        revision += 1;
-      }
-      response.end(JSON.stringify({ snapshots: [{ version: 7, contentKind: 'plain', byteLength: 100, createdAt: '2026-10-09T00:00:00.000Z' }] }));
-    } else if (options.history && request.url === '/v2/account/settings/history/7') {
-      response.end(JSON.stringify({ version: 7, content: { t: 'plain', v: historySettings }, createdAt: '2026-10-09T00:00:00.000Z' }));
-    } else if (options.history && request.url === '/v2/account/settings/history/7/mutate' && request.method === 'POST') {
-      let body = '';
-      request.setEncoding('utf8');
-      request.on('data', (chunk: string) => { body += chunk; });
-      request.on('end', () => {
-        const mutation = AccountSettingsV2HistoryMutationRequestSchema.parse(JSON.parse(body));
-        historyWrites.push(mutation);
-        if (options.history === 'unavailable') { response.statusCode = 503; response.end('{}'); return; }
-        if (mutation.operation.kind !== 'normalize' || mutation.operation.content?.t !== 'plain') throw new Error('Expected plain history normalization');
-        historySettings = mutation.operation.content.v;
-        response.end(JSON.stringify({ status: 'applied' }));
-      });
-    } else if (options.history && request.url?.startsWith('/v1/account/entity-rows/') && request.url !== '/v1/account/entity-rows/prompt-library') {
-      response.end(JSON.stringify({ status: 'absent' }));
     } else { response.statusCode = 404; response.end('{}'); }
   });
   servers.push(server);
@@ -149,10 +120,10 @@ async function createInventory(status: 'ready' | 'partial' | 'unavailable' = 're
   const deps = createCliActionInventoryDeps({ token: credentials.token, credentials, savedSecretOperationContext: operationContext,
     sessionId: 'requester-session', mode: 'plain', ctx: null, rawSession: { metadata: { sessionModelsV1: {
       provider: 'customAcp', availableModels: [{ id: 'stale-model', name: 'Stale model' }] } } } });
-  return { deps, requests, writes, historyWrites, incumbent, operationContext, credentials,
+  return { deps, requests, writes, incumbent, operationContext, credentials,
     setPurposeStatus: (status: typeof purposeStatus) => { purposeStatus = status; },
     setRow: (next: AcpCatalogRecordV1) => { currentRecord = next; revision += 1; },
-    readRow: () => ({ record: currentRecord, revision }), readHistory: () => historySettings };
+    readRow: () => ({ record: currentRecord, revision }) };
 }
 
 describe('ACP Action inventory row authority', () => {
@@ -752,7 +723,7 @@ describe('ACP Action inventory row authority', () => {
       backends: [{ ...record.definitions[0], title: 'Edited Review' }],
     }) }));
     expect(requests).toContain(`POST ${ACP_CATALOG_ROWS_ROUTE_V1}`);
-    expect(result).toEqual({ ok: true, revision: 5, cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' } });
+    expect(result).toEqual({ ok: true, revision: 5 });
     expect(writes).toEqual([{ expectedRevision: 4, content: { t: 'plain', v: {
       v: 1, definitions: [{ ...record.definitions[0], title: 'Edited Review' }],
     } }, referencedSavedSecretIds: [], savedSecretRevisions: [] }]);
@@ -762,13 +733,9 @@ describe('ACP Action inventory row authority', () => {
     expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);
   });
 
-  it.each([
-    { history: 'complete', retireOnWrite: false },
-    { history: 'unavailable', retireOnWrite: false },
-    { history: 'complete', retireOnWrite: true },
-  ] as const)('projects acknowledged cleanup through both public mutation Actions (%j)', async options => {
+  it.each([false, true])('settles both public mutation Actions on the saved row and leaves settings history alone (custody retires after the write: %s)', async retireOnWrite => {
     for (const actionId of ['agents.acp.backends.upsert', 'agents.acp.backends.delete'] as const) {
-      const { credentials, operationContext, requests, writes, historyWrites, incumbent, readRow, readHistory } = await createInventory('ready', options);
+      const { credentials, operationContext, requests, writes, incumbent, readRow } = await createInventory('ready', { retireOnWrite });
       const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
         savedSecretOperationContext: operationContext, sessionId: 'requester-session', mode: 'plain', ctx: null }));
       const backend = { ...record.definitions[0], title: 'Acknowledged Action edit' };
@@ -777,18 +744,10 @@ describe('ACP Action inventory row authority', () => {
       });
       expect(writes).toHaveLength(1);
       expect(readRow()).toEqual({ revision: 5, record: { v: 1, definitions: actionId === 'agents.acp.backends.upsert' ? [backend] : [] } });
-      const cleanup = options.history === 'complete' && !options.retireOnWrite
-        ? { status: 'complete' } : { status: 'cleanup-pending', reason: 'history-incomplete' };
-      expect(result).toEqual({ ok: true, result: {
-        ...(actionId === 'agents.acp.backends.upsert' ? { backend, revision: 5 } : { backendId: backend.id, deleted: true }), cleanup,
-      } });
-      if (!options.retireOnWrite) {
-        expect(historyWrites).toEqual([expect.objectContaining({ operation: expect.objectContaining({
-          transferredPrivateCatalogRevisions: { acp: 5 }, removedRoots: ['acpCatalogSettingsV1'],
-        }) })]);
-        expect(Object.hasOwn(readHistory(), 'acpCatalogSettingsV1')).toBe(options.history === 'unavailable');
-      } else expect(historyWrites).toEqual([]);
-      expect(requests).not.toContain('POST /v2/account/settings');
+      expect(result).toMatchObject({ ok: true, result: actionId === 'agents.acp.backends.upsert'
+        ? { backend, revision: 5 } : { backendId: backend.id, deleted: true } });
+      expect(result).not.toHaveProperty('result.cleanup');
+      expect(requests.filter(request => request.includes('/account/settings'))).toEqual([]);
       expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);
     }
   });
@@ -803,8 +762,7 @@ describe('ACP Action inventory row authority', () => {
     expect(await executor.execute('agents.acp.backends.get', { backendId: backend.id }, { surface: 'cli', authority: 'present_user' }))
       .toEqual({ ok: true, result: { backend, revision: 5 } });
     expect(await executor.execute('agents.acp.backends.delete', { backendId: backend.id }, { surface: 'cli', authority: 'present_user',
-      presentUserConfirmation: { actionId: 'agents.acp.backends.delete' } })).toEqual({ ok: true, result: { backendId: backend.id, deleted: true,
-        cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' } } });
+      presentUserConfirmation: { actionId: 'agents.acp.backends.delete' } })).toMatchObject({ ok: true, result: { backendId: backend.id, deleted: true } });
     expect(await executor.execute('agents.acp.backends.get', { backendId: backend.id }, { surface: 'cli', authority: 'present_user' }))
       .toMatchObject({ ok: false, errorCode: 'acp_backend_not_found' });
     expect(writes).toMatchObject([{ expectedRevision: 4 }, { expectedRevision: 5, content: { t: 'plain', v: { v: 1, definitions: [] } } }]);
@@ -849,21 +807,6 @@ describe('ACP Action inventory row authority', () => {
       command: updated.launch.command, args: updated.launch.args,
     });
     expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);
-  });
-
-  it('returns its own acknowledged revision through the public Action when a later writer advances the row during cleanup', async () => {
-    const { credentials, operationContext, writes, readRow } = await createInventory('ready', {
-      history: 'complete', interleaveOnHistoryRead: true,
-    });
-    const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
-      savedSecretOperationContext: operationContext, sessionId: 'requester-session', mode: 'plain', ctx: null }));
-    const backend = { ...record.definitions[0], title: 'Own acknowledged edit' };
-    const result = await executor.execute('agents.acp.backends.upsert', { backend, expectedRevision: 4 }, {
-      surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId: 'agents.acp.backends.upsert' },
-    });
-    expect(writes).toHaveLength(1);
-    expect(readRow()).toEqual({ revision: 6, record: { v: 1, definitions: [{ ...record.definitions[0], title: 'Later writer' }] } });
-    expect(result).toMatchObject({ ok: true, result: { backend, revision: 5 } });
   });
 
   it('refuses both public stale draft mutations before any POST and preserves the actual row revision', async () => {

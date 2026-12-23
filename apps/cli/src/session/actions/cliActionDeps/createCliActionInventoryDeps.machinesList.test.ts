@@ -10,8 +10,10 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 
 const http = vi.hoisted(() => ({ get: vi.fn() }));
 // HTTP is the boundary; bootstrap parsing, inventory and Action projection stay real.
-vi.mock('axios', () => ({ default: { defaults: {}, get: http.get,
-  isAxiosError: (error: unknown) => Boolean(error && typeof error === 'object' && 'isAxiosError' in error) } }));
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: Object.assign(actual.default.create(), actual.default, { get: http.get }) };
+});
 
 describe('machines.list installation discovery', () => {
   it('reads exact Machine Details as an Agent only for a Machine visible to the requesting Account', async () => {

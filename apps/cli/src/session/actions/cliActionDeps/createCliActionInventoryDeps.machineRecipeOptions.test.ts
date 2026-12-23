@@ -280,7 +280,8 @@ it('offers first-party media and temporary display packages as cold software cho
     expect(result.result).not.toHaveProperty('machineRecipeDetails');
     const recipes = Object.values(reply.projection.familiesById.machineRecipes!.entriesById);
     expect(recipes.find(entry => entry.definition.id === 'virtual-display')?.definition.steps)
-        .toEqual([{ id: 'display-packages', kind: 'package', manager: 'apt', packages: [{ name: 'xvfb' }] }]);
+        .toEqual([{ id: 'display-packages', kind: 'package', manager: 'apt', packages: ['xvfb', 'openbox', 'at-spi2-core', 'dbus',
+            'libglib2.0-bin'].map(name => ({ name })) }]);
     expect(recipes.find(entry => entry.definition.id === 'ffmpeg')?.definition.steps)
         .toEqual([{ id: 'ffmpeg', kind: 'package', manager: 'apt', packages: [{ name: 'ffmpeg' }] }]);
 });

@@ -14,8 +14,7 @@ import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/re
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
-import { afterEach, expect, it, vi } from 'vitest';
-import { getCurrentTest } from 'vitest/suite';
+import { afterEach, expect, it, TestRunner, vi } from 'vitest';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -36,7 +35,7 @@ import type { ExecutionRunHostBridgeContract } from '@/agent/runtime/bridges/exe
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { resolveSessionRunnerEntrypointIdentityFromProcessCommand } from '@/daemon/sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
-import { hashProcessCommand } from '@/daemon/sessionRegistry';
+import { hashProcessCommand, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority,
   HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
@@ -67,6 +66,7 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { assertExecutionRunStructuredOutputModelAllowed } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { resolveDefaultScmBackendRegistry } from '@/scm/scmBackendCatalog';
 import { runSessionLoopLifecycle } from '@/agent/runtime/session/loop/lifecycle';
@@ -136,7 +136,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
   'reviewer_nested', 'reviewer_depth_exceeded', 'reviewer_turn_changed', 'reviewer_allowed', 'reviewer_off'] as const)('admits Session-hosted Runs through tracked daemon HTTP and current MCP occurrence wiring: %s', async retirement => {
   // Physical child exit shares this composed journey's budget. vi.waitFor's
   // one-second default is not the native supervisor's retirement contract.
-  const task = getCurrentTest()!;
+  const task = TestRunner.getCurrentTest()!;
   const home = await mkdtemp(join(tmpdir(), 'happier-session-run-snapshot-'));
   const reviewsPermission = retirement.startsWith('reviewer_');
   let reviewTurn = { turnId: 'review-causing-turn',
@@ -208,6 +208,11 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
   const credentials = await readStoredCredentialsForServerId(configuration.activeServerId);
   if (!credentials) throw new Error('Missing stored snapshot Account credentials');
   const installation = readOrCreateInstallationIdentitySync();
+  // The daemon marks each runner it starts; a Review reads its comparison as that marker's Account.
+  await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, happySessionId: sessionId,
+    startedBy: 'daemon', cwd: home, processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
+    requesterWorkAttributionV1: { serverId: configuration.activeServerId, accountId: 'snapshot-account',
+      machineId: 'snapshot-machine', installationId: installation.installationId } });
   const settingsResponse = AccountSettingsV2GetResponseSchema.parse({ version: 1,
     content: { t: 'plain', v: reviewsPermission ? { workDepthLimit: 4 } : {} } });
   const promptLibraryRows = PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed',
@@ -283,6 +288,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
       } }) };
     }
     if (path.endsWith('/execution-authorization/verify')) return { status: 200, data: { ok: true } };
+    if (path === '/v1/account/project-rows/list') return { status: 200, data: { status: 'listed', coverage: 'complete', rows: [] } };
     if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: {
       sessions: [createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain',
         metadata: JSON.stringify({ path: home, machineId: 'snapshot-machine' }) })],
@@ -653,7 +659,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
       const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-owner-run-actions-' });
       roots.push(repository.rootPath);
       await writeFile(join(repository.rootPath, repository.trackedPath), 'Changed fixture\n');
-      const generated = await executeScmDiffSummaryAction({ sessionId, machineId: 'snapshot-machine', backendTarget: readBackendTargetRefV2(backendTarget),
+      const generated = await executeScmDiffSummaryAction({ actionContext: { surface: 'cli', authority: 'present_user', runtimeAccountId: 'snapshot-account' }, sessionId, machineId: 'snapshot-machine', backendTarget: readBackendTargetRefV2(backendTarget),
         request: { cwd: repository.rootPath, source: { kind: 'workingTree' }, outputs: ['summary'],
           modelSelector: { modelId: 'snapshot-native-review' }, cachePolicy: { mode: 'bypass' } },
         executeCanonicalAction: (id, input) => executor.execute(id, input, {
@@ -764,6 +770,8 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
           sessionId,
           operation: 'execution_run.native_offered_model.read_v1',
           kind: 'protocol_error',
+          code: 'execution_run_contribution_snapshot_unavailable',
+          cause: { code: 'execution_run_contribution_snapshot_unavailable', stage: 'dispatch' },
           retryable: false,
         });
       } finally { await preview.release?.(); }
@@ -815,7 +823,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
         method: sessionId + ':' + SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1,
         callerAuthority: 'present_user',
         params: { runId: null, resume: false, start: { ...requestFor(childTarget, 'agentDefault'),
-          instructions: 'explicit-permission-owner-ready' } },
+          instructions: 'explicit-permission-owner-ready', permissionMode: 'workspace_write' } },
       }).then(result => {
         const response = ExecutionRunStartResponseSchema.safeParse(result);
         if (response.success) earlyRunId = response.data.runId;
@@ -961,7 +969,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
         params: secondOpinionRequest,
       });
       expect(normalizeExecutionRunRpcPayload(unavailableSource, { executionRunStart: true }), JSON.stringify({ unavailableSource, homeHttpFailures })).toMatchObject({
-        ok: false, code: 'role_source_incomplete', details: { executionRunStart: { runCreation: 'noRunCreated',
+        ok: false, code: 'target_unavailable', details: { executionRunStart: { runCreation: 'noRunCreated',
           refusal: { code: 'role_source_incomplete', phase: 'agent_start_context' } } },
       });
       roleArtifactsAvailable = true;
@@ -986,8 +994,11 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
         providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: fixture.providerCatalog } });
       const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-snapshot-review-' });
       roots.push(repository.rootPath);
-      const comparison = await captureScmComparison({ cwd: repository.rootPath, sessionId, source: { kind: 'workingTree' },
-        registry: await resolveDefaultScmBackendRegistry({ pluginRuntimeRegistry: fixture.registry }) });
+      // The daemon reads source control only in the Session's own directory.
+      Object.assign(tracked, { runnerAgentInvocationContext: { ...tracked.runnerAgentInvocationContext, cwd: repository.rootPath } });
+      const scmRegistry = await resolveDefaultScmBackendRegistry({ pluginRuntimeRegistry: fixture.registry });
+      const comparison = await runWithScmAccountScope('snapshot-account', () => captureScmComparison({ cwd: repository.rootPath, sessionId,
+        source: { kind: 'workingTree' }, registry: scmRegistry }));
       const retainedReview = await rpc.handleRequest({
         method: sessionId + ':' + SESSION_RPC_METHODS.EXECUTION_RUN_START, callerAuthority: 'present_user',
         params: ExecutionRunStartRequestSchema.parse({ intent: 'review', backendTarget,
@@ -1147,6 +1158,9 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
       // Replacement uses the same admitted external-plugin source but owns a
       // fresh manager and a fresh native PID. No old-generation adoption path.
       rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
+      // The signalled runner ended its Session client; its replacement opens another.
+      Object.assign(session, { readDaemonPluginToolCatalog:
+        createMutableApiSessionClientFixture({ sessionId, metadata }).readDaemonPluginToolCatalog });
       registration = register();
       const replacementResponse = await rpc.handleRequest({
         method: sessionId + ':' + SESSION_RPC_METHODS.EXECUTION_RUN_START, callerAuthority: 'present_user',
@@ -1211,7 +1225,8 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
     replaceAuthorityAfterAcquisition = true;
     await expect(resolver()).rejects.toMatchObject({ code: 'native_agent_privileged_effect_authority_unavailable' });
     await daemon.onChildExited(launcherPid, { reason: 'process-exited', code: 0, signal: null });
-    expect(trackedSessions.has(legacyPidSessionTrackingKey(launcherPid))).toBe(false);
+    // The Session keeps its key; its living runner takes over from the launcher.
+    expect(trackedSessions.get(legacyPidSessionTrackingKey(launcherPid))?.pid).toBe(process.pid);
     await vi.waitFor(() => expect(replacementDisposed).toHaveBeenCalledTimes(1));
     await expect(resolver()).rejects.toMatchObject({ code: 'native_agent_privileged_effect_authority_unavailable' });
   } finally {

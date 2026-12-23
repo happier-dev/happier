@@ -332,10 +332,11 @@ describe('MCP Machine Action transport disposition', () => {
     });
     const server = createServer((request, response) => {
       response.setHeader('Content-Type', 'application/json');
+      const path = request.url?.split('?', 1)[0];
       if (request.url === '/v1/account/encryption/currentness') response.end(JSON.stringify({ mode: 'plain', version: 1,
         settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
-      else if (request.url === '/v1/machines' && !inventoryAvailable) { response.statusCode = 503; response.end('{}'); }
-      else if (request.url === '/v1/machines') response.end(JSON.stringify([
+      else if (path === '/v1/machines' && !inventoryAvailable) { response.statusCode = 503; response.end('{}'); }
+      else if (path === '/v1/machines') response.end(JSON.stringify([
         machine('online', 'claude', true), machine('offline', 'kilo', false), machine('revoked', 'pi', false, 2),
       ]));
       else if (request.url === '/v1/account/entity-rows/mcp') response.end(JSON.stringify({ status: 'present', revision: 1,

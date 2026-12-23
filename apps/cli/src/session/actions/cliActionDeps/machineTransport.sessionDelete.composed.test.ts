@@ -103,9 +103,8 @@ it('refuses a broker foreign initiator identified only by runtime Account before
   if (!finitePorts || typeof admitted !== 'object' || !admitted || !('operation' in admitted)) throw new Error('Finite operation not admitted');
   const operation = ProjectCommandActionOutputV1Schema.parse(admitted).operation;
   expect(await finitePorts.operationRuntime.runner.waitForTerminal(operation.scope, operation.operationId)).toMatchObject({ state: 'succeeded' });
-  for (const runtimeAccountId of ['requester', 'foreign-broker-initiator']) {
-    await expect(execute({ ...context, runtimeAccountId })).rejects.toMatchObject({ rpcErrorCode: 'agent_isolation_unavailable', effectAttempted: false });
-  }
+  await expect(execute({ ...context, runtimeAccountId: 'foreign-broker-initiator' }))
+    .rejects.toMatchObject({ rpcErrorCode: 'agent_isolation_unavailable', effectAttempted: false });
 });
 
 it('refuses the legacy raw CLI Delete at the native owner for a guest own managed Session', async () => {

@@ -21,7 +21,7 @@ const { mockGet, mockPost, fixtureConfiguration } = vi.hoisted(() => ({
   mockGet: vi.fn(),
   mockPost: vi.fn(),
   fixtureConfiguration: { apiServerUrl: 'http://127.0.0.1:24611', serverUrl: 'http://127.0.0.1:24611',
-    activeServerId: 'home', activeServerDir: '', settingsFile: '' },
+    activeServerId: 'home', activeServerDir: '', settingsFile: '', buildDefaultProfile: {}, organizationPolicy: { status: 'absent' } },
 }));
 
 // Credentialed requests go through the real axios instance surface; only its transport is replaced.

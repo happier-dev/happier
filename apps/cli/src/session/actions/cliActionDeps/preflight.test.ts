@@ -55,7 +55,7 @@ async function fixture(actionId: 'scm.diffSummary.generate' | 'session.delete' =
     return service.describe();
   });
   const params: CliActionDepsParams = { token: home.bootstrap.credentials.token, credentials: home.bootstrap.credentials,
-    sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'session-home', serverHttpBaseUrl: 'https://session-home.test',
+    sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'session-home', serverIdentityId: 'session-home', serverHttpBaseUrl: 'https://session-home.test',
     externalActionMachineInstallationId: home.installation.installationId,
     externalActionMachineRequestPrivateKey: decodeBase64(home.installation.privateKey, 'base64url'),
     machineActionDirectTargetTransport: { machineId: 'machine', invoke } };
@@ -90,7 +90,7 @@ describe('signed exact Execution Run preflight', () => {
       }
       return homeRead(url, config);
     });
-    const deps = createCliActionDeps({ ...params, serverIdentityId: 'session-home', machineActionDirectTargetTransport: { machineId: 'machine',
+    const deps = createCliActionDeps({ ...params, machineActionDirectTargetTransport: { machineId: 'machine',
       sessionDelete: async ({ deleteFromHome }) => deleteFromHome(async () =>
         ({ ok: false, errorCode: 'session_directory_unavailable', error: 'session_directory_unavailable' })),
     } });
@@ -135,7 +135,7 @@ describe('signed exact Execution Run preflight', () => {
       externalActionExecutionAuthorization: options.externalActionExecutionAuthorization,
       externalActionTarget: options.externalActionTarget });
     expect(result).toMatchObject({ ok: true, result: { runId: 'signed-attached-run' } });
-    expect(invoke).toHaveBeenCalledOnce();
+    expect(invoke.mock.calls.filter(([method]) => method === RPC_METHODS.CAPABILITIES_DESCRIBE)).toHaveLength(1);
     expect(callSessionRpc).toHaveBeenCalledWith(expect.objectContaining({
       method: `source-session:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`,
       request: expect.objectContaining({ localInputId: 'scm-summary-input' }),

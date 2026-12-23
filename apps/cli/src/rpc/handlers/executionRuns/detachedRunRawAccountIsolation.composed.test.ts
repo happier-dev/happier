@@ -59,8 +59,8 @@ describe('detached Run raw ingress Account isolation', () => {
       const stop = (accountId: string) => rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId },
         { rpcContext: requester(accountId) });
       await expect(stop('custodian')).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
-      await expect(stop('grantee')).resolves.toEqual({ ok: true, status });
-      await expect(stop('grantee')).resolves.toEqual({ ok: true, status });
+      await expect(stop('grantee')).resolves.toEqual({ ok: true, status, outcome: 'already_finished' });
+      await expect(stop('grantee')).resolves.toEqual({ ok: true, status, outcome: 'already_finished' });
     },
   );
 

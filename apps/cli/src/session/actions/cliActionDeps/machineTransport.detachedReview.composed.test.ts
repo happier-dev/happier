@@ -142,6 +142,7 @@ it.each([
     expect(sourceRead).toBe(true);
     const result = started.result as { reviewRound: { reviewId: string } };
     expect.soft(result).toMatchObject({ reviewTarget: { locator, headOid, url } });
-    expect(await records.read(result.reviewRound.reviewId)).toMatchObject({ title });
+    expect(await records.read(result.reviewRound.reviewId)).toMatchObject({
+      title: `${title} · https://gitlab.example.test/qa/fixture #7` });
   });
 });
