@@ -423,6 +423,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   forCarriedReview?: boolean;
   carriedContributedSecretInputPaths?: readonly string[];
   handoffTargetReplacementApproval?: NonNullable<ActionExecutorContext['handoffTargetReplacementApproval']>;
+  sessionCreationDirectoryApproval?: NonNullable<ActionExecutorContext['sessionCreationDirectoryApproval']>;
   /** Already read by the caller; null when the step strands nothing. */
   teamArtifactCustody?: TeamArtifactCustodyReviewV1 | null;
   executeCanonicalAction?: ExecutePreparationAction;
@@ -817,6 +818,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     actionId: params.actionId,
     ...(sessionStateFieldBasis ? { sessionStateFieldBasis } : {}),
     ...(params.handoffTargetReplacementApproval ? { handoffTargetReplacementApproval: params.handoffTargetReplacementApproval } : {}),
+    ...(params.sessionCreationDirectoryApproval ? { sessionCreationDirectoryApproval: params.sessionCreationDirectoryApproval } : {}),
     ...(params.hostReviewedChildren ? { hostReviewedChildren: params.hostReviewedChildren } : {}),
     ...(params.context.sessionTargetsV1 ? { sessionTargets: params.context.sessionTargetsV1.targets } : {}),
     // This private preview is distinct from shared observations. A declared

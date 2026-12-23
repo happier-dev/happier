@@ -5439,6 +5439,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(deploymentReview === undefined ? {} : { deploymentReview }),
       ...(hostReviewedChildren ? { hostReviewedChildren } : {}),
       ...(requiredHandoffTargetApproval ? { handoffTargetReplacementApproval: requiredHandoffTargetApproval } : {}),
+      ...(requiredDirectoryApproval ? { sessionCreationDirectoryApproval: requiredDirectoryApproval } : {}),
       teamArtifactCustody,
       executeCanonicalAction: (id, input, childContext) => childContext ? executeHostChild(id, input, childContext) : executeInvocation(id, input, ctx),
       ...(widgetSourceRead ? { widgetSurfaceRead: widgetSourceRead } : {}),

@@ -2118,6 +2118,8 @@ describe('session.spawn_new canonical execution', () => {
       executionOriginV1: expect.objectContaining({ approvalProfileId: 'builtin:apply-safe' }),
       approval: { flow: 'deferred', result: 'required' },
       sessionCreationDirectoryApproval: directoryApproval,
+      // The person deciding reads which folder will be made.
+      preview: { sessionCreationDirectoryApproval: directoryApproval },
     });
 
     await expect(executor.execute('approval.request.decide', {

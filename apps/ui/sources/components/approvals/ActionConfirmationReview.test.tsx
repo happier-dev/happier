@@ -135,6 +135,24 @@ describe('native confirmation of a carried executor review', () => {
     }
   });
 
+  it('says that the folder of a new Session does not exist yet', async () => {
+    const { preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text');
+    await preloadTranslations('en');
+    setPreferredLanguageFromSettings('en');
+    const { ActionConfirmationReviewFacts } = await import('./ActionConfirmationReview');
+    const executionTarget = { serverId: 'home', machineId: 'devbox' };
+    const screen = await renderScreen(<ActionConfirmationReviewFacts actionId="session.spawn_new"
+      actionArgs={getActionSpec('session.spawn_new').inputSchema.parse({ executionTarget, directory: { kind: 'path', path: '/work/gone' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } })}
+      preview={{ summary: 'Create session.', sessionCreationDirectoryApproval: { v: 1, executionTarget, directory: '/work/gone' } }}
+      summaryPlacement="host" serverId={null} testID="actions.confirmation-review" />);
+    try {
+      expect(screen.getTextContent()).toContain(t('newSession.createDirectoryConfirm', { directory: '/work/gone' }));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('shows each reviewed Domain setup Machine and one administrator access remedy', async () => {
     const { preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text');
     await preloadTranslations('en');

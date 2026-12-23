@@ -26,6 +26,7 @@ import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/mac
 import { MachineAdminAccessSetInputV1Schema } from '@happier-dev/protocol/actions/specs/machine/adminAccess';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
+import { SessionCreationDirectoryApprovalV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
@@ -75,6 +76,7 @@ export const ApprovalPreviewFacts = React.memo(function ApprovalPreviewFacts(pro
     serverId?: string | null;
 }>) {
     return <>
+        {props.request?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && <SpawnNewDirectoryNotice preview={props.preview} />}
         {props.request?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
             && readRecord(props.preview).teamCredentialDefaults === 'unavailable_without_requester_team'
             ? <SpawnTeamCredentialDefaultsNotice /> : null}
@@ -83,6 +85,14 @@ export const ApprovalPreviewFacts = React.memo(function ApprovalPreviewFacts(pro
         <MachineSetupRecipePreview request={props.request} preview={props.preview} serverId={props.serverId ?? null} />
     </>;
 });
+
+/** Why a start asks at all: the Machine found no such folder, and agreeing makes it. */
+function SpawnNewDirectoryNotice(props: Readonly<{ preview: unknown }>) {
+    usePreferredLanguage();
+    const approval = SessionCreationDirectoryApprovalV1Schema.safeParse(readRecord(props.preview).sessionCreationDirectoryApproval);
+    return approval.success ? <AttentionBanner testID="approvals.preview.new-directory" tone="warning"
+        title={t('newSession.createDirectoryConfirm', { directory: approval.data.directory })} /> : null;
+}
 
 function SpawnTeamCredentialSources(props: Readonly<{ preview: unknown }>) {
     usePreferredLanguage();
