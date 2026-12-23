@@ -4629,7 +4629,9 @@ function deferActionPort<T>(create: () => T): () => T {
             ?? (await readAccountSessionControlTarget(accountContext, sessionId, context?.signal)).target?.machineId;
         } catch (error) {
           if (error instanceof SessionSnapshotReadError) {
-            return { ok: false, errorCode: error.errorCode, errorMessage: error.errorCode };
+            // A Session the Home does not know, or this Account cannot open, is one typed cause for the person.
+            const errorCode = error.errorCode === 'not_found' || error.errorCode === 'forbidden' ? 'session_not_found' : error.errorCode;
+            return { ok: false, errorCode, errorMessage: errorCode };
           }
           throw error;
         }

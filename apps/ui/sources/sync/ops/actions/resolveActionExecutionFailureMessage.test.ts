@@ -115,6 +115,11 @@ describe('Action failure presentation', () => {
             expect(resolveActionExecutionErrorMessage({ code }, '', { closedCodesOnly: true })).toBe(expected);
         });
 
+    it('names a typed Session id that opens no Session, rather than a missing artifact', () => {
+        expect(resolveActionExecutionErrorMessage({ errorCode: 'session_not_found' }, '', { closedCodesOnly: true }))
+            .toBe(t('errors.sessionNotFound'));
+    });
+
     it('names the missing Session behind choices that come from a Session (walkthrough Narrator)', () => {
         const reason = resolveActionExecutionErrorMessage({ errorCode: 'session_not_selected' }, '', { closedCodesOnly: true });
         expect(reason).not.toBe('');

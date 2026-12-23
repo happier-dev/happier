@@ -514,6 +514,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'machine_not_selected') return t('workflows.page.unavailable.machine_not_selected');
     // A read or run that needs a Session nobody chose (a walkthrough's Narrator choices come from its Session).
     if (code === 'session_not_selected') return t('errors.sessionNotSelected');
+    // A typed Session id that opens no Session for this Account (unknown, or not this Account's).
+    if (code === 'session_not_found') return t('errors.sessionNotFound');
     if (code === 'session_runner_unavailable') return t('errors.sessionRunnerUnavailable');
     // A Home or Machine answer the reader could not parse; the code alone says nothing to a person.
     if (code === 'invalid_response') return t('errors.unreadableReply');

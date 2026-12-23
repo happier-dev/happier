@@ -315,6 +315,30 @@ describe('qualified input field options scope', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('says a typed Session id names no Session this Account can open, instead of a generic not found', async () => {
+        const origin = 'https://typed-unknown-session.example';
+        const serverId = await harness.addHome({ name: 'Typed Session', serverUrl: origin,
+            serverIdentityId: 'srv_typed_unknown_session', accountId: 'viewer', currentAccount: true });
+        // The Home answers the Session read for an id it does not know (or this Account cannot open).
+        harness.answer(serverId, 'GET /v2/sessions/typed-unknown', { status: 404, body: { error: 'Session not found' } });
+        const narratorField = InputFieldHintSchema.parse(
+            getActionSpec('review.walkthrough').inputHints?.fields.find(field => field.path === 'narrator.engineId'),
+        );
+        let observed: InputFieldOptionsState | undefined;
+        function NarratorOptions() {
+            const { binding } = useServerCredentialAccountScopeBinding(serverId);
+            const options = useInputFieldOptions({ serverId, sessionId: null, enabled: !!binding, accountLifetime: binding,
+                requests: [{ actionId: 'review.walkthrough', field: narratorField, draftInput: { sessionId: 'typed-unknown' } }] });
+            observed = options.resolveOptions.state?.(narratorField);
+            return <View testID="narrator.options" accessibilityLabel={observed?.status} accessibilityHint={observed?.errorCode} />;
+        }
+        const screen = await renderScreen(<NarratorOptions />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('narrator.options')?.props.accessibilityLabel).not.toBe('loading'));
+            expect({ status: observed?.status, errorCode: observed?.errorCode }).toEqual({ status: 'failed', errorCode: 'session_not_found' });
+        } finally { await screen.unmount(); }
+    });
+
     it('selects a real capture participant in an unsaved composer and starts without inventing an inventory', async () => {
         const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
         await loadSyncSingletonForTests();
