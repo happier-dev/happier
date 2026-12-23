@@ -10,7 +10,8 @@ import { readLaunchdLoadedStatus } from './discovery/readLaunchdLoadedStatus.js'
 import { runWindowsScheduledTaskQuery } from './runWindowsScheduledTaskQuery.js';
 import { buildLaunchdPlistXml } from './launchd.js';
 import { mergeServiceEnvWithPath } from './path.js';
-import { renderSystemdServiceUnit } from './systemd.js';
+import { writeOwnerOnlyTextFile } from './ownerOnlyFile.js';
+import { renderSystemdEnvironmentFile, renderSystemdServiceUnit } from './systemd.js';
 import {
   buildReadWindowsScheduledTaskStatusPowerShellCommand,
   buildRegisterWindowsUserScheduledTaskPowerShellCommand,
@@ -51,6 +52,8 @@ export type ServiceSpec = Readonly<{
   programArgs: readonly string[];
   workingDirectory?: string;
   env?: Record<string, string>;
+  /** Keep `env` readable only by the user that starts the service. */
+  protectEnv?: boolean;
   runAsUser?: string;
   stdoutPath?: string;
   stderrPath?: string;
@@ -62,6 +65,8 @@ export type ServiceDefinition = Readonly<{
   path: string;
   contents: string;
   mode: number;
+  /** Values the definition refers to by path instead of holding them itself. */
+  environmentFile?: Readonly<{ path: string; contents: string }>;
 }>;
 
 export type PlannedWrite = Readonly<{ path: string; contents: string; mode?: number }>;
@@ -113,6 +118,7 @@ function normalizeSpec(spec: ServiceSpec): Required<ServiceSpec> {
     programArgs,
     workingDirectory: String(spec?.workingDirectory ?? '').trim(),
     env: spec?.env ?? {},
+    protectEnv: spec?.protectEnv === true,
     runAsUser: String(spec?.runAsUser ?? '').trim(),
     stdoutPath: String(spec?.stdoutPath ?? '').trim(),
     stderrPath: String(spec?.stderrPath ?? '').trim(),
@@ -124,6 +130,10 @@ function systemdUnitPathForLabel(params: Readonly<{ homeDir: string; label: stri
   const unit = `${params.label}.service`;
   if (params.mode === 'system') return join('/etc/systemd/system', unit);
   return join(String(params.homeDir ?? '').trim() || '', '.config', 'systemd', 'user', unit);
+}
+
+function systemdEnvironmentFilePath(unitPath: string): string {
+  return unitPath.replace(/\.service$/u, '.env');
 }
 
 function launchdPlistPathForLabel(params: Readonly<{ homeDir: string; label: string; mode: ServiceMode }>): string {
@@ -180,18 +190,22 @@ export function buildServiceDefinition(params: Readonly<{ backend: ServiceBacken
   if (backend === 'systemd-user' || backend === 'systemd-system') {
     const mode: ServiceMode = backend === 'systemd-system' ? 'system' : 'user';
     const path = resolveServiceDefinitionPath({ platform: 'linux', mode, homeDir: params.homeDir, label: s.label });
+    const { PATH: servicePath, ...values } = mergedEnv;
+    const environmentFile = s.protectEnv && Object.keys(values).length > 0
+      ? { path: systemdEnvironmentFilePath(path), contents: renderSystemdEnvironmentFile(values) } : undefined;
     const contents = renderSystemdServiceUnit({
       description: s.description,
       execStart: s.programArgs,
       workingDirectory: s.workingDirectory,
-      env: mergedEnv,
+      env: environmentFile ? { ...(servicePath === undefined ? {} : { PATH: servicePath }) } : mergedEnv,
+      environmentFile: environmentFile?.path,
       restart: s.restartPolicy,
       runAsUser: s.runAsUser,
       stdoutPath: s.stdoutPath,
       stderrPath: s.stderrPath,
       wantedBy: mode === 'system' ? 'multi-user.target' : 'default.target',
     });
-    return { kind: 'systemd-service', path, contents, mode: 0o644 };
+    return { kind: 'systemd-service', path, contents, mode: 0o644, ...(environmentFile ? { environmentFile } : {}) };
   }
 
   if (backend === 'launchd-user' || backend === 'launchd-system') {
@@ -206,7 +220,7 @@ export function buildServiceDefinition(params: Readonly<{ backend: ServiceBacken
       workingDirectory: s.workingDirectory,
       keepAliveOnFailure: true,
     });
-    return { kind: 'launchd-plist', path, contents, mode: 0o644 };
+    return { kind: 'launchd-plist', path, contents, mode: s.protectEnv ? 0o600 : 0o644 };
   }
 
   if (backend === 'schtasks-user' || backend === 'schtasks-system') {
@@ -219,7 +233,7 @@ export function buildServiceDefinition(params: Readonly<{ backend: ServiceBacken
       stdoutPath: s.stdoutPath,
       stderrPath: s.stderrPath,
     });
-    return { kind: 'windows-wrapper-ps1', path, contents, mode: 0o644 };
+    return { kind: 'windows-wrapper-ps1', path, contents, mode: s.protectEnv ? 0o600 : 0o644 };
   }
 
   throw new Error(`Unsupported backend: ${backend}`);
@@ -276,6 +290,8 @@ export function planServiceAction(params: Readonly<{
   label: string;
   definitionPath?: string;
   definitionContents?: string;
+  /** A built definition; supplies the path, contents and access of everything it needs on disk. */
+  definition?: ServiceDefinition;
   taskName?: string;
   persistent?: boolean;
   uid?: number | null;
@@ -285,8 +301,8 @@ export function planServiceAction(params: Readonly<{
   const backend = String(params.backend ?? '').trim() as ServiceBackend;
   const action = String(params.action ?? '').trim();
   const label = String(params.label ?? '').trim();
-  const definitionPath = String(params.definitionPath ?? '').trim();
-  const contents = String(params.definitionContents ?? '');
+  const definitionPath = String(params.definition?.path ?? params.definitionPath ?? '').trim();
+  const contents = String(params.definition?.contents ?? params.definitionContents ?? '');
   const taskName = String(params.taskName ?? '').trim();
   const persistent = params.persistent !== false;
   const uid = resolveUid(params.uid);
@@ -302,7 +318,8 @@ export function planServiceAction(params: Readonly<{
 
   if (action === 'install' || ((action === 'start' || action === 'restart') && contents)) {
     if (!definitionPath) throw new Error('definitionPath is required for install');
-    writes.push({ path: definitionPath, contents, mode: 0o644 });
+    if (params.definition?.environmentFile) writes.push({ ...params.definition.environmentFile, mode: 0o600 });
+    writes.push({ path: definitionPath, contents, mode: params.definition?.mode ?? 0o644 });
   }
 
   if (backend === 'systemd-user' || backend === 'systemd-system') {
@@ -325,7 +342,10 @@ export function planServiceAction(params: Readonly<{
         expectedFailure: 'service-absent',
       });
       commands.push({ cmd: 'systemctl', args: [...prefix, 'daemon-reload'] });
-      return { writes, commands, removals: [{ path: definitionPath, beforeCommandIndex: 1 }] };
+      return { writes, commands, removals: [
+        { path: definitionPath, beforeCommandIndex: 1 },
+        ...(definitionPath.endsWith('.service') ? [{ path: systemdEnvironmentFilePath(definitionPath), beforeCommandIndex: 1 }] : []),
+      ] };
     }
     if (action === 'start') {
       if (writes.length > 0) commands.push({ cmd: 'systemctl', args: [...prefix, 'daemon-reload'] });
@@ -855,7 +875,8 @@ async function writeAtomicTextFile(path: string, contents: string, mode: number)
   const dir = dirname(path);
   await mkdir(dir, { recursive: true });
   const tmp = join(dir, `.tmp.${Date.now()}.${Math.random().toString(16).slice(2)}`);
-  await writeFile(tmp, contents, 'utf-8');
+  if (mode === 0o600) await writeOwnerOnlyTextFile(tmp, contents);
+  else await writeFile(tmp, contents, 'utf-8');
   await rename(tmp, path);
   try {
     await chmod(path, mode);

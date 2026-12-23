@@ -18,6 +18,14 @@ function escapeSystemdEnvValue(value: string): string {
   return `"${escaped}"`;
 }
 
+/** `EnvironmentFile=` contents. Unlike `Environment=`, `%` is literal and `$` needs an escape. */
+export function renderSystemdEnvironmentFile(env: Readonly<Record<string, string>>): string {
+  return Object.entries(env).map(([key, value]) => {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(`Invalid systemd environment variable name: ${key}`);
+    return `${key}="${String(value ?? '').replace(/[\\"$`]/g, '\\$&')}"\n`;
+  }).join('');
+}
+
 function assertSingleLineSystemdField(fieldName: string, value: string): string {
   const s = String(value ?? '');
   if (s.includes('\n') || s.includes('\r')) {
@@ -59,6 +67,7 @@ export function renderSystemdServiceUnit(params: Readonly<{
   execStart: string | readonly string[];
   workingDirectory?: string;
   env?: Record<string, string>;
+  environmentFile?: string;
   restart?: string;
   killMode?: 'control-group' | 'mixed' | 'process' | 'none';
   slice?: string;
@@ -100,7 +109,11 @@ export function renderSystemdServiceUnit(params: Readonly<{
     throw new Error('execStart is required');
   }
 
-  const envLines = systemdEnvLines(params.env);
+  const environmentFile = assertSingleLineSystemdField('environmentFile', String(params.environmentFile ?? '').trim());
+  const envLines = [
+    ...systemdEnvLines(params.env),
+    ...(environmentFile ? [`EnvironmentFile=${environmentFile.replaceAll('%', '%%')}`] : []),
+  ];
   const workDirLine = workDir ? `WorkingDirectory=${workDir}\n` : '';
   const userLine = runAsUser ? `User=${runAsUser}\n` : '';
   const umaskLine = umask ? `UMask=${umask}\n` : '';

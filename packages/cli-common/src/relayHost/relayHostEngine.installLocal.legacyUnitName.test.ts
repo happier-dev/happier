@@ -299,6 +299,61 @@ describe('RelayHostEngine (installOrUpdate local legacy unit name)', () => {
     }
   }, 60_000);
 
+  it('installs a preview relay beside a running stable relay on its own port', async () => {
+    const originalPlatform = process.platform;
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-relay-host-stable-beside-preview-'));
+    const serverBinaryPath = join(homeDir, 'payload', 'happier-server');
+    const stableRoot = join(homeDir, '.happier', 'self-host');
+    const unitDir = join(homeDir, '.config', 'systemd', 'user');
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    try {
+      await mkdir(join(homeDir, 'payload'), { recursive: true });
+      await writeFile(serverBinaryPath, '#!/bin/sh\necho ok\n', 'utf8');
+      await mkdir(join(stableRoot, 'config'), { recursive: true });
+      await writeFile(join(stableRoot, 'config', 'server.env'), 'PORT=4010\n', 'utf8');
+      await writeFile(join(stableRoot, 'self-host-state.json'), JSON.stringify({
+        version: 'stable-1', channel: 'stable', mode: 'user', purpose: { kind: 'generic' },
+      }), 'utf8');
+
+      vi.doMock('node:os', async () => ({
+        ...await vi.importActual<typeof import('node:os')>('node:os'), homedir: () => homeDir,
+      }));
+      vi.doMock('node:child_process', async () => ({
+        ...await vi.importActual<typeof import('node:child_process')>('node:child_process'),
+        spawnSync: (_cmd: string, args: readonly string[] = []) => ({
+          status: 0,
+          stdout: args.includes('happier-server.service')
+            ? 'LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\n'
+            : 'LoadState=not-found\nActiveState=inactive\nSubState=dead\nUnitFileState=\n',
+          stderr: '',
+        }),
+      }));
+      const { applyServicePlan, buildServiceDefinition, planServiceAction } = await import('../service/index.js');
+      const definition = buildServiceDefinition({ backend: 'systemd-user', homeDir, spec: {
+        label: 'happier-server', programArgs: [join(stableRoot, 'bin', 'happier-server')],
+        workingDirectory: stableRoot, env: { PATH: '/usr/bin', PORT: '4010' }, protectEnv: true } });
+      await applyServicePlan(planServiceAction({ backend: 'systemd-user', action: 'install', label: 'happier-server', definition }), { runCommands: false });
+
+      const { createRelayHostEngine } = await import('./relayHostEngine.js');
+      const engine = createRelayHostEngine({
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+        runRemoteText: async () => ({ status: 0, stdout: '', stderr: '' }),
+        copyLocalDirectoryToRemote: async () => {},
+        installRemoteComponent: async () => ({ binaryPath: '$HOME/.happier/happier-server/current/happier-server', versionId: 'preview-1' }),
+        localInstallPolicy: { runServiceCommands: false, skipHealthCheck: true },
+      });
+      await expect(engine.installOrUpdate({
+        target: { kind: 'local' }, mode: 'user', channel: 'preview', selfHostRelayBinaryOverride: serverBinaryPath,
+      })).resolves.toEqual({ relayUrl: expect.stringContaining('http://'), mode: 'user' });
+      await expect(access(join(unitDir, 'happier-server.service'))).resolves.toBeUndefined();
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform });
+      vi.resetModules();
+      vi.clearAllMocks();
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it('migrates the legacy unsuffixed launchd plist to the suffixed plist on macOS', async () => {
     const originalPlatform = process.platform;
 

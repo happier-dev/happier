@@ -42,6 +42,7 @@ export async function installService({
     label,
     definitionPath: definition.path,
     definitionContents: definition.contents,
+    definition,
     taskName,
     persistent,
     uid,
@@ -66,6 +67,7 @@ export async function uninstallService({
 
   if (registration === 'absent') {
     await rm(definition.path, { force: true });
+    if (definition.environmentFile) await rm(definition.environmentFile.path, { force: true });
     return { backend, taskName: taskName || null };
   }
 

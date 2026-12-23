@@ -139,10 +139,10 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
     globalThis.fetch = vi.fn(async () => {
       const homeDir = mockedLocalHost.homeDir;
       if (homeDir) {
-        const unitPath = join(homeDir, '.config', 'systemd', 'user', 'happier-server-preview.service');
+        const unitPath = join(homeDir, '.config', 'systemd', 'user', 'happier-server-preview.env');
         const unit = await readFile(unitPath, 'utf8').catch(() => '');
-        const receiptPath = unit.match(/^Environment=HAPPIER_SERVER_STARTUP_RECEIPT_PATH=(.+)$/mu)?.[1]?.replace(/^"|"$/gu, '');
-        const nonce = unit.match(/^Environment=HAPPIER_SERVER_STARTUP_RECEIPT_NONCE=(.+)$/mu)?.[1]?.replace(/^"|"$/gu, '');
+        const receiptPath = unit.match(/^HAPPIER_SERVER_STARTUP_RECEIPT_PATH=(.+)$/mu)?.[1]?.replace(/^"|"$/gu, '');
+        const nonce = unit.match(/^HAPPIER_SERVER_STARTUP_RECEIPT_NONCE=(.+)$/mu)?.[1]?.replace(/^"|"$/gu, '');
         if (receiptPath && nonce) {
           await mkdir(dirname(receiptPath), { recursive: true });
           await writeFile(receiptPath, JSON.stringify({
@@ -214,8 +214,8 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
       });
 
       expect(lockEvents).toEqual(['home:lifecycle:acquired', 'home:lifecycle:released']);
-      const unit = await readFile(join(runtime.homeDir, '.config', 'systemd', 'user', 'happier-server-preview.service'), 'utf8');
-      expect(unit).toMatch(/^Environment=HAPPIER_SQLITE_AUTO_MIGRATE=0$/mu);
+      const unit = await readFile(join(runtime.homeDir, '.config', 'systemd', 'user', 'happier-server-preview.env'), 'utf8');
+      expect(unit).toMatch(/^HAPPIER_SQLITE_AUTO_MIGRATE="0"$/mu);
       const envText = await readFile(join(runtime.defaults.configDir, 'server.env'), 'utf8');
       expect(envText).toContain('AUTH_ANONYMOUS_SIGNUP_ENABLED=0');
       const stateText = await readFile(join(runtime.defaults.installRoot, 'self-host-state.json'), 'utf8');

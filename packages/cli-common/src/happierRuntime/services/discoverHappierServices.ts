@@ -482,12 +482,16 @@ function syntheticTaskDefinition(file: ServiceDefinitionFile): ParsedWindowsSche
 async function parseServiceDefinition(params: Readonly<{
     definitionFile: ServiceDefinitionFile;
     fsApi: DiscoverFs;
-}>): Promise<ServiceDefinition | null> {
+}>): Promise<ServiceDefinition | 'owner-only' | null> {
     const contents = await (params.fsApi.readFile ?? readFile)(params.definitionFile.path, 'utf8').catch((cause: unknown) => {
-        if (!isKnownHappierLabel(params.definitionFile.label) || (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ENOENT')) return null;
+        const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : null;
+        if (!isKnownHappierLabel(params.definitionFile.label) || code === 'ENOENT') return null;
+        // Only an administrator can read a system Server's definition. Its installed name still identifies it.
+        if ((code === 'EACCES' || code === 'EPERM') && params.definitionFile.scope === 'system'
+            && params.definitionFile.label.startsWith(SELF_HOST_LAUNCHD_LABEL_PREFIX)) return 'owner-only';
         throw inventoryUnavailable(`${params.definitionFile.label} at ${params.definitionFile.path}`, cause);
     });
-    if (typeof contents !== 'string') return null;
+    if (contents === 'owner-only' || typeof contents !== 'string') return contents === 'owner-only' ? contents : null;
 
     if (params.definitionFile.kind === 'launchd-plist') {
         return parseLaunchdPlist({ contents, sourcePath: params.definitionFile.path });
@@ -556,15 +560,17 @@ export async function discoverHappierServices(params: Readonly<{
         ) {
             continue;
         }
-        const definition = await parseServiceDefinition({ definitionFile, fsApi })
-            ?? (isScheduledTask ? syntheticTaskDefinition(definitionFile) : null);
+        const parsedDefinition = await parseServiceDefinition({ definitionFile, fsApi });
+        const definition = parsedDefinition === 'owner-only' ? syntheticTaskDefinition(definitionFile)
+            : parsedDefinition ?? (isScheduledTask ? syntheticTaskDefinition(definitionFile) : null);
         if (!definition) continue;
 
         const identity = resolveServiceIdentity(definition.label, definition);
         if (!identity) continue;
 
         const executablePath = resolveExecutablePath(definition.programArgs);
-        const verification = resolveVerification({ identity, definition, executablePath, expectedLabel: definitionFile.label });
+        const verification = parsedDefinition === 'owner-only' ? 'verified'
+            : resolveVerification({ identity, definition, executablePath, expectedLabel: definitionFile.label });
         if (verification === 'candidate' && params.deep !== true && !isScheduledTask) {
             continue;
         }

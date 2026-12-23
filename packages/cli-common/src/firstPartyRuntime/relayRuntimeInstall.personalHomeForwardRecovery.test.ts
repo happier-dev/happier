@@ -41,7 +41,7 @@ describe('Personal Home exact candidate forward recovery through the installer',
       const binaryPath = join(defaults.installRoot, 'bin', 'happier-server');
       const envPath = join(defaults.configDir, 'server.env');
       const receiptPath = join(layout.dataDir, 'startup-receipt.json');
-      const servicePath = join(homeDir, '.config', 'systemd', 'user', `${defaults.serviceName}.service`);
+      const serviceEnvPath = join(homeDir, '.config', 'systemd', 'user', `${defaults.serviceName}.env`);
       const purpose = { kind: 'personal-home' as const, canonicalServerUrl };
       const envText = `PORT=${address.port}\nHOST=127.0.0.1\nHAPPIER_SERVER_CANONICAL_URL=${canonicalServerUrl}\n`;
       const candidateState = { channel: 'preview', mode: 'user', version: 'candidate-version', updatedAt: '2026-09-05T00:00:00.000Z', purpose };
@@ -91,7 +91,7 @@ describe('Personal Home exact candidate forward recovery through the installer',
       let wrongIdentity = interruption === 'failed-readiness';
       processBoundary.run = (command, args) => {
         if (command === 'systemctl' && args.includes('restart')) {
-          expect(readFileSync(servicePath, 'utf8')).toContain(nonce);
+          expect(readFileSync(serviceEnvPath, 'utf8')).toContain(nonce);
           expect(readFileSync(binaryPath, 'utf8')).toBe('exact installed candidate');
           started = true;
           writeFileSync(receiptPath, JSON.stringify({ ...activation, pid: process.pid,
@@ -134,7 +134,8 @@ describe('Personal Home exact candidate forward recovery through the installer',
       const result = await invoke();
       expect(result).toEqual({ baseUrl: canonicalServerUrl, version: 'candidate-version' });
       expect(started).toBe(interruption !== 'committed');
-      expect(JSON.parse(await readFile(statePath, 'utf8'))).toEqual(candidateState);
+      expect(JSON.parse(await readFile(statePath, 'utf8'))).toEqual(
+        interruption === 'committed' ? candidateState : { ...candidateState, baseUrl: canonicalServerUrl });
       expect(await readFile(retainedDataPath, 'utf8')).toBe('acknowledged after candidate activation');
       expect(await readFile(binaryPath, 'utf8')).toBe('exact installed candidate');
       expect(await readPersonalHomeUpdateRecoveryRecord(layout)).toBeNull();

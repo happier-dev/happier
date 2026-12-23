@@ -299,7 +299,9 @@ describe('RelayHostEngine (Personal Home purpose)', () => {
       expect(envText.match(/^AUTH_ANONYMOUS_SIGNUP_ENABLED=0$/gmu)).toHaveLength(1);
       expect(envText).not.toContain('AUTH_ANONYMOUS_SIGNUP_ENABLED=1');
       const unitText = await readFile(join(homeDir, '.config', 'systemd', 'user', 'happier-server-preview.service'), 'utf8');
-      expect(unitText).toContain('AUTH_ANONYMOUS_SIGNUP_ENABLED=0');
+      expect(unitText).not.toContain('AUTH_ANONYMOUS_SIGNUP_ENABLED');
+      const serviceEnvText = await readFile(join(homeDir, '.config', 'systemd', 'user', 'happier-server-preview.env'), 'utf8');
+      expect(serviceEnvText).toContain('AUTH_ANONYMOUS_SIGNUP_ENABLED="0"');
       const status = await engine.readStatus({
         target: { kind: 'local' },
         mode: 'user',

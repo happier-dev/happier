@@ -134,6 +134,19 @@ describe('discoverHappierServices', () => {
         }
     });
 
+    it.each(['darwin', 'win32'] as const)('still lists a system Server on %s whose definition only an administrator can read', async (platform) => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-runtime-owner-only-'));
+        try {
+            await writeFile(join(root, platform === 'darwin' ? 'happier-server.plist' : 'happier-server.ps1'), 'owner only');
+            const denied = Object.assign(new Error('Access denied'), { code: 'EACCES' });
+            await expect(discoverHappierServices({ platform, roots: [{ path: root, scope: 'system' }],
+                fs: { readFile: (async () => { throw denied; }) as typeof readFile }, commands: { run: () => platform === 'win32' ? '[]' : '' } })).resolves.toEqual({ services: [expect.objectContaining({
+                label: 'happier-server', serviceType: 'self-host-service', scope: 'system', installed: true, verification: 'verified', executablePath: null })] });
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it.each([
         { label: 'happier-daemon.default', instanceId: null, targetMode: 'default-following', ring: 'stable' },
         { label: 'happier-daemon.company.profile', instanceId: 'company.profile', targetMode: 'pinned', ring: 'stable' },
