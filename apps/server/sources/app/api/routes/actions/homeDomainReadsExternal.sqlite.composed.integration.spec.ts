@@ -270,15 +270,15 @@ describe('External Home-domain reads on an encrypted Account', () => {
     });
 
     it.each([
-        { pluginId: 'happier.agent.cursor', localId: 'cursor' },
-        { pluginId: 'happier.agent.devin', localId: 'devin' },
-        { pluginId: 'happier.agent.droid', localId: 'droid' },
-    ])('refuses $localId Cloud Start without pinned E2EE custody before Session birth', async (identity) => {
+        { localId: 'cursor', savedEnvironmentId: 'vendor-env-a' },
+        { localId: 'devin', savedEnvironmentId: 'org/owner/repo' },
+        { localId: 'droid', savedEnvironmentId: 'environment:env-one' },
+    ])('asks an encrypted Account to allow $localId on the Home before Session birth', async ({ localId, savedEnvironmentId }) => {
         const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
         expect(await db.machine.count({ where: { accountId } })).toBe(0);
         const existingSessions = await db.session.count({ where: { accountId } });
         const response = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
-            agentTarget: { kind: 'agent', identity },
+            agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${localId}`, localId } },
             directory: { kind: 'managed' },
             sessionPlacement: { kind: 'home' },
             configuration: {
@@ -286,12 +286,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 model: { value: null, updatedAtMs: 0 },
                 permissionIntent: { value: null, updatedAtMs: 0 },
                 options: {},
-                providerEnvironment: { selection: { savedEnvironmentId: 'vendor-env-a' } },
+                providerEnvironment: { selection: { savedEnvironmentId } },
             },
             initialInput: { text: 'Write a short README' },
         }, { authorization: `Bearer ${token}` });
         expect(response.statusCode, response.body).toBe(200);
-        expect(response.json()).toMatchObject({ execution: { ok: false, errorCode: 'encryption_material_unavailable' } });
+        expect(response.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
         expect(await db.session.count({ where: { accountId } })).toBe(existingSessions);
     });
 
@@ -1283,7 +1283,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     sessionId, message: 'Send after the Session owner withdrew consent',
                 });
                 expect(afterWithdrawal.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
-                await vi.waitFor(() => expect(diagnosticCodes).toContain('resource_changed'), { timeout: 30_000 });
+                await vi.waitFor(() => expect(diagnosticCodes).toContain('cloud_credential_missing'), { timeout: 30_000 });
                 const startAfterWithdrawal = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
                     ...startInput, initialInput: { text: 'Start after withdrawal' },
                 }, startHeaders);
