@@ -28,7 +28,11 @@ function mapChildren(schema: Schema, visit: (child: Schema, pointer: string, fie
     const children = schema[keyword];
     if (children) result[keyword] = children.map((child, index) => visit(child, `${keyword}/${index}`));
   }
-  for (const keyword of ['items', 'not', 'propertyNames'] as const) {
+  const items = schema.items;
+  if (items) {
+    result.items = Array.isArray(items) ? items.map((child, index) => visit(child, `items/${index}`)) : visit(items, 'items');
+  }
+  for (const keyword of ['not', 'propertyNames'] as const) {
     const child = schema[keyword];
     if (child) result[keyword] = visit(child, keyword);
   }
