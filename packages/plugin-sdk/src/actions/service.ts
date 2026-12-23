@@ -1,6 +1,4 @@
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import type { HostedAnalyticsSourceAddressV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { pluginActionDeclarationIsReadOnlyForInput as canonicalPluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/protocol/plugins/actions/readOnly';
 import { getActionSpec as canonicalGetActionSpec, PLUGIN_ACTION_INPUT_SCHEMAS, PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import type { PluginActionDeclaration } from '../definePlugin.js';
@@ -270,12 +268,12 @@ export interface ActionsService {
    * operands must already be host-resolved exact Session ids; unresolved selectors
    * are refused by the read boundary. Cancellation retires the observer.
    */
-  observe<TRef extends PluginContributionRef | 'artifact.get' | typeof DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1>(
+  observe<TRef extends PluginContributionRef | 'artifact.get' | 'deployments.environments.analytics.query'>(
     action: TRef,
     input: NoInfer<
       TRef extends 'artifact.get' ? Pick<PluginActionInputById['artifact.get'], 'artifactId'>
-        : TRef extends typeof DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1
-          ? HostedAnalyticsSourceAddressV1
+        : TRef extends 'deployments.environments.analytics.query'
+          ? Pick<PluginActionInputById['deployments.environments.analytics.query']['input'], 'serverId' | 'environmentId'>
           : TRef extends ActionContract<infer TInput, JsonValue | void> ? TInput : JsonValue
     >,
     invalidate: () => void,
