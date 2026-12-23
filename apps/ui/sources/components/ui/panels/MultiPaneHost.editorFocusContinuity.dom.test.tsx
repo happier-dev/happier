@@ -47,12 +47,13 @@ describe('retained editor DOM focus', () => {
         const editor = container.querySelector<HTMLButtonElement>('[data-testid="cycle-editor"]')!;
         editor.focus();
         expect(focusPaneRegion('next')).toBe(true);
-        expect(document.activeElement?.contains(page)).toBe(true);
+        // A region is entered at its first control; the page and the composer are one main region.
+        expect(page.closest('[role="region"]')?.contains(document.activeElement)).toBe(true);
         expect(focusPaneRegion('next')).toBe(true);
-        expect(document.activeElement?.contains(companion)).toBe(true);
+        expect(document.activeElement).toBe(companion);
         container.querySelector<HTMLButtonElement>('[data-testid="cycle-composer"]')!.focus();
         expect(focusPaneRegion('previous')).toBe(true);
-        expect(document.activeElement?.contains(editor)).toBe(true);
+        expect(document.activeElement).toBe(editor);
     });
     it('contains the main page and composer together when the main drawer opens', async () => {
         vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {} }));
@@ -88,7 +89,7 @@ describe('retained editor DOM focus', () => {
     it.each([
         { direction: 'next', region: 'main' },
         { direction: 'previous', region: 'bottom' },
-    ] as const)('cycles into the actual $region root on its first visit', async ({ direction, region }) => {
+    ] as const)('cycles into the first control of $region on its first visit', async ({ direction, region }) => {
         vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {} }));
         const container = document.createElement('div');
         document.body.appendChild(container);
@@ -111,7 +112,8 @@ describe('retained editor DOM focus', () => {
             : container.querySelector('[data-testid="multi-pane-bottom-dock"]')?.closest('[role="region"]');
         expect(target).toBeTruthy();
         expect(focusPaneRegion(direction)).toBe(true);
-        expect(document.activeElement).toBe(target);
+        expect(target!.contains(document.activeElement)).toBe(true);
+        expect(document.activeElement).not.toBe(target);
     });
     it('keeps main and editor nodes, caret and iframe through arrangement and hide/show', async () => {
         vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {} }));
