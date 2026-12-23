@@ -2966,4 +2966,47 @@ describe('VoiceConversationController', () => {
     expect(turns).toEqual([expected]);
     await controller.stop();
   });
+
+  it.each([
+    { name: 'nothing new was said', speaks: 'no', expected: { turnOrigin: 'person', personTurnSeq: 1 } },
+    { name: 'the person asked for something new', speaks: 'before the next step', expected: { turnOrigin: 'person', personTurnSeq: 2 } },
+    { name: 'the new words are still being written down', speaks: 'transcribed late', expected: { turnOrigin: 'person', personTurnSeq: 2 } },
+    { name: 'the new words were typed', speaks: 'typed', expected: { turnOrigin: 'person', personTurnSeq: 2 } },
+    { name: 'the host added a note', speaks: 'host note', expected: { turnOrigin: 'synthetic', personTurnSeq: undefined } },
+  ])('goes on after a step for the newest request the reply has heard when $name', async ({ speaks, expected }) => {
+    const fixture = createConnectionFixture('sdk_handle');
+    const turns: unknown[] = [];
+    const controller = createVoiceConversationController({
+      adapter: createAdapter({ decodeControl: raw => [raw as VoiceRealtimeCanonicalEvent] }),
+      machine: createMachineFixture().machine,
+      createConnection: async () => fixture.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      createToolBarrier: () => ({
+        run: async ({ turnOrigin, personTurnSeq }) => { turns.push({ turnOrigin, personTurnSeq }); return { status: 'submitted' as const }; },
+        cancel: () => {},
+        dispose: () => {},
+      }),
+    });
+    await controller.start({ controlSessionId: 'speaks-during-a-step' });
+    const emit = async (event: VoiceRealtimeJsonValue) => {
+      fixture.emitControl(event);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    await emit({ type: 'input_audio_committed', itemId: 'record this' });
+    await emit({ type: 'input_transcript_finished', itemId: 'record this' });
+    await emit({ type: 'response_created', responseId: 'r1' });
+    await emit({ type: 'tool_calls', responseId: 'r1', calls: [] });
+    const heard = speaks === 'before the next step' || speaks === 'transcribed late';
+    if (heard) await emit({ type: 'input_audio_committed', itemId: 'send it' });
+    if (speaks === 'before the next step') await emit({ type: 'input_transcript_finished', itemId: 'send it' });
+    if (speaks === 'typed') await controller.sendClientControl({}, { turnOrigin: 'person' });
+    if (speaks === 'host note') await controller.sendClientControl({}, { turnOrigin: 'synthetic' });
+    await controller.sendClientControl({}, { turnOrigin: 'person', continuation: true, personTurnSeq: 1 });
+    await emit({ type: 'response_created', responseId: 'r2' });
+    if (speaks === 'transcribed late') await emit({ type: 'input_transcript_finished', itemId: 'send it' });
+    await emit({ type: 'tool_calls', responseId: 'r2', calls: [] });
+    expect(turns).toEqual([{ turnOrigin: 'person', personTurnSeq: 1 }, expected]);
+    await controller.stop();
+  });
 });

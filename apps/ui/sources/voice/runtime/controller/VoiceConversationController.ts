@@ -349,6 +349,10 @@ function unattendedTurnOrigin(attempt: Attempt): 'before_person_input' | 'synthe
 }
 
 function recordResponseInput(attempt: Attempt, input: ResponseInput, opensResponse: boolean, continuation = false): void {
+  // A reply that goes on after a step has also heard what the person asked since, so it acts for that request.
+  const newest = attempt.currentTurnInput;
+  if (continuation && input.origin === 'person' && newest && (newest.audioItemId !== undefined || newest.origin === 'person')
+    && newest.personTurnSeq !== input.personTurnSeq) input = newest;
   if (input.origin === 'person' || input.audioItemId !== undefined) attempt.hasPersonInput = true;
   if (input.origin === 'synthetic') input.origin = unattendedTurnOrigin(attempt);
   // An unanswered backchannel and a cancelled request leave no pending input
@@ -356,10 +360,10 @@ function recordResponseInput(attempt: Attempt, input: ResponseInput, opensRespon
   const unanswered = !attempt.responseRequested && attempt.pendingResponseInput?.audioItemId !== undefined;
   const pending = unanswered || attempt.pendingResponseInput?.stopped ? null : attempt.pendingResponseInput;
   if (opensResponse) {
-    if (input.audioItemId === undefined || attempt.responseRequested) attempt.replyAwaited = true;
+    if (continuation || input.audioItemId === undefined || attempt.responseRequested) attempt.replyAwaited = true;
     // response.created has no opening-input identity. Overlapping distinct
     // inputs therefore cannot grant person authority to either response.
-    attempt.pendingResponseInput = pending ? {
+    attempt.pendingResponseInput = pending && pending !== input ? {
       origin: pending.origin === 'before_person_input' || input.origin === 'before_person_input'
         ? 'before_person_input' : 'synthetic',
     } : input;
@@ -1458,7 +1462,8 @@ export function createVoiceConversationController(
       return { status: 'unavailable', code: 'voice_connection_not_open' };
     }
     if (input) {
-      // A continuation keeps its opening response's origin and turn sequence,
+      // A continuation keeps its opening response's origin and turn sequence
+      // unless the person has asked for something newer since,
       // and never grants a new person turn proof.
       const personTurnSeq = input.turnOrigin !== 'person'
         ? undefined
