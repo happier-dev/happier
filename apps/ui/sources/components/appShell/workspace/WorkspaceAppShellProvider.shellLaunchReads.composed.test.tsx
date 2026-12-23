@@ -10,6 +10,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { startTestLaunchCurtain } from '@/dev/testkit/harness/launchCurtainHarness';
 import { renderScreen } from '@/dev/testkit';
 
@@ -35,7 +36,8 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
 vi.stubGlobal('matchMedia', (media: string) => ({
     media, matches: media === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
 }));
-afterAll(() => vi.unstubAllGlobals());
+const portals = installReactDomPortalBoundaryForTests();
+afterAll(() => { portals.restore(); vi.unstubAllGlobals(); });
 
 await initializeRealAppRuntimeForTests();
 const { AuthProvider, ConcurrentSessionCacheRuntime } = await import('@/auth/context/AuthContext');
@@ -60,6 +62,7 @@ const { useLaunchDestinationBodyMounted, useLaunchUsable, whenLaunchUsable } = a
 const { buildPluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
 const { profileDefaults } = await import('@/sync/domains/profiles/profile');
 const { storage } = await import('@/sync/domains/state/storage');
+const { writeShellColumnVisibility } = await import('@/sync/domains/state/shellColumnUiState');
 
 /** The Expo route modules these launches host in the workspace (the root layout publishes Expo's own context). */
 const routeModules: Record<string, () => Promise<unknown>> = {
@@ -158,8 +161,12 @@ afterAll(() => launch.dispose());
 /** A cold desktop web launch of `pathname` on a fresh Home, behind the launch curtain. */
 async function coldShellLaunch(pathname: string) {
     route.pathname = pathname;
+    // The person keeps the column shown: an undecided one reads the Sessions to decide whether to open.
+    writeShellColumnVisibility('navigation', true);
     window.history.replaceState(null, '', pathname);
     storage.setState(storage.getInitialState(), true);
+    // With destinations on the rail, a full-page destination stands without the Sessions column and its list.
+    storage.getState().applyLocalSettings({ navigationPresentation: 'rail' });
     const paths: string[] = [];
     const accountId = `shell-launch-reads-${++homes}`;
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`,

@@ -1473,6 +1473,8 @@ type HomeSessionMessageRefreshOptions = Readonly<{
     scopeCurrentness?: () => boolean;
     /** Start the shared retry cycle without waiting for an unbounded background retry. */
     awaitQueue?: boolean;
+    /** Best-effort readers wait for one attempt only; the queue keeps retrying behind them. */
+    settleOnFirstAttempt?: boolean;
 }>;
 
 function throwForFailedSessionRouteHydration(result: EnsureSessionVisibleForRouteResult): void {
@@ -4535,7 +4537,7 @@ class Sync {
                 queue.invalidate();
                 return;
             }
-            await queue.invalidateAndAwait();
+            await queue.invalidateAndAwait({ settleOnFirstAttempt: options?.settleOnFirstAttempt });
         }
 
         refreshSessionForSubmit = async (
@@ -5094,6 +5096,8 @@ class Sync {
         const target = this.getAppliedTransportTarget();
         const credentials = this.credentials;
         if (!target || !credentials) return 'needs-full';
+        // No row held here can have missed its presence: a cold launch's first connection reads nothing for it.
+        if (Object.keys(storage.getState().sessionListRowsByServerId[target.serverId] ?? {}).length === 0) return 'complete';
         const page = await fetchSessionListPageCompat({
             request: this.createAppliedTransportRequest(target),
             token: credentials.token,
@@ -9630,7 +9634,10 @@ class Sync {
                               }
                           });
                       }
-                      if (!refreshedByCatchUp.machines) {
+                      const homeServerId = this.getAppliedTransportTarget()?.serverId;
+                      const holdsMachines = homeServerId !== undefined
+                          && (storage.getState().machineListByServerId[homeServerId]?.length ?? 0) > 0;
+                      if (!refreshedByCatchUp.machines && holdsMachines) {
                           offlineRecoveryTasks.push(
                               () => invalidateBounded(this.machinesSync, this.syncTuning.resumeQuickInvalidateTimeoutMs),
                           );
@@ -15468,6 +15475,9 @@ class Sync {
 	                    if (!shouldContinue()) throw new StaleServerGenerationError();
 	                    // The base cursor is already captured. Reads acquired during
 	                    // repair start after that base and are served by its replay.
+	                    // A device's first connection to this Home holds nothing to repair: the first
+	                    // destination paints before the inventories it does not draw are read.
+	                    if (afterCursor === null && !embedScope) await whenLaunchUsable();
 	                    const resetCollectionWatches = captureActivePluginCollectionUiQueryReset();
 	                    const resetSettingsWatches = captureActiveScopedPluginSettingsChangeReset();
 	                    const snapshot = await this.snapshotRefreshOnResume({ mode: 'long-offline', reason: 'snapshot-refresh', shouldContinue, signal: opts.signal });
