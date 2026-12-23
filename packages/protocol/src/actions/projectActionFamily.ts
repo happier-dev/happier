@@ -295,8 +295,9 @@ export const PROJECT_ACTION_OUTPUT_SCHEMAS_V1: Readonly<{
   })) })),
   'projects.trust.revoke': lazyZodSchema(() => z.strictObject({ project: QualifiedProjectTrustProjectV1Schema, status: z.enum(['removed', 'notFound', 'conflict', 'refused']) })),
   'projects.prepare': ProjectPrepareResultV1Schema,
-  'projects.script.run': ProjectComputeExecResultV1Schema,
-  'projects.compute.exec': ProjectComputeExecResultV1Schema,
+  // Deferred: this family can load while the completion schemas below that result are still initializing.
+  'projects.script.run': lazyZodSchema(() => ProjectComputeExecResultV1Schema),
+  'projects.compute.exec': lazyZodSchema(() => ProjectComputeExecResultV1Schema),
 } as const;
 
 // What a person reads in Settings, approvals and the form. Agents read `description`.
