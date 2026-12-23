@@ -208,11 +208,11 @@ describe('Authored choices in signed Session and Run ingress', () => {
     await completeNativeTurn(sessionId, 'Use the saved Release implementation Role to review the findings.');
   });
 
-  it.fails('seeds Work visibility on the real daemon birth and keeps the later person choice (F2, PC-SPINE U1 and U10)', async () => {
+  it('seeds Work visibility on the real daemon birth and keeps the later person choice (F2, PC-SPINE U1 and U10)', async () => {
     const prompt = 'Summarize the document’s release checklist.';
     fixture.takeRequestObservations();
     const created = SessionSpawnNewActionResultV1Schema.parse(await runPersonAction('session.spawn_new', {
-      executionTarget: machine.target, agentTarget: target, presetId: 'builtin:work',
+      executionTarget: machine.target, agentTarget: target, profileId: 'builtin:work',
       directory: { kind: 'managed' }, terminal: { mode: 'plain' }, initialInput: { text: prompt },
     }));
     if (created.type !== 'success') throw new Error(`Work start settled ${created.type}`);
