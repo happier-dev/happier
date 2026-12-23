@@ -21,6 +21,7 @@ export function resolveMachineRpcFeature(env: NodeJS.ProcessEnv): FeaturesPayloa
         capabilities: {
             machines: {
                 requesterExecutionIsolation: { protocolVersions: [1] },
+                ownerShareAdmission: { protocolVersions: [1] },
                 connectedAccountAuthentication: { protocolVersions: [1] },
                 scmComparisonIndexPaging: { protocolVersions: [1] },
                 scmStatusSnapshotPaging: { protocolVersions: [1] },

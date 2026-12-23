@@ -1,12 +1,13 @@
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindMachineAccessActionHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions';
-import { MachineTargetV1Schema, MachineAccessRefusalV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_OWNER_SHARE_WRITE_INCOMPLETE, MachineTargetV1Schema, MachineAccessRefusalV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { MachineAccessHttpActionIdSchema } from '@happier-dev/protocol/actions/specs/machine/access';
+import { readMachineOwnerShareChangeV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 
 export class MachineAccessApiError extends Error {
@@ -89,6 +90,15 @@ export async function executeMachineAccessHttpAction(params: Readonly<{
             const parsed = spec.outputSchema.safeParse(payload);
             if (!parsed.success) throw new MachineAccessApiError(isRead
                 ? 'machine_access_invalid_response' : 'outcome_unknown');
+            const change = readMachineOwnerShareChangeV1(actionId, input, parsed.data);
+            if (change) {
+                const { publishMachineOwnerShareChange } = await import('./machineOwnerShareStatementApi');
+                const status = await publishMachineOwnerShareChange({ authority, machineId: target.machineId, change, signal, isCurrent })
+                    .catch(() => 'unavailable');
+                if (status !== 'not_required' && status !== 'applied' && status !== 'unchanged' && status !== 'satisfied') {
+                    throw new MachineAccessApiError(MACHINE_OWNER_SHARE_WRITE_INCOMPLETE);
+                }
+            }
             return parsed.data;
         });
         // Permission is already committed. A pending physical continuation must not turn a

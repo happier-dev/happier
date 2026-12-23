@@ -118,6 +118,19 @@ describe("createExternalActionDaemonDispatcher", () => {
             credentialScopeDiagnostic: { admissionStage: 'daemon_rpc', errorCode: 'RPC_FORBIDDEN', failureCause: cause } });
     });
 
+    it.each(['machine_share_sync_pending', 'machine_owner_share_required'] as const)('returns the daemon share refusal %s before effects', async errorCode => {
+        const dispatch = createExternalActionDaemonDispatcher({ io: {} as never,
+            resolveMachine: async () => 'available',
+            forwardRpc: async () => ({ ok: true, result: { error: 'private-refusal-prose',
+                errorCode, effectAttempted: false } }),
+        });
+        await expect(dispatch({ actionId: 'browser.diagnostics.snapshot', principal,
+            envelope: { v: 2, requestId: 'request-share-pending',
+                target: { kind: 'machine', machineId: 'machine-1' },
+                payload: { t: 'encrypted', c: 'private-envelope' } },
+        })).resolves.toEqual({ kind: 'placement_error', code: errorCode });
+    });
+
     it('does not copy unvalidated daemon refusal details into the credential scope response', async () => {
         const dispatch = createExternalActionDaemonDispatcher({ io: {} as never,
             resolveMachine: async () => 'available',

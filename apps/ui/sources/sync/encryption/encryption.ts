@@ -499,6 +499,12 @@ export class Encryption {
         return this.deriveFromContentRoot(root => root.slice(), rotatedRoot);
     }
 
+    /** Borrow authenticated predecessor custody only if current material cannot open the stored record. */
+    createAccountContentHistoryReader(signal?: AbortSignal) {
+        const fingerprint = this.rotatedContentKeyFingerprint;
+        return fingerprint ? () => this.readAdmittedAccountResealHistory(fingerprint, signal) : undefined;
+    }
+
     openStoredAccountSettingsSecret(input: SecretStringV1): string | null {
         if (!this.isAccountMaterialCurrent()) return null;
         const rotatedRoot = this.rotatedContentRoot instanceof Uint8Array ? this.rotatedContentRoot : undefined;

@@ -174,6 +174,13 @@ it.each([
               resolveCustodianAccountId: async () => 'owner',
               resolveInstallationId: () => installation.installationId,
               verifyMachineAdmission: async () => true,
+              resolveHomeServerIdentityId: async () => 'home-identity',
+              // The owner's signed share no longer names the guest.
+              ...(encryptionMode === 'e2ee' ? { readOwnerShareCustody: () => ({
+                installed: { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature` },
+                read: async () => ({ accountId: 'owner', contentRoot: new Uint8Array(32).fill(7),
+                  readHistory: async () => null, statement: undefined }),
+              }) } : {}),
             }),
         });
         if (!receiverOptions)

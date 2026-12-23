@@ -517,6 +517,9 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
         if (custodySubjectAccountId && await inReadSnapshot(tx => resolveEffectiveMachineRoleInTx(tx, {
             actorAccountId: custodySubjectAccountId, machineId: context.machineId,
         })) !== null) return reply.code(403).send({ error: 'access_denied' });
-        return reply.send({ v: 1, ok: true });
+        const { actorAccountId, custodianAccountId, machineId, installationId, role, encryptionMode, admittedTeamIds, metadataVersion } = current;
+        const receivingMachineAdmission = admittedTeamIds?.length || metadataVersion !== undefined
+            ? { actorAccountId, custodianAccountId, machineId, installationId, role, encryptionMode, admittedTeamIds, metadataVersion } : undefined;
+        return reply.send({ v: 1, ok: true, ...(receivingMachineAdmission ? { receivingMachineAdmission } : {}) });
     });
 }

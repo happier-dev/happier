@@ -1,4 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { openMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
+import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { Encryption } from '@/sync/encryption/encryption';
+import { AES256Encryption } from '@/sync/encryption/encryptor';
+import * as scopedSocket from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { serveAccountHomes, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -91,6 +100,71 @@ describe('Machine access through the real Action front door', () => {
             expect(home.requests.filter(request => request.path.endsWith('/access')).map(request => request.method)).toEqual(['PUT', 'GET']);
         } finally { await home.dispose(); }
     });
+    it('stores the owner share when the App grants, changes, and removes it', async () => {
+        const accountId = 'alice';
+        const machineId = 'machine';
+        const installationId = 'installation';
+        const homeId = 'srv_machine_share';
+        const secret = new Uint8Array(32).fill(17);
+        const key = new Uint8Array(32).fill(19);
+        const owner = await Encryption.create(secret);
+        const dataEncryptionKey = encodeBase64(await owner.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }));
+        const cipher = new AES256Encryption(key);
+        let metadata = encodeBase64((await cipher.encrypt([{ host: 'host', platform: 'linux', happyCliVersion: '0.3',
+            homeDir: '/home/alice', happyHomeDir: '/home/alice/.happier' }]))[0]!);
+        let metadataVersion = 1;
+        let metadataWriteAvailable = true;
+        const principal = { kind: 'account', accountId: 'bob' } as const;
+        const home = await serveAccountHomes({ homes: [{ key: 'machine', serverUrl: 'https://owner-share.test',
+            accountId, accountMode: 'e2ee', serverIdentityId: homeId,
+            credentials: { token: createAccountTokenForTests(accountId), secret: encodeBase64(secret) },
+            encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }) }],
+            route: request => {
+                if (request.path === '/v1/machines/machine') return Response.json({ machine: { id: machineId, installationId,
+                    metadata, metadataVersion, daemonState: null, daemonStateVersion: 0, dataEncryptionKey, storageMode: 'e2ee',
+                    keyBasis: { dataEncryptionKey, metadataVersion, daemonStateVersion: 0 },
+                    access: { custodian: { accountId, displayName: 'Alice' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' },
+                } });
+                if (request.path !== '/v1/machines/machine/access') return undefined;
+                if (request.method === 'DELETE') return Response.json({ kind: 'removed', effectiveAccess: 'none' });
+                const { level } = request.body as { level: string };
+                return Response.json({ kind: 'saved', grant: { machineId, principal, level }, readiness: 'ready', canPrepareKeys: false });
+            },
+        });
+        const emitWithAck = async (event: string, payload: unknown) => {
+            expect(event).toBe('machine-update-metadata');
+            expect(payload).toMatchObject({ machineId, expectedDataEncryptionKey: dataEncryptionKey, expectedVersion: metadataVersion });
+            if (!metadataWriteAvailable) return { result: 'error' };
+            metadata = (payload as { metadata: string }).metadata;
+            return { result: 'success', version: ++metadataVersion, metadata };
+        };
+        const socket = vi.spyOn(scopedSocket, 'createEphemeralServerSocketClient').mockResolvedValue({
+            connected: true, emit: vi.fn(), emitWithAck, disconnect: vi.fn(),
+        } as Awaited<ReturnType<typeof scopedSocket.createEphemeralServerSocketClient>>);
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId };
+            const input = { serverId: scope.serverId, machineId, principal };
+            const read = async () => {
+                const [raw] = await cipher.decrypt([decodeBase64(metadata)]);
+                return openMachineOwnerShareStatementV1(MachinePublishedMetadataV1Schema.parse(raw).ownerShareStatement,
+                    { homeId, machineId, installationId, accountId }, deriveAccountContentRootV2(secret));
+            };
+            for (const [level, role] of [['admin', 'manage'], ['view', 'use']] as const) {
+                expect(await executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.set', input: { ...input, level } }))
+                    .toMatchObject({ kind: 'saved' });
+                expect((await read())?.[role]?.accountIds).toEqual(['bob']);
+            }
+            metadataWriteAvailable = false;
+            await expect(executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.set', input: { ...input, level: 'admin' } }))
+                .rejects.toMatchObject({ code: 'machine_owner_share_write_incomplete' });
+            expect((await read())?.use?.accountIds).toEqual(['bob']);
+            metadataWriteAvailable = true;
+            expect(await executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.remove', input }))
+                .toMatchObject({ kind: 'removed' });
+            expect(await read()).toBeNull();
+        } finally { socket.mockRestore(); await home.dispose(); }
+    });
+
     it('captures the qualified Home and Account for permission-only grants and leave, rejecting Edit before HTTP', async () => {
         const home = await serveActionHomes({ homes: [
             { key: 'machine', serverUrl: 'https://machine-access.test', accountId: 'alice', settings: {
@@ -121,7 +195,7 @@ describe('Machine access through the real Action front door', () => {
             const context = { surface: 'ui' as const, source: 'ui_button' as const,
                 serverId: target.serverId, expectedAccountId: 'alice' };
             const input = { ...target, principal: { kind: 'account', accountId: 'bob' }, level: 'view' };
-            expect(await execute('machines.access.grant.set', input, context)).toEqual({ ok: true, result: {
+            expect(await execute('machines.access.grant.set', input, context)).toMatchObject({ ok: true, result: {
                 kind: 'saved', grant: { machineId: 'machine', principal: input.principal, level: 'view' }, readiness: 'ready', canPrepareKeys: false,
             } });
             expect(await execute('machines.access.grant.set', { ...input, level: 'edit' }, context)).toMatchObject({ ok: false });

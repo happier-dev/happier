@@ -14,7 +14,7 @@ export type AccountServerMachineMetadataTarget = Readonly<{
   signal?: AbortSignal;
 }>;
 
-export type AccountServerMachineMetadataClient = <T>(operation: (port: MachineMetadataFieldPortV1) => Promise<T>) => Promise<T>;
+export type AccountServerMachineMetadataClient = <T>(operation: (port: MachineMetadataFieldPortV1, readMachine: () => Promise<import('@/api/types').Machine | null>) => Promise<T>) => Promise<T>;
 
 /** One user-scoped metadata socket serves the mutation on the caller's captured Home. */
 export async function createAccountServerMachineMetadataClient(params: AccountServerMachineMetadataTarget): Promise<AccountServerMachineMetadataClient> {
@@ -44,7 +44,7 @@ export async function createAccountServerMachineMetadataClient(params: AccountSe
           });
         },
       });
-      return await operation(port);
+      return await operation(port, readMachine);
     } finally {
       params.signal?.removeEventListener('abort', disconnect);
       if (lifecycle.connection) await lifecycle.connection.transport.disconnect({ intentional: true });

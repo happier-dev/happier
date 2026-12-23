@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { Theme } from '@/theme';
 import { View } from 'react-native';
 
+import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionId} from '@happier-dev/protocol/actions/actionIds';
 import type { BackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
@@ -26,7 +27,7 @@ import { resolveMachineDestinationPurposeEligibility, describeMachineDestination
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import { describeMachineOwnerShareRequired, getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import type { MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import type { NewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
 import { createTemporaryComputerTeamAccessActionChip } from '@/components/sessions/agentInput/definitions/createTemporaryComputerTeamAccessActionChip';
@@ -121,6 +122,8 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     const selectedMachineReachability = useMachinePresenceSnapshot(readPresenceMachines, readReachability, presenceTargets);
     const selectedMachineReadinessStatus = params.selectedMachineSpawnReadiness?.status;
     const selectedMachineKeyPending = params.selectedMachine?.access?.reason === 'recipient_key_pending';
+    const ownerShareRefusal = params.selectedMachine?.access?.reason === MACHINE_OWNER_SHARE_REQUIRED
+        ? describeMachineOwnerShareRequired(params.selectedMachine.access.custodian.displayName) : null;
     const hostResolvedMachine = Boolean(params.selectedMachineId)
         && params.selectedMachineId === params.hostBoundMachineId;
     const canAttemptSpawn = canAttemptMachineSpawn({
@@ -143,6 +146,13 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         if (!params.selectedMachineId) return undefined;
         if (params.selectedMachineManagedPresence?.offline?.state === 'resource_absent') return {
             text: params.selectedMachineManagedPresence.offline.word,
+            color: params.theme.colors.state.danger.textForeground,
+            dotColor: params.theme.colors.state.danger.foreground,
+            isPulsing: false,
+            recovery: 'machine' as const,
+        };
+        if (ownerShareRefusal) return {
+            text: ownerShareRefusal,
             color: params.theme.colors.state.danger.textForeground,
             dotColor: params.theme.colors.state.danger.foreground,
             isPulsing: false,
@@ -181,6 +191,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         params.selectedMachineId,
         params.selectedMachineManagedPresence,
         hostResolvedMachine,
+        ownerShareRefusal,
         wakeDescription,
         selectedMachineReachability,
         selectedMachineReadinessStatus,

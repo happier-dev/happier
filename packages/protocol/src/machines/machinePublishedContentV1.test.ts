@@ -20,6 +20,17 @@ const metadata = {
 const readiness = { engine: { state: 'ready' }, carrier: { state: 'ready' } };
 
 describe('whole Machine publication', () => {
+  it('preserves the sealed owner share record through Machine publication and reads older rows', () => {
+    const ownerShareStatement = { t: 'encrypted' as const, c: 'pqc2:opaque-account-content' };
+    const published = { ...metadata, ownerShareStatement };
+    expect(() => parseMachinePublishedMetadataV1(published)).not.toThrow();
+    expect(StoredMachinePublishedMetadataV1Schema.parse(published)).toEqual(published);
+    expect(StoredMachinePublishedMetadataV1Schema.parse(metadata)).toEqual(metadata);
+    expect(() => parseMachinePublishedMetadataV1({ ...metadata,
+      ownerShareStatement: { t: 'plain', v: { accountIds: ['recipient'] } },
+    })).toThrow();
+  });
+
   it('retains a closed private App service binding in Machine content', () => {
     const deploymentApp = { serviceName: 'private-collector-service', port: 4318 };
     expect(parseMachinePublishedMetadataV1({ ...metadata, deploymentApp })).toEqual({ ...metadata, deploymentApp });

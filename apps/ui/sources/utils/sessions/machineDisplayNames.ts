@@ -1,6 +1,7 @@
 import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 import { t } from '@/text';
 import { getPreferredLanguage } from '@/text/preferredLanguage';
+import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { MachineLockedReason } from '@/sync/domains/state/storageTypes';
 import { readMachineName as readPublishedMachineName, resolveMachineDisplayNameParts as resolvePublishedMachineNameParts, type MachineNameMetadata as PublishedMachineNameMetadata } from '@happier-dev/protocol/machines/machineDisplayNames';
 
@@ -55,7 +56,7 @@ const LOCKED_REASON_KEYS = {
     custodian_only: 'machine.lockedReason.custodianOnly',
     // The owner must update Happier on that machine before shared use works.
     daemon_upgrade_required: 'machine.lockedReason.upgradeRequired',
-} as const satisfies Record<MachineLockedReason, string>;
+} as const satisfies Record<Exclude<MachineLockedReason, typeof MACHINE_OWNER_SHARE_REQUIRED>, string>;
 
 /**
  * A machine whose details this device cannot read: sync explicitly projects a locked availability
@@ -76,6 +77,9 @@ export function isMachineDisplayHydrating(machine: MachineNameInput): boolean {
 export function describeMachineLockedReason(machine: MachineNameInput | null | undefined): string | null {
     if (!machine || machine.absence || !isMachineLocked(machine)) return null;
     const reason = machine.availability?.reason;
+    if (reason === MACHINE_OWNER_SHARE_REQUIRED) {
+        return describeMachineOwnerShareRequired(machine.access?.custodian.displayName);
+    }
     const key = reason && reason in LOCKED_REASON_KEYS
         ? LOCKED_REASON_KEYS[reason as keyof typeof LOCKED_REASON_KEYS]
         : LOCKED_REASON_KEYS.content_unreadable;
@@ -361,4 +365,8 @@ function readMachineDisplayNameSource(machine: MachineNameSource, rememberName =
         // An absent machine's null metadata is final, not hydrating: it is told apart by its short id.
         disambiguate: Boolean(machine.absence) || !isMachineDisplayHydrating(machine),
     };
+}
+
+export function describeMachineOwnerShareRequired(owner?: string | null): string {
+    return t('errors.machineOwnerShareRequired', { owner: owner?.trim() || null });
 }

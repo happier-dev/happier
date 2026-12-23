@@ -15,10 +15,10 @@ import { observeMachineAliveFromSocket } from '@/app/api/socket/machineUpdateHan
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { resolveEffectiveMachineRoleInTx, resolveMachineAdmissionInTx, removeMachineAccessGrantInTx, resolveCurrentMachineRecipientAccountIdsInTx,
-    resolveMachinePrincipalAccessForMachinesInTx } from '@/app/machines/machineAccess';
+    resolveMachinePrincipalAccessForMachinesInTx, listMachineAccessGrantsInTx } from '@/app/machines/machineAccess';
 import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { registerManagedMachineRoutes } from './managedRoutes';
-import { applyManagedCreationScopeEndInTx } from './managedCreationBirth';
+import { applyManagedCreationScopeEndInTx, validateManagedCreationBirthInTx } from './managedCreationBirth';
 import { readManagedMachinePolicyPublicationAudienceInTx, storeOpaquePresetLaunch } from './managedRows';
 import { publishManagedGuestActivityAvailable } from './managedGuestActivity';
 import { ManagedListOutputV1Schema, ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -27,7 +27,7 @@ import { createCreatorFixture } from './managedCreatorAccess.testkit';
 import tweetnacl from 'tweetnacl';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
-import { readMachineRecipientCensusInTx, commitMachineRecipientKeyEnvelopesInTx, resolveMachineAccessInTx } from '@/app/machines/machineAccess';
+import { readMachineRecipientCensusInTx, commitMachineRecipientKeyEnvelopesInTx, readAccessibleMachineOpeningsInTx, resolveMachineAccessInTx } from '@/app/machines/machineAccess';
 import { setTeamMembershipStatusInTx } from '@/app/teams/memberships/membershipService';
 import { createProtectedRawSessionTargetGuard } from '@/app/api/socket/rpc/protectedRawSessionTargetGuard';
 import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
@@ -318,8 +318,8 @@ describe('managed guest grants and controller Manage', () => {
         expect(await audience()).not.toContain(stranger.id);
     });
 
-    it('requires an actual guest recipient envelope for inherited Manage and refuses key commit after its withdrawal', async () => {
-        const { homeId, custodian, creator, stranger, controller, row } = await createCreatorFixture();
+    it.each(['full', 'restricted'] as const)('keeps controller Manage off a foreign encrypted %s guest and admits the guest creator', async accessClass => {
+        const { homeId, custodian, creator, stranger, controller, row, launch } = await createCreatorFixture();
         const ownerKeys = tweetnacl.box.keyPair();
         await createRotatedE2eeAccount({ existingAccountId: stranger.id });
         await db.account.update({ where: { id: creator.id }, data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
@@ -329,19 +329,38 @@ describe('managed guest grants and controller Manage', () => {
         } });
         const key = tweetnacl.randomBytes(32);
         const guest = await db.machine.create({ data: { id: randomUUID(), accountId: creator.id,
-            installationId: randomUUID(), metadata: 'opaque-guest-content',
+            installationId: randomUUID(), accessClass, metadata: 'opaque-guest-content',
             dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }) } });
-        await db.managedMachine.update({ where: { id: row.id }, data: { enrolledMachineId: guest.id } });
+        await db.managedMachine.update({ where: { id: row.id }, data: { enrolledMachineId: guest.id, allocation: 'bound',
+            resource: { contributionRef: launch.provider, schemaVersion: 1, value: { id: randomUUID() } } } });
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
             machineId: controller.id, principal: { kind: 'account', accountId: stranger.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
         const access = () => inTx(tx => resolveMachineAccessInTx(tx, { actorAccountId: stranger.id, machineId: guest.id }));
-        expect(await access()).toMatchObject({ role: 'manage', accessState: 'key_pending' });
+        expect(controller.accountId).not.toBe(creator.id);
+        const birth = { homeId, managedId: row.id, controller: { machineId: controller.id, installationId: controller.installationId! } };
+        expect(await inTx(tx => validateManagedCreationBirthInTx(tx, {
+            accountId: creator.id, birth, executionMachineId: guest.id,
+        }))).toMatchObject({ id: row.id, enrolledMachineId: guest.id });
+        expect(await inTx(tx => resolveMachineAdmissionInTx(tx, { actorAccountId: creator.id, machineId: guest.id })))
+            .toMatchObject({ kind: 'admitted', role: 'manage', actorAccountId: creator.id, custodianAccountId: creator.id });
+        expect(await inTx(tx => resolveEffectiveMachineRoleInTx(tx, { actorAccountId: stranger.id, machineId: controller.id })))
+            .toBe('manage');
+        expect(await access()).toMatchObject({ accessState: 'refused', reason: 'machine_owner_share_required', canPrepareKeys: false });
         expect(await inTx(tx => resolveMachineAdmissionInTx(tx, { actorAccountId: stranger.id, machineId: guest.id })))
-            .toMatchObject({ kind: 'denied', code: 'recipient_key_pending' });
-        const census = await inTx(tx => readMachineRecipientCensusInTx(tx, { actorAccountId: creator.id, machineId: guest.id }));
+            .toMatchObject({ kind: 'denied', code: 'machine_owner_share_required' });
+        const readCensus = () => inTx(tx => readMachineRecipientCensusInTx(tx, { actorAccountId: creator.id, machineId: guest.id }));
+        expect(await readCensus()).toMatchObject({ recipients: [] });
+        const ownerOpening = await inTx(tx => readAccessibleMachineOpeningsInTx(tx, {
+            actorAccountId: creator.id, machineIds: [guest.id], includeRecipientWork: 'owned', contentProjection: 'accessOnly',
+        }));
+        expect(ownerOpening.get(guest.id)?.recipientWorkPending).toBe(false);
+
+        const principal = { kind: 'account', accountId: stranger.id } as const;
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: creator.id,
+            machineId: guest.id, principal, level: 'view' }))).toMatchObject({ kind: 'saved', readiness: 'key_pending', canPrepareKeys: true });
+        expect(await access()).toMatchObject({ role: 'use', accessState: 'key_pending' });
+        const census = await readCensus();
         if ('kind' in census) throw new Error(census.code);
-        expect(census.recipients).toEqual(expect.arrayContaining([expect.objectContaining({ recipientAccountId: stranger.id })]));
-        expect(census.recipients.find(recipient => recipient.recipientAccountId === custodian.id)).toMatchObject({ contentKey: { status: 'unavailable' } });
         const offered = census.recipients.find(recipient => recipient.recipientAccountId === stranger.id);
         const recipient = offered && await resolveVerifiedResourceRecipientV1({ ...offered, homeId, accountId: stranger.id });
         if (!recipient) throw new Error('Expected the signed current guest recipient');
@@ -352,11 +371,17 @@ describe('managed guest grants and controller Manage', () => {
             expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
             recipientKeyEnvelopes: [tuple] };
         expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, commit))).toMatchObject({ appliedRecipientAccountIds: [stranger.id] });
-        expect(await access()).toMatchObject({ role: 'manage', accessState: 'ready' });
-        await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: controller.id,
-            principal: { kind: 'account', accountId: stranger.id } }));
-        expect(await access()).toBeNull();
-        expect(await inTx(tx => resolveCurrentMachineRecipientAccountIdsInTx(tx, guest.id))).not.toContain(stranger.id);
+        expect(await access()).toMatchObject({ role: 'use', accessState: 'ready' });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: creator.id,
+            machineId: guest.id, principal, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+        expect(await inTx(tx => listMachineAccessGrantsInTx(tx, { actorAccountId: stranger.id, machineId: guest.id })))
+            .toMatchObject({ canManage: false });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: stranger.id,
+            machineId: guest.id, principal: { kind: 'account', accountId: custodian.id }, level: 'view' })))
+            .toMatchObject({ kind: 'refused', code: 'machine_owner_share_required' });
+        await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: creator.id, machineId: guest.id, principal }));
+        expect(await access()).toMatchObject({ accessState: 'refused', reason: 'machine_owner_share_required' });
+        expect(await readCensus()).toMatchObject({ recipients: [] });
         expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, commit))).toMatchObject({ kind: 'refused', code: 'access_denied' });
         expect(await db.machineKeyEnvelope.count({ where: { machineId: guest.id, recipientAccountId: custodian.id } })).toBe(0);
     });

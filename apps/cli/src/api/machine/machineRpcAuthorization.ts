@@ -1,9 +1,13 @@
+import { machineOwnerShareRoleV1, openMachineOwnerShareStatementV1, type MachineOwnerShareMaterialV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
+import { admitOwnMachineAccount } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
+import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
+import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import {
   MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1,
   ManagedPluginWebhookOriginV1Schema,
   ManagedPluginWebhookRequestV1Schema,
 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
-import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { TargetedActionRpcRequestV1Schema, listActionSpecRpcRegistrations } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { WORKSPACE_SYNC_RELATIONSHIP_WRITE_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -36,6 +40,8 @@ import {
   type RequesterSessionCurrentnessPurposeV1,
 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import {
+  MACHINE_OWNER_SHARE_REQUIRED,
+  MACHINE_SHARE_SYNC_PENDING,
   MachineAccessLossCustodyRequestV1Schema,
   MachineAdmissionVerifyResponseV1Schema,
 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -660,6 +666,11 @@ export type PrivateWorkspaceSyncTargetExecutionResolution =
 
 export type MachineRpcAdmissionBoundary = Readonly<{
   machineId: string;
+  /** Restricted installations have no owner content root. */
+  readOwnerShareCustody?: (signal?: AbortSignal) => (Readonly<{ installed: Readonly<{ token: string }> }> & (
+    | Readonly<{ read: () => Promise<(MachineOwnerShareMaterialV1 & Readonly<{ statement: unknown; metadataVersion?: number }>) | null> }>
+    | Readonly<{ restrictedScope: RestrictedMachineCredentialScopeV1 | null }>
+  )) | null;
   isDaemonShuttingDown?: () => boolean;
   resolveHomeServerIdentityId?: (
     signal?: AbortSignal,
@@ -1471,10 +1482,12 @@ function selectRequesterWorkspacePlacement(
     ? 'member' : 'unavailable';
 }
 
-export async function authorizeMachineRpcRequest(
-  request: Readonly<{
+type MachineRpcRequest = Readonly<{
     method: string;
     params: unknown;
+    /** On the RPC owner's one list (`isContentFreeRequest`): it carries nothing under this Machine's key and its own
+     * handler decides it, so the owner's share record isn't asked. */
+    contentFree?: true;
     callerAuthority?: import('@/api/rpc/types').RpcHandlerContext['callerAuthority'];
     sessionActionOrigin?: import('@/api/rpc/types').RpcHandlerContext['sessionActionOrigin'];
     localActionContext?: import('@/api/rpc/types').RpcHandlerContext['localActionContext'];
@@ -1496,9 +1509,108 @@ export async function authorizeMachineRpcRequest(
     workspaceSyncSeedRouting?: WorkspaceSyncSeedRoutingV1;
     callerInputAuthorization?: ExternalActionExecutionAuthorizationV1;
     signal?: AbortSignal;
-  }>,
+}>;
+
+function ownerShareRefusal(reason: 'pending' | 'unlisted' | 'role_changed'): RpcAuthorizationResult {
+  const errorCode = reason === 'pending' ? MACHINE_SHARE_SYNC_PENDING : MACHINE_OWNER_SHARE_REQUIRED;
+  const error = {
+    pending: 'This computer is still receiving its share. Try again in a moment.',
+    unlisted: 'The owner has to share this computer with you first.',
+    role_changed: 'The owner has to share this computer again.',
+  }[reason];
+  return { ok: false, errorCode, error, admissionPredicate: 'machine_admission',
+    failureCause: projectActionFailureCauseV1({ ok: false, errorCode, error }, 'rpc.admission') };
+}
+
+export async function authorizeMachineRpcRequest(
+  request: MachineRpcRequest,
   machine?: MachineRpcAdmissionBoundary,
   source?: 'authenticated_home_socket',
+): Promise<RpcAuthorizationResult> {
+  const method = machine && request.method.startsWith(`${machine.machineId}:`)
+    ? request.method.slice(machine.machineId.length + 1) : null;
+  if (!machine || !method || request.contentFree || request.authorization?.kind === 'session.browser'
+      || request.inheritedLocalActionContext || request.localActionContext?.externalActionExecutionAuthorization) {
+    return authorizeMachineRpcRoute(request, machine, source);
+  }
+
+  const custody = machine.readOwnerShareCustody?.(request.signal);
+  if (!custody) return authorizeMachineRpcRoute(request, machine, source);
+
+  const checkOwnerShare: CheckMachineOwnerShare = async (
+    original: SocketRpcMachineAdmissionContextV1 | undefined,
+    receiving: SocketRpcMachineAdmissionContextV1 | undefined,
+    executionAuthorization,
+  ) => {
+    const root = executionAuthorization?.binding;
+    const physical = receiving?.machineId === machine.machineId ? receiving
+      : original?.machineId === machine.machineId ? original : undefined;
+    const actor = root?.accountId ?? original?.actorAccountId;
+    if (!actor) return root || receiving ? forbidden('machine_admission') : { ok: true };
+    if ((original && original.actorAccountId !== actor) || (receiving && receiving.actorAccountId !== actor))
+      return forbidden('machine_admission');
+    const installationId = machine.resolveInstallationId();
+    if (physical && physical.installationId !== installationId) return forbidden('machine_installation');
+    try {
+      if (admitOwnMachineAccount(custody.installed, actor, physical?.custodianAccountId
+          ?? (root?.machineId === machine.machineId ? root.custodianAccountId : undefined))) return { ok: true };
+      if ('restrictedScope' in custody) {
+        // Ordinary RPCs open the Machine content before reaching this point. The
+        // signed Action carrier can arrive without it. Only the installed,
+        // Session-scoped birth contract permits that foreign request here.
+        return !executionAuthorization || matchesInstalledRestrictedSpawnScope(custody.restrictedScope, executionAuthorization)
+          ? { ok: true } : ownerShareRefusal('unlisted');
+      }
+      // A read or Stop of one's own operation is signed without a role: its operation owner decides, so it needs Use.
+      const homeRole = root ? root.admittedMachineRole ?? (root.requesterOperationRead ? 'use' : undefined) : original?.role;
+      if (!homeRole || !physical || !installationId) return forbidden('machine_admission');
+      const [storage, homeId] = await Promise.all([custody.read(), machine.resolveHomeServerIdentityId?.(request.signal)]);
+      if (!storage || !homeId) return forbidden('machine_admission');
+      const record = await openMachineOwnerShareStatementV1(storage.statement, {
+        accountId: storage.accountId, homeId, machineId: machine.machineId, installationId,
+      }, storage.contentRoot, storage.readHistory);
+      if (request.signal?.aborted) return forbidden('request_cancelled');
+      if (installationId !== machine.resolveInstallationId()) return forbidden('machine_installation');
+      const teams = physical.admittedTeamIds
+        ?? (source === 'authenticated_home_socket' && root?.machineId === machine.machineId ? root.admittedMachineTeamIds : undefined);
+      const role = machineOwnerShareRoleV1(record, actor, teams ?? []);
+      const lower = role && (role === 'use' || homeRole === 'use' || physical.role === 'use'
+        || original?.machineId === machine.machineId && original.role === 'use' ? 'use' : 'manage');
+      if (!lower) {
+        const pending = storage.metadataVersion !== undefined && physical.metadataVersion !== undefined
+          && storage.metadataVersion < physical.metadataVersion;
+        return ownerShareRefusal(pending ? 'pending' : 'unlisted');
+      }
+      // The signed role is consumed by downstream Action handlers. Refuse an
+      // Action whose binding would expand the local admission.
+      if (root && homeRole !== lower) return ownerShareRefusal('role_changed');
+      if (!root && original?.machineId !== machine.machineId && physical.role !== lower) {
+        return { ok: false, errorCode: 'machine_manage_required',
+          error: 'This action needs Manage access to this computer.', admissionPredicate: 'machine_admission' };
+      }
+      return original && original.machineId === machine.machineId && (original.role !== lower || physical.role !== lower)
+        ? { ok: true, machineAdmission: { ...original, role: lower } } : { ok: true };
+    } catch (error) {
+      const typed = parseActionExecuteFailure(error);
+      return typed ? { ...typed, admissionPredicate: 'machine_admission',
+        failureCause: projectActionFailureCauseV1(typed, 'rpc.admission') } : forbidden('authorization_unavailable');
+    }
+  };
+
+  return authorizeMachineRpcRoute(request, machine, source, checkOwnerShare);
+}
+
+type CheckMachineOwnerShare = (
+  original: SocketRpcMachineAdmissionContextV1 | undefined,
+  receiving: SocketRpcMachineAdmissionContextV1 | undefined,
+  executionAuthorization?: ExternalActionExecutionAuthorizationV1,
+) => Promise<RpcAuthorizationResult>;
+
+async function authorizeMachineRpcRoute(
+  request: MachineRpcRequest,
+  machine?: MachineRpcAdmissionBoundary,
+  source?: 'authenticated_home_socket',
+  checkOwnerShare?: CheckMachineOwnerShare,
 ): Promise<RpcAuthorizationResult> {
   const repairMethod = MACHINE_REPAIR_BROKER_RELAY_RPC_METHODS_V1.find(method =>
     request.method === method || request.method.endsWith(`:${method}`));
@@ -1576,8 +1688,10 @@ export async function authorizeMachineRpcRequest(
     }
   }
   if (
-    request.machineAdmission !== undefined &&
-    isSocketRpcActionApiServerOriginAuthorizationContext(request.authorization)
+    isSocketRpcActionApiServerOriginAuthorizationContext(request.authorization) &&
+    (request.machineAdmission !== undefined || checkOwnerShare && machine &&
+      (request.method === `${machine.machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`
+        || request.method === `${machine.machineId}:${RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW}`))
   ) {
     // Both Home relays carry the original signed Action. The receiving
     // handler verifies its root and binds any watch to the selected Resource.
@@ -1592,20 +1706,20 @@ export async function authorizeMachineRpcRequest(
     if (
       !machine ||
       !dispatch.success ||
-      !admission.success ||
+      (request.machineAdmission !== undefined && !admission.success) ||
       (request.method !== `${machine.machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`
         && (source !== 'authenticated_home_socket'
           || request.method !== `${machine.machineId}:${RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW}`))
     )
       return forbidden('machine_target');
     const root = dispatch.data.executionAuthorization?.binding;
-    const context = admission.data;
+    const context = admission.success ? admission.data : undefined;
     if (
       !root ||
-      context.actorAccountId !== root.accountId ||
+      context && (context.actorAccountId !== root.accountId ||
       context.custodianAccountId !== root.custodianAccountId ||
       context.machineId !== root.machineId ||
-      context.installationId !== root.installationId ||
+      context.installationId !== root.installationId) ||
       dispatch.data.placement.machineId !== machine.machineId ||
       dispatch.data.placement.target.machineId !== machine.machineId ||
       root.machineId !== machine.machineId
@@ -1622,15 +1736,12 @@ export async function authorizeMachineRpcRequest(
       };
     }
     try {
-      if (context.installationId !== machine.resolveInstallationId())
-        return forbidden('machine_installation');
-      if (
-        context.custodianAccountId !==
-        (await machine.resolveCustodianAccountId(request.signal))
-      )
+      if (context && context.installationId !== machine.resolveInstallationId()) return forbidden('machine_installation');
+      if (context && context.custodianAccountId !== await machine.resolveCustodianAccountId(request.signal))
         return forbidden('machine_custodian');
       if (request.signal?.aborted) return forbidden('request_cancelled');
-      return { ok: true };
+      const receiving = source === 'authenticated_home_socket' ? request.receivingMachineAdmission : undefined;
+      return await checkOwnerShare?.(context, receiving, dispatch.data.executionAuthorization) ?? { ok: true };
     } catch {
       return forbidden('authorization_unavailable');
     }
@@ -2044,7 +2155,7 @@ export async function authorizeMachineRpcRequest(
       SocketRpcMachineAdmissionContextV1Schema,
     );
     if (!admission.success || !machine) return forbidden();
-    const context = admission.data;
+    let context = admission.data;
     if (isAccessLoss && context.actorAccountId !== context.custodianAccountId)
       return forbidden();
     try {
@@ -2157,6 +2268,19 @@ export async function authorizeMachineRpcRequest(
           failureCause: projectActionFailureCauseV1(admissionFailure.actionFailure, 'rpc.admission') };
         return forbidden('machine_currentness');
       }
+      let receivingAdmission = source === 'authenticated_home_socket' ? request.receivingMachineAdmission
+        : verifiedAdmission && typeof verifiedAdmission === 'object' ? verifiedAdmission.receivingMachineAdmission : undefined;
+      const ownerShare = await checkOwnerShare?.(context, receivingAdmission);
+      if (ownerShare && !ownerShare.ok) return ownerShare;
+      if (ownerShare?.machineAdmission) {
+        context = ownerShare.machineAdmission;
+        if (receivingAdmission?.role === 'manage' && context.role === 'use') receivingAdmission = { ...receivingAdmission, role: 'use' };
+        if (context.role === 'use' && resolveMachineRpcRoutePolicy(rpcMethod).sharedMachineAccess === 'manage') {
+          return { ok: false, errorCode: 'machine_manage_required',
+            error: 'This action needs Manage access to this computer.', admissionPredicate: 'machine_admission' };
+        }
+        authorized = { ...authorized, machineAdmission: context };
+      }
       const privateRecovery = rpcMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_RECOVER
         && context.actorAccountId !== context.custodianAccountId
         && !sourceRouting && !targetRouting && !writerTargetRouting && !seedRouting
@@ -2166,7 +2290,7 @@ export async function authorizeMachineRpcRequest(
       if (installationId !== machine.resolveInstallationId())
         return forbidden('machine_installation');
       if (request.signal?.aborted) return forbidden('request_cancelled');
-      if (isHandoffExport) return { ok: true };
+      if (isHandoffExport) return authorized;
       // These native bind phases do not launch requester processes. Home has
       // just verified the exact child/controller route; the workspace owner
       // must still map its own current native root before any copy, and retain
@@ -2287,11 +2411,11 @@ export async function authorizeMachineRpcRequest(
             targetWorkspaceRefId: privateRecovery.data.targetWorkspaceRefId,
           }) ?? null : null;
       const privateSyncExecution = privateSyncLookup?.kind === 'matched' ? privateSyncLookup.capture : null;
-      if (privateRecovery?.success && privateSyncLookup?.kind === 'native_admitted') return { ok: true };
+      if (privateRecovery?.success && privateSyncLookup?.kind === 'native_admitted') return authorized;
       if (privateSyncLookup?.kind === 'private_unavailable' || privateRecovery && !privateSyncExecution) {
         return { ok: false, errorCode: 'agent_isolation_unavailable', error: 'Private workspace Sync execution is unavailable' };
       }
-      if (privateSyncExecution) return { ok: true, workspaceSyncPrivateExecution: privateSyncExecution };
+      if (privateSyncExecution) return { ...authorized, workspaceSyncPrivateExecution: privateSyncExecution };
       if ((writerTargetRouting && workspaceTargetPhase
         && !isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTargetRouting.target.phase)
         || handoffRootTargetBootstrap)
@@ -2313,10 +2437,6 @@ export async function authorizeMachineRpcRequest(
           custodianAccountId ?? machine.resolveCustodianAccountId(request.signal),
           machine.resolveHomeServerIdentityId?.(request.signal),
         ]);
-        const receivingAdmission = source === 'authenticated_home_socket'
-          ? request.receivingMachineAdmission
-          : verifiedAdmission && typeof verifiedAdmission === 'object'
-            ? verifiedAdmission.receivingMachineAdmission : undefined;
         const receivingManager = (receivingAdmission?.role === 'manage'
           && receivingAdmission.actorAccountId === context.actorAccountId
           && receivingAdmission.actorAccountId === request.callerInputAuthorization?.binding.accountId
@@ -2370,7 +2490,7 @@ export async function authorizeMachineRpcRequest(
         if (placement === 'custodian_only') return forbidden('machine_custodian');
         if (placement === 'daemon' && identity.kind === 'isolated') {
           // Placement never substitutes for the method's remaining authorization checks.
-          authorized = { ok: true, directWorkspaceRequester: identity };
+          authorized = { ...authorized, directWorkspaceRequester: identity };
         } else if (!nativeEffectOwner && !receivingManager && placement === 'unavailable') {
           const refuseExecution = (errorCode: string, error: string): RpcAuthorizationResult => ({
             ok: false, errorCode, error,
@@ -2401,7 +2521,7 @@ export async function authorizeMachineRpcRequest(
               preparedTransfer.data.body,
             )}`
           )
-            return { ok: true };
+            return authorized;
           return forbidden('prepared_transfer_phase');
         }
         // Raw filesystem transfer phases consume the same installed native
@@ -2412,7 +2532,7 @@ export async function authorizeMachineRpcRequest(
           nativeFilesystemMethods.includes(rpcMethod)
         ) {
           return hasFilesystemEffectTransferCustody(rpcMethod, request.params)
-            ? { ok: true }
+            ? authorized
             : forbidden('session_authorization');
         }
       }
@@ -2425,7 +2545,7 @@ export async function authorizeMachineRpcRequest(
       request.authorization,
     )
   )
-    return { ok: true };
+    return authorized;
   const sessionRule = resolveSocketRpcSessionAuthorization(request.method);
   if (sessionRule?.serverMintedContext === 'session.read') {
     const authorization = parseSocketRpcAuthorizationContext(request.authorization);

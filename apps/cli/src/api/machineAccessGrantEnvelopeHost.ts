@@ -5,7 +5,7 @@ import type { StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { getRandomBytes } from '@/api/encryption';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
-import { resolvePublishedMachineEncryptionContext } from '@/api/machine/machineDataEncryptionKey';
+import { readCliMachineOwnerShareMaterial } from '@/api/machine/machineOwnerShareMaterial';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -64,6 +64,7 @@ export async function prepareMachineAccessKeyEnvelopes(
   return prepareMachineDataKeyEnvelopesV1({
     machineId: params.machineId, homeId: params.serverIdentityId,
     settleOnEmptyFirstPage: params.settleOnEmptyFirstPage,
+    shareOwner: readCliMachineOwnerShareMaterial(credentials, params.serverHttpBaseUrl, params.signal),
     ...(!params.resolveTransferableMachineDataKey && credentials?.encryption && accountId ? {
       ownerPreparation: {
         accountId,
@@ -123,18 +124,6 @@ export async function prepareMachineAccessKeyEnvelopes(
           throw new MachineDataKeyPreparationErrorV1('machine_key_changed');
         }
         key = custodianKey.encryptionKey;
-      }
-      if (!params.resolveTransferableMachineDataKey && params.credentials && accountId
-        && accountId !== page.custodianAccountId) {
-        // This manager-only worklist proved permission and the current caller tuple. A foreign
-        // recipient tuple can only be committed after owner preparation; it is not an owner
-        // envelope and never permits the historical Account-key fallback.
-        const context = await resolvePublishedMachineEncryptionContext({
-          credentials: params.credentials, machineId: page.machineId, expectedAccountMode: page.encryptionMode,
-          publishedDataEncryptionKey: page.callerDataEncryptionKey,
-          access: { custodian: { accountId: page.custodianAccountId, displayName: '' }, role: 'manage', resourceMode: page.encryptionMode, accessState: 'ready' },
-        });
-        if (context.encryptionMode === 'e2ee' && context.encryptionVariant === 'dataKey') key = context.encryptionKey;
       }
       if (params.resolveTransferableMachineDataKey) {
         await assertCurrent();

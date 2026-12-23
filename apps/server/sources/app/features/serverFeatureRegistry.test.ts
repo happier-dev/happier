@@ -51,6 +51,11 @@ describe('features/serverFeatureRegistry', () => {
         }
     });
 
+    it('advertises Home acceptance of the owner share operation capability leaf', () => {
+        expect(resolveServerFeaturePayload({}, serverFeatureRegistry).capabilities.machines)
+            .toMatchObject({ ownerShareAdmission: { protocolVersions: [1] } });
+    });
+
     it('publishes committed observation and asleep birth through Home session-spawn protocol support', () => {
         const payload = resolveServerFeaturePayload({}, serverFeatureRegistry);
 

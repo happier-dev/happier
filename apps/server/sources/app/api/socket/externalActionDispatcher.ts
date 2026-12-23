@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { ClientActionRpcFailureCodeV1Schema, ActionFailureCauseV1Schema, projectActionFailureCauseV1, readActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionPreOpenFailureCodeSchema, type ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
-import type { MachineAdmission, MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, type MachineAdmission, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult, type ExternalActionActionIdV1, type ExternalActionCredentialScopeDiagnosticV1, type ExternalActionDaemonDispatchRequest, type ParsedExternalActionDaemonDispatchResult, type ExternalActionDaemonPlacementV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope, type ExternalActionServerPrincipalV1, prepareExternalActionResponseEnvelopeV1, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { evaluateApiTokenGrantV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -847,6 +847,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             const routing = {
                 serverIdentityId: await getServerIdentityId(), machineId,
                 ...(admittedMachineRole ? { admittedMachineRole } : {}),
+                ...(capturedMachineAdmission?.admittedTeamIds ? { admittedMachineTeamIds: capturedMachineAdmission.admittedTeamIds } : {}),
                 ...(capturedMachineAdmission?.sessionPresetAcquisition
                     ? { sessionPresetAcquisition: capturedMachineAdmission.sessionPresetAcquisition } : {}),
                 actionId: request.actionId, requestId: request.envelope.requestId ?? randomUUID(),
@@ -1124,6 +1125,10 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 installationId: capturedMachineAdmission.installationId,
                 role: capturedMachineAdmission.role,
                 encryptionMode: capturedMachineAdmission.encryptionMode,
+                ...(capturedMachineAdmission.admittedTeamIds?.length
+                    ? { admittedTeamIds: capturedMachineAdmission.admittedTeamIds } : {}),
+                ...(capturedMachineAdmission.metadataVersion !== undefined
+                    ? { metadataVersion: capturedMachineAdmission.metadataVersion } : {}),
                 ...(capturedMachineAdmission.structuredMessageRouting !== undefined
                     ? { structuredMessageRouting: capturedMachineAdmission.structuredMessageRouting } : {}),
             };
@@ -1274,9 +1279,17 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(refusalReason === undefined ? {} : { relayCode: refusalReason }),
             });
         }
-        const rpcRefusal = !result && forwarded.value.result && typeof forwarded.value.result === 'object'
+        const rpcFailure = !result && forwarded.value.result && typeof forwarded.value.result === 'object'
+            ? forwarded.value.result : null;
+        const shareRefusal = ([MACHINE_SHARE_SYNC_PENDING, MACHINE_OWNER_SHARE_REQUIRED] as const)
+            .find(code => rpcFailure && Reflect.get(rpcFailure, 'errorCode') === code);
+        if (shareRefusal && rpcFailure && Reflect.get(rpcFailure, 'effectAttempted') === false) {
+            return createPlacementError({ code: shareRefusal, refusalBranch: 'daemon_authorization_refused',
+                requestId: request.envelope.requestId, machineId });
+        }
+        const rpcRefusal = rpcFailure
             ? ExternalActionSubmittedUnknownCauseV1Schema.safeParse({ reason: 'daemon_rpc_refused',
-                errorCode: Reflect.get(forwarded.value.result, 'errorCode') }) : null;
+                errorCode: Reflect.get(rpcFailure, 'errorCode') }) : null;
         if (rpcRefusal?.success && rpcRefusal.data.reason === 'daemon_rpc_refused'
             && rpcRefusal.data.errorCode === RPC_ERROR_CODES.FORBIDDEN) {
             const cause = ActionFailureCauseV1Schema.safeParse(Reflect.get(forwarded.value.result as object, 'failureCause'));

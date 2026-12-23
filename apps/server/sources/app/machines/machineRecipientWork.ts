@@ -22,6 +22,7 @@ type Recipient = MachineAccessRecipientCensusResponseV1['recipients'][number] & 
 type RecipientWork = { cursor: number; recipients: Recipient[] };
 type AudienceRow = Readonly<{
     machineId: string; custodianAccountId: string;
+    teamId: string | null;
     source: 'account' | 'team' | 'group' | null;
     membershipStatus: TeamMembershipStatus | null;
     membershipRole: TeamRoleV1 | null;
@@ -57,19 +58,19 @@ function machineAudienceQuery(ids: readonly string[], provider: ReturnType<typeo
         JOIN "Machine" child ON child."id" = a."sourceMachineId" AND child."kind" = 'persistent'
         WHERE m."controllerMachineId" IS NOT NULL
     ), audience AS (
-        SELECT s."machineId", g."accountId", 'account' AS "source", NULL AS "membershipStatus", NULL AS "membershipRole",
+        SELECT s."machineId", g."accountId", 'account' AS "source", NULL AS "teamId", NULL AS "membershipStatus", NULL AS "membershipRole",
             ${absentArchive} AS "teamArchivedAt", ${absentArchive} AS "groupArchivedAt", g."accessLevel",
             CASE WHEN s."machineId" = s."sourceMachineId" THEN 0 ELSE 1 END AS "inherited"
         FROM "MachineGrant" g JOIN authority_sources s ON s."sourceMachineId" = g."machineId"
         WHERE g."principalKind" = 'account'
         UNION ALL
-        SELECT s."machineId", tm."accountId", 'team', tm."status", tm."role", t."archivedAt", ${absentArchive}, g."accessLevel",
+        SELECT s."machineId", tm."accountId", 'team', t."id", tm."status", tm."role", t."archivedAt", ${absentArchive}, g."accessLevel",
             CASE WHEN s."machineId" = s."sourceMachineId" THEN 0 ELSE 1 END
         FROM "MachineGrant" g JOIN authority_sources s ON s."sourceMachineId" = g."machineId"
         JOIN "Team" t ON t."id" = g."teamId" JOIN "TeamMembership" tm ON tm."teamId" = t."id"
         WHERE g."principalKind" = 'team'
         UNION ALL
-        SELECT s."machineId", tm."accountId", 'group', tm."status", tm."role", t."archivedAt", tg."archivedAt", g."accessLevel",
+        SELECT s."machineId", tm."accountId", 'group', t."id", tm."status", tm."role", t."archivedAt", tg."archivedAt", g."accessLevel",
             CASE WHEN s."machineId" = s."sourceMachineId" THEN 0 ELSE 1 END
         FROM "MachineGrant" g JOIN authority_sources s ON s."sourceMachineId" = g."machineId"
         JOIN "TeamGroup" tg ON tg."id" = g."teamGroupId" JOIN "Team" t ON t."id" = tg."teamId"
@@ -77,7 +78,7 @@ function machineAudienceQuery(ids: readonly string[], provider: ReturnType<typeo
         JOIN "TeamMembership" tm ON tm."id" = gm."teamMembershipId"
         WHERE g."principalKind" = 'group'
         UNION ALL
-        SELECT s."machineId", m."accountId", 'account', NULL, NULL, ${absentArchive}, ${absentArchive}, 'admin',
+        SELECT s."machineId", m."accountId", 'account', NULL, NULL, NULL, ${absentArchive}, ${absentArchive}, 'admin',
             CASE WHEN s."machineId" = s."sourceMachineId" THEN 0 ELSE 1 END
         FROM authority_sources s JOIN "Machine" m ON m."id" = s."sourceMachineId"
     )`;
@@ -118,7 +119,7 @@ async function readMachineAudiencesInTx(tx: Tx, machineIds: readonly string[], c
     // current grant/membership recipients still come from the stored graph.
     const { sql: membership } = machineAudienceQuery(machineIds, provider, custodianAccountId);
     const sql = `${membership} SELECT s."id" AS "machineId", s."accountId" AS "custodianAccountId",
-        r."source", r."membershipStatus", r."membershipRole", r."teamArchivedAt", r."groupArchivedAt", r."inherited", r."accessLevel", a."id", a."status"
+        r."source", r."teamId", r."membershipStatus", r."membershipRole", r."teamArchivedAt", r."groupArchivedAt", r."inherited", r."accessLevel", a."id", a."status"
         FROM selected s LEFT JOIN audience r ON r."machineId" = s."id"
         LEFT JOIN "Account" a ON a."id" = r."accountId"`;
     const rows = await tx.$queryRawUnsafe<AudienceRow[]>(provider === 'mysql' ? sql.replaceAll('"', '`') : sql,
@@ -183,10 +184,14 @@ type RecipientWorkInput = Readonly<{
     ownerFingerprints: ReadonlyMap<string, string | null>;
 }>;
 
+function isEffectiveKeyAudienceRecipient(row: RecipientRow): row is RecipientRow & { id: string; status: 'active' } {
+    return !row.inherited && isEffectiveAudienceRecipient(row);
+}
+
 async function readStoredOtherRecipientsInTx(tx: Tx, rows: readonly RecipientRow[]) {
     return readCurrentAccountResourceRecipientsInTx(tx, rows.flatMap(row =>
         row.encryptedDataKey && readEncryptedDataKeyEnvelopeV1Tag(row.encryptedDataKey) === ENCRYPTED_DATA_KEY_OTHER_TAG
-            && isEffectiveAudienceRecipient(row) ? [row.id] : []));
+            && isEffectiveKeyAudienceRecipient(row) ? [row.id] : []));
 }
 
 /** Read the audience and current envelope material once per portable bind chunk. */
@@ -196,7 +201,7 @@ async function* readMachineRecipientRowsInTx(tx: Tx, input: RecipientWorkInput) 
     for (const ids of portableQueryChunks({ values: [...input.ownerFingerprints.keys()], bindingsPerValue: 1, fixedBindings: 2 })) {
         const { sql: membership, bind } = machineAudienceQuery(ids, provider);
         const sql = `${membership} SELECT s."id" AS "machineId", s."accountId" AS "custodianAccountId", c."cursor",
-            r."source", r."membershipStatus", r."membershipRole", r."teamArchivedAt", r."groupArchivedAt", r."inherited", r."accessLevel",
+            r."source", r."teamId", r."membershipStatus", r."membershipRole", r."teamArchivedAt", r."groupArchivedAt", r."inherited", r."accessLevel",
             a."id", a."status", a."publicKey", a."encryptionMode", a."contentPublicKey", a."contentPublicKeySig",
             e."encryptedDataKey", e."machineOwnerEnvelopeFingerprint", e."recipientContentPublicKeyFingerprint"
         FROM selected s LEFT JOIN audience r ON r."machineId" = s."id"
@@ -221,7 +226,7 @@ export async function readMachineRecipientWorkSummariesInTx(tx: Tx, input: Recip
                 summary = { cursor: Number(row.cursor ?? 0), pending: false };
                 result.set(row.machineId, summary);
             }
-            if (summary.pending || !isEffectiveAudienceRecipient(row)) continue;
+            if (summary.pending || !isEffectiveKeyAudienceRecipient(row)) continue;
             const current = currentByMachine.get(row.machineId) ?? new Set<string>();
             if (current.has(row.id)) continue;
             summary.pending = readMachineRecipientEnvelope(row, input.ownerFingerprints.get(row.machineId) ?? null,
@@ -240,21 +245,31 @@ export async function readMachineRecipientWorkInTx(tx: Tx, input: RecipientWorkI
     const readinessFor = createAccountRecipientEnvelopeReadinessReadScope();
     for await (const rows of readMachineRecipientRowsInTx(tx, input)) {
         const otherRecipients = await readStoredOtherRecipientsInTx(tx, rows);
-        const seen = new Map<string, Set<string>>();
+        const seen = new Map<string, Map<string, Recipient>>();
         for (const row of rows) {
             let work = result.get(row.machineId);
             if (!work) {
                 work = { cursor: row.cursor === null ? 0 : Number(row.cursor), recipients: [] };
                 result.set(row.machineId, work);
             }
-            if (!isEffectiveAudienceRecipient(row)) continue;
-            const recipients = seen.get(row.machineId) ?? new Set<string>();
-            if (recipients.has(row.id)) continue;
-            recipients.add(row.id);
-            seen.set(row.machineId, recipients);
+            if (!isEffectiveKeyAudienceRecipient(row)) continue;
+            const recipients = seen.get(row.machineId) ?? new Map<string, Recipient>();
+            const existing = recipients.get(row.id);
+            const teamId = !row.inherited ? row.teamId : null;
+            if (existing) {
+                if (teamId) {
+                    const teams = existing.teamIds ??= [];
+                    if (!teams.includes(teamId)) teams.push(teamId);
+                }
+                continue;
+            }
             const account = { ...row, id: row.id };
-            work.recipients.push(projectMachineRecipientWork(account, row,
-                input.ownerFingerprints.get(row.machineId) ?? null, readinessFor(account), otherRecipients.get(row.id)));
+            const recipient = { ...projectMachineRecipientWork(account, row,
+                input.ownerFingerprints.get(row.machineId) ?? null, readinessFor(account), otherRecipients.get(row.id)),
+                ...(teamId ? { teamIds: [teamId] } : {}) };
+            recipients.set(row.id, recipient);
+            seen.set(row.machineId, recipients);
+            work.recipients.push(recipient);
         }
     }
     for (const work of result.values()) work.recipients.sort((a, b) => a.recipientAccountId < b.recipientAccountId ? -1 : a.recipientAccountId > b.recipientAccountId ? 1 : 0);

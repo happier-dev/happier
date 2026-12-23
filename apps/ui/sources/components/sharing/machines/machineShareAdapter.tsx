@@ -70,6 +70,11 @@ export function createMachineShareAdapter(input: Readonly<{
                 testID={`${context.idPrefix}machine-share-unpublished:${row.principal.key}:${member.accountId}`}>
                 {t('machines.sharing.unpublishedMember', { machine, person: member.displayName || t('shareSheet.person') })}
             </Text>)}
+            {!row.viewer && row.level.kind === 'editable' && row.operation.kind === 'idle'
+                && controller.model.editable && controller.isCustodian && controller.response?.access.resourceMode === 'e2ee' ?
+                <ShareRowAction useHost={useShareGrantRowPresentation} label={t('errors.machineOwnerShareAgain')}
+                    testID={`${context.idPrefix}machine-share-again:${row.principal.key}`}
+                    onPress={() => controller.actions.setAccessLevel(row.grant, row.level.value)} /> : null}
             {row.canPrepareKeys ? <>
                 <Text style={styles.detail} testID={`${context.idPrefix}machine-share-key-pending:${row.principal.key}`} accessibilityLiveRegion="polite">
                     {t('machines.sharing.pending', { machine })}

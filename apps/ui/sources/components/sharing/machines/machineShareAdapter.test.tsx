@@ -974,6 +974,34 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             expect(home.requests.filter(request => request.method === 'PUT')).toHaveLength(1);
         } finally { await home.dispose(); }
     });
+    it('lets the encrypted Machine owner share an existing grant again at its saved level', async () => {
+        const snapshot = { ...initial, access: { ...initial.access, resourceMode: 'e2ee' as const } };
+        const writes: unknown[] = [];
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share.test', accountId: 'alice',
+            settings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.access.grant.set': ['ui'] } } } }],
+            route: request => {
+                if (request.path !== '/v1/machines/machine/access') return undefined;
+                if (request.method === 'GET') return Response.json(snapshot);
+                writes.push(request.body);
+                return Response.json({ kind: 'saved', grant: { machineId: 'machine', principal: bob, level: initial.grants[0]!.level },
+                    readiness: 'ready', canPrepareKeys: false });
+            } });
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+            function Surface() {
+                const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
+                    adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
+                    presentation="full" testID="machine-share-editor" />;
+            }
+            const screen = await renderScreen(<Surface />);
+            await vi.waitFor(() => expect(screen.findByTestId('machine-share-grant-account:bob')).not.toBeNull());
+            await screen.pressByTestIdAsync('machine-share-grant-account:bob');
+            await screen.pressByTestIdAsync('machine-share-again:account:bob');
+            await vi.waitFor(() => expect(writes).toEqual([{ principal: bob, level: initial.grants[0]!.level }]));
+        } finally { await home.dispose(); }
+    });
+
     it('offers Use and Manage, retains the exact failed level intent, and discloses effective loss in the same row', async () => {
         let snapshot = initial;
         let failSave = true;

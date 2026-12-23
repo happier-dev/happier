@@ -1655,7 +1655,7 @@ class AuthModule {
         const binding = ExternalActionExecutionAuthorizationBindingV1Schema.parse({ ...originalBinding,
             machineId: machine.machineId, installationId: machine.installationId, custodianAccountId: machine.custodianAccountId,
             ...(restrictedTarget ? { restrictedTarget } : {}),
-            admittedMachineRole: machine.role,
+            admittedMachineRole: machine.role, admittedMachineTeamIds: machine.admittedTeamIds,
             actionId: phase.actionId, target: { kind: 'machine', machineId: machine.machineId },
             requestEnvelopeDigest: phase.requestEnvelopeDigest,
             ...(phase.kind === 'preflight'

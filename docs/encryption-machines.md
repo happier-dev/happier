@@ -2,6 +2,56 @@
 
 [Encryption rules](encryption.md)
 
+## Owner authorization for a shared Machine (unreleased 0.3)
+
+The App and CLI record each owner's grant, role change, and removal in
+`ownerShareStatement` on the encrypted Machine metadata. The seal names the
+Home, owning Account, Machine and installation. The installed daemon checks
+the record at guest RPC admission, while the owner's delivery pass uses it
+to constrain who receives the Machine key. Home supplies current grant and
+Team membership facts. The installed sign-in identifies the owner's own work,
+including a creator working on the Full Machine they enrolled through another
+Account's controller. Controller Manage still covers start, stop, delete and
+limits on the controller. A direct share from the Machine's owner determines
+who may receive its encrypted content key, for Full and Restricted Machines.
+A Full daemon also checks the share record at guest RPC admission. Restricted
+installations use the Machine content key for ordinary RPCs and retain their
+existing scoped Session birth path. When Home has admitted a direct share and
+the daemon is still receiving its metadata, the guest is prompted to try again
+in a moment. When a signed Action needs a higher role than the owner record
+allows, the owner can apply the intended role again with Share again.
+
+Some calls carry nothing under the Machine's key, so the record isn't asked and
+their own handler decides. `RpcHandlerManager.isContentFreeRequest` is the one
+list:
+
+- a person's Stop of a Session they started;
+- a controller's activity read and drain confirmation for a computer it created;
+- an Environment member's telemetry reads from the collector and saved health
+  reads, which are sealed to the installation. Home's Environment admission
+  decides them.
+
+Every other call of an Environment member needs the owner to share the computer
+with them or their Team: live health, drift, build and runtime logs, the
+database list, database pages, queries and edits, data size, changes to
+telemetry (clearing it, for example), and a deployment comparison that starts on
+that computer. Until then it is refused with `machine_owner_share_required`.
+Reading or stopping one's own operation needs Use in the record; the operation's
+owner then answers only the person who started it.
+
+A paired owner device can write with the Account content root. After recovery-key
+replacement, the existing Account history opens earlier records and edits use
+the current root. If history cannot open the record, removal still reaches
+Home and the next grant starts a fresh record for the selected recipient.
+An older 0.3 development grant can be issued again by the owner on the original
+Share controls.
+
+A Group grant is sealed as a grant to its Team. Home controls Group membership,
+so it can widen the Group audience within that Team. The grant's Full or
+Restricted setting is also a Home decision. Someone who still has an old
+recovery key can produce a record the Account history will open while that
+history still accepts the old key.
+
 ## Material entrusted to a shared Machine (unreleased 0.3)
 
 Browser login import uses private Machine RPC for selected native cookie values;
@@ -180,7 +230,10 @@ envelope can then read the substituted installation key.
   status and retained measurements without the check configuration or
   credentials. The watcher trusts Home's Environment admission, as the
   telemetry collector does. A dishonest Home could admit its own reader and
-  receive that limited projection.
+  receive that limited projection, or the Environment's collected telemetry.
+  On an encrypted computer this holds for exactly these two kinds of read. The
+  owner's share record decides every other call (see "Owner authorization for a
+  shared Machine").
 - **Every installation seal (executor pin).** The daemon publishes its own
   installation public key in its E2EE Machine metadata on every metadata
   refresh. The one installation sealer (`sealInstallationContext`) checks the

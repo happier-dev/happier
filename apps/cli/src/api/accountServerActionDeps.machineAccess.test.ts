@@ -6,6 +6,9 @@ import nacl from 'tweetnacl';
 import { ActionsSettingsV1Schema, createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { openMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -474,7 +477,74 @@ describe('Machine access headless Action transport', () => {
       .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
     expect(saved).toBe(false);
   });
-  it('prepares through the real private census continuation and preserves a committed grant if readiness refresh is unusable', async () => {
+  it('writes and removes a direct share through the owner metadata socket', async () => {
+    const socket = await createRequesterCurrentnessSocketHarness();
+    try {
+      const accountId = 'alice';
+      const machineId = 'machine';
+      const installationId = 'installation';
+      const serverIdentityId = 'srv_machine_share';
+      const principal = { kind: 'account', accountId: 'bob' } as const;
+      const secret = new Uint8Array(32).fill(11);
+      const token = 'header.' + Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url') + '.signature';
+      const codec = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionVariant: 'legacy', encryptionKey: secret });
+      let metadataVersion = 1;
+      let metadataWriteAvailable = true;
+      let metadata = codec.encodeStored({
+        host: 'host', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/alice', happyHomeDir: '/home/alice/.happier',
+      });
+      const row = () => ({ id: machineId, installationId, storageMode: 'e2ee', metadata, metadataVersion,
+        daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null, keyBasis: { dataEncryptionKey: null, metadataVersion, daemonStateVersion: 0 },
+        access: { custodian: { accountId, displayName: 'Alice' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } });
+      socket.server.on('connection', connection => {
+        connection.on('machine-update-metadata', (input, ack) => {
+          expect(input).toMatchObject({ machineId, expectedVersion: metadataVersion, expectedDataEncryptionKey: null });
+          if (!metadataWriteAvailable) { ack({ result: 'error' }); return; }
+          metadata = input.metadata;
+          ack({ result: 'success', version: ++metadataVersion, metadata });
+        });
+      });
+      app = fastify();
+      const state: string[] = [];
+      app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }));
+      app.get('/v1/machines/machine', async () => ({ machine: row() }));
+      app.put('/v1/machines/machine/access', async request => {
+        const { level } = request.body as { level: string };
+        state.push(level);
+        return { kind: 'saved', grant: { machineId, principal, level }, readiness: 'ready', canPrepareKeys: false };
+      });
+      app.delete('/v1/machines/machine/access', async () => {
+        state.push('removed');
+        return { kind: 'removed', effectiveAccess: 'none' };
+      });
+      await app.ready();
+      const serverHttpBaseUrl = 'http://owner-access.test';
+      restore = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+      const deps = createAccountServerActionDeps({ token, credentials: { token, encryption: { type: 'legacy', secret } },
+        serverId: 'home', serverIdentityId, serverHttpBaseUrl });
+      const target = { serverId: 'home', machineId };
+      const context = { surface: 'cli', authority: 'present_user', serverId: 'home' } as const;
+      const read = async () => {
+        const opened = MachinePublishedMetadataV1Schema.parse(codec.decodeStored(metadata));
+        return openMachineOwnerShareStatementV1(opened.ownerShareStatement, { homeId: serverIdentityId, accountId, machineId, installationId },
+          deriveAccountContentRootV2(secret));
+      };
+      for (const [level, role] of [['admin', 'manage'], ['view', 'use']] as const) {
+        expect(await deps.machineAccessAction!({ actionId: 'machines.access.grant.set', input: { ...target, principal, level }, context })).toMatchObject({ kind: 'saved' });
+        expect((await read())?.[role]?.accountIds).toEqual(['bob']);
+      }
+      metadataWriteAvailable = false;
+      expect(await deps.machineAccessAction!({ actionId: 'machines.access.grant.set', input: { ...target, principal, level: 'admin' }, context }))
+        .toMatchObject({ ok: false, errorCode: 'machine_owner_share_write_incomplete', effectAttempted: true });
+      expect((await read())?.use?.accountIds).toEqual(['bob']);
+      metadataWriteAvailable = true;
+      expect(await deps.machineAccessAction!({ actionId: 'machines.access.grant.remove', input: { ...target, principal }, context })).toMatchObject({ kind: 'removed' });
+      expect(await read()).toBeNull();
+      expect(state).toEqual(['admin', 'view', 'admin', 'removed']);
+    } finally { await socket.close(); }
+  });
+
+  it('keeps a foreign Manage grant committed without delivering the Machine owner key', async () => {
     app = fastify();
     const principal = { kind: 'account', accountId: 'bob' } as const;
     const grant = { machineId: 'machine', principal, level: 'view' } as const;
@@ -515,11 +585,11 @@ describe('Machine access headless Action transport', () => {
     const target = { serverId: 'home', machineId: 'machine' };
     const context = { surface: 'cli', authority: 'present_user', serverId: 'home' } as const;
     expect(await executor.execute('machines.access.prepareKeys', target, context))
-      .toEqual({ ok: true, result: { kind: 'prepared' } });
+      .toEqual({ ok: true, result: { kind: 'pending_holder' } });
     expect(permissionWrites).toBe(0);
     expect(await executor.execute('machines.access.grant.set', { ...target, principal, level: 'view' }, context))
       .toEqual({ ok: true, result: { kind: 'saved', grant, readiness: 'key_pending', canPrepareKeys: true } });
     expect(permissionWrites).toBe(1);
-    expect(censusReads).toBe(4);
+    expect(censusReads).toBe(2);
   });
 });

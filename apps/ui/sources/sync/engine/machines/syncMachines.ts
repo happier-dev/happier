@@ -16,7 +16,7 @@ import type { Encryption, MachineEncryptionContext, MachineEncryptionContextInpu
 import { readMachineEncryptionContextInput } from '@/sync/encryption/machineEncryption';
 import { isDataKeyOpeningCancelled } from '@/sync/encryption/dataKeyOpenings';
 import { parseToken } from '@/utils/auth/parseToken';
-import { AccessibleMachineAccessStoredReadV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { AccessibleMachineAccessStoredReadV1Schema, MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import { projectMachinePublishedMetadataFromRowV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
@@ -519,7 +519,7 @@ export async function fetchAndApplyMachines(params: {
         if (!machine.isShared && machine.access === undefined) return null;
         const reason = machine.access?.reason;
         if (machine.access?.accessState !== 'ready' && (reason === 'content_unpublished'
-            || reason === 'custodian_only' || reason === 'daemon_upgrade_required')) return reason;
+            || reason === 'custodian_only' || reason === 'daemon_upgrade_required' || reason === MACHINE_OWNER_SHARE_REQUIRED)) return reason;
         if (machine.access?.accessState === 'key_pending') return 'recipient_key_pending';
         if (machine.access?.accessState === 'refused') return 'recipient_access_refused';
         return machine.access?.accessState === 'ready' ? null : 'encryption_material_unavailable';

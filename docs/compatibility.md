@@ -6266,6 +6266,13 @@ publication share the existing Machine publication fence; only the current RPC
 owner can replace the complete projection, after its enforcers or typed refusals
 are installed. An old publisher cannot restore a withdrawn leaf.
 
+`ownerShareAdmission: { protocolVersions: [1] }` follows the same negotiation. It
+says the installed daemon reads the Team ids and metadata version on a guest's
+admission stamp and signed Action. Those schemas are strict, so Home leaves both
+facts out for a computer that doesn't publish the leaf, and that computer keeps
+the admission it had. The owner's own stamp never carries them. A signed handoff
+names the target's Teams only when the source computer publishes the leaf too.
+
 The `/features` fact
 `capabilities.machines.requesterExecutionIsolation.protocolVersions: [1]`
 declares that Home accepts this representation and enforces its admission

@@ -3,6 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { MachineOwnerShareStatementEnvelopeV1Schema } from './machineOwnerShareStatementSchemaV1.js';
 import { CliUpdateFactsSchema } from './cliUpdateFacts.js';
 import { MachineInstallationPublicKeySchema } from './identity/installationKeySchemas.js';
 import { MachineDaemonPublicReleaseChannelLabelSchema, MachineDaemonStartupSourceSchema } from './ownership/daemonOwnership.js';
@@ -74,6 +75,7 @@ export function projectOrganizationPolicyMachineSummaryV1(result: OrganizationPo
 /** One share-wide projection: neither owner nor recipient receives private work here. */
 export const MachinePublishedMetadataV1Schema = lazyZodSchema(() => z.strictObject({
   setup: z.optional(MachineSetupDesiredV1Schema),
+  ownerShareStatement: z.optional(MachineOwnerShareStatementEnvelopeV1Schema),
   devcontainerChild: z.optional(DevcontainerChildProjectionV1Schema),
   deploymentApp: z.optional(DeploymentAppMachineBindingV1Schema),
   finitePolicyV1: z.optional(MachineFinitePolicyV1Schema),
@@ -203,6 +205,8 @@ export const MachinePublishedDaemonStateV1Schema = lazyZodSchema(() => z.strictO
 
 /** Persistence readers discard additive/retired fields; these are not disclosure proofs. */
 export const StoredMachinePublishedMetadataV1Schema = lazyZodSchema(() => z.extend(createStoredReadSchema(MachinePublishedMetadataV1Schema), {
+  // A malformed owner statement never grants access or hides the rest of the Machine's metadata.
+  ownerShareStatement: z.catch(MachinePublishedMetadataV1Schema.shape.ownerShareStatement, undefined),
   // The released UI treats a malformed optional update projection as absent.
   cliUpdate: z.catch(z.optional(createStoredReadSchema(CliUpdateFactsSchema)), undefined),
   agentInventory: z.catch(z.optional(createStoredReadSchema(MachinePublishedAgentInventoryV1Schema)), undefined),

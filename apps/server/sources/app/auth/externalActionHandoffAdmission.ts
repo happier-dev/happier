@@ -80,10 +80,14 @@ export function projectAdmittedExternalActionHandoffMachineFromRow(
 ): (Extract<MachineAdmission, { kind: 'admitted' }> & Readonly<{ accessClass: MachineAccessClassV1 }>) | null {
     if (!hasAdmittedExternalActionHandoffScope(binding)) return null;
     const handoff = binding.handoffAdmission!;
+    const isTarget = machineId === handoff.targetMachineId;
     const installationId = machineId === handoff.sourceMachineId ? handoff.sourceInstallationId
-        : machineId === handoff.targetMachineId ? handoff.targetInstallationId : null;
-    return installationId ? projectAdmittedExternalActionMachineFromRow(machine, binding, machineId, installationId, retained,
-        machineId === handoff.targetMachineId ? handoff.targetMachineRole : undefined) : null;
+        : isTarget ? handoff.targetInstallationId : null;
+    const admission = installationId ? projectAdmittedExternalActionMachineFromRow(machine, binding, machineId, installationId, retained,
+        isTarget ? handoff.targetMachineRole : undefined) : null;
+    const admittedTeamIds = isTarget ? handoff.targetMachineTeamIds
+        : machineId === binding.machineId ? binding.admittedMachineTeamIds : undefined;
+    return admission && admittedTeamIds ? { ...admission, admittedTeamIds } : admission;
 }
 
 /** Installation identity remains live; requester permission was decided at the original admission. */
@@ -122,10 +126,11 @@ export function projectExternalActionHandoffWorkspaceTargetAdmission(
     accessClass: MachineAccessClassV1,
 ): ExternalActionHandoffWorkspaceTargetAdmissionV1 | undefined {
     if (!installation.installationPublicKey) return undefined;
-    const { actorAccountId, custodianAccountId, machineId, installationId, role, encryptionMode } = machine;
+    const { actorAccountId, custodianAccountId, machineId, installationId, role, encryptionMode, admittedTeamIds } = machine;
     const installationRecipient = projectMachineInstallationRecipient(installation);
     return {
-        machineAdmission: { actorAccountId, custodianAccountId, machineId, installationId, role, encryptionMode, effectiveAccessClass: accessClass },
+        machineAdmission: { actorAccountId, custodianAccountId, machineId, installationId, role, encryptionMode, effectiveAccessClass: accessClass,
+            ...(admittedTeamIds ? { admittedTeamIds } : {}) },
         // The same owner rule as admission: the custodian's own Machine; any other actor uses it by grant.
         ownership: actorAccountId === custodianAccountId ? 'owned' : 'foreign',
         accessClass,

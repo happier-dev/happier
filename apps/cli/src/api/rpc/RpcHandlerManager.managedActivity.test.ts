@@ -24,6 +24,10 @@ it('admits only content-free managed read/drain from the authenticated Home sock
         encryptionKey: new Uint8Array(32).fill(5), encryptionVariant: 'dataKey', logger: () => {},
         authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, { machineId: 'guest',
             resolveCustodianAccountId: async () => 'member', resolveInstallationId: () => 'guest-installation',
+            resolveHomeServerIdentityId: async () => 'home',
+            // This computer's owner never shared it with the controller's owner.
+            readOwnerShareCustody: () => ({ installed: { token: `header.${Buffer.from(JSON.stringify({ sub: 'member' })).toString('base64url')}.signature` },
+                read: async () => ({ accountId: 'member', contentRoot: new Uint8Array(32).fill(7), readHistory: async () => null, statement: undefined }) }),
             verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input,
                 privateKey: keys.secretKey, daemonToken: 'member-token', serverHttpBaseUrl: 'https://home.invalid' }) }, source) });
     // A real empty incumbent owner positively establishes complete coverage.

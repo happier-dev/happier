@@ -14816,19 +14816,43 @@ describe("external Action execution authorization", () => {
                 dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey) } });
         }
         const source = fixture.machine;
-        const targetCustodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        // An encrypted Account shares an encrypted computer, whose admission stamp also carries the metadata version.
+        const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
+        const targetContentKeys = material ? tweetnacl.box.keyPair() : undefined;
+        const targetCustodian = await db.account.create({ data: targetContentKeys
+            ? { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(targetContentKeys.publicKey) }
+            : { publicKey: null, encryptionMode: 'plain' } });
+        const targetMachineKey = targetContentKeys && createMachineDataEncryptionKeyV1({
+            material: { type: 'dataKey', machineKey: targetContentKeys.secretKey },
+            dataKeyPublicKey: targetContentKeys.publicKey, randomBytes: tweetnacl.randomBytes });
         const targetKey = tweetnacl.sign.keyPair();
         const capabilities = (key: Uint8Array) => ({ requesterExecutionIsolation: { protocolVersions: [1] },
+            ownerShareAdmission: { protocolVersions: [1] },
             irohMachineEndpoint: { protocolVersions: [1], endpointId: Buffer.from(key).toString('hex'),
                 directAddresses: ['127.0.0.1:7777'] } });
         await db.machine.update({ where: { id: source.id }, data: { operationProtocolCapabilities: capabilities(fixture.keyPair.publicKey),
             operationProtocolCapabilitiesRevision: 1 } });
         const target = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: targetCustodian.id, active: true,
-            metadata: source.metadata, dataEncryptionKey: source.dataEncryptionKey, installationId: crypto.randomUUID(),
+            ...(targetMachineKey ? { metadata: 'opaque', dataEncryptionKey: new Uint8Array(targetMachineKey.dataEncryptionKey) }
+                : { metadata: source.metadata, dataEncryptionKey: source.dataEncryptionKey }), installationId: crypto.randomUUID(),
             installationPublicKey: new Uint8Array(targetKey.publicKey), operationProtocolCapabilities: capabilities(targetKey.publicKey),
             operationProtocolCapabilitiesRevision: 1 } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: targetCustodian.id, machineId: target.id,
             principal: { kind: 'account', accountId: fixture.account.id }, level: 'admin' }));
+        if (targetMachineKey) {
+            // The guest's key for this computer, saved when it was shared.
+            const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+            const { computeMachineOwnerEnvelopeFingerprintV1 } = await import('@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1');
+            const { deriveAccountRecipientEnvelopeReadinessFromRow } = await import('@/app/encryption/accountRecipientEnvelopeReadiness');
+            const guest = await db.account.findUniqueOrThrow({ where: { id: fixture.account.id } });
+            const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(guest);
+            if (readiness.status !== 'available') throw new Error('Expected the guest content key');
+            await db.machineKeyEnvelope.create({ data: { machineId: target.id, recipientAccountId: guest.id,
+                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: targetMachineKey.encryptionKey,
+                    recipientPublicKey: new Uint8Array(guest.contentPublicKey!), randomBytes: tweetnacl.randomBytes })),
+                machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(new Uint8Array(targetMachineKey.dataEncryptionKey)),
+                recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint } });
+        }
         const sourceAdmission = await resolveMachineAdmission({ actorAccountId: fixture.account.id, machineId: source.id, requiredRole: 'manage' });
         const targetAdmission = await resolveMachineAdmission({ actorAccountId: fixture.account.id, machineId: target.id, requiredRole: 'manage' });
         if (sourceAdmission.kind !== 'admitted' || targetAdmission.kind !== 'admitted') throw new Error('SOURCE owner and shared Manage TARGET required');
@@ -14991,6 +15015,11 @@ describe("external Action execution authorization", () => {
             };
             await getSocketHandler(socket, SOCKET_RPC_EVENTS.CALL)({ method, requestId: crypto.randomUUID(), params }, callback);
             expect(callback).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false }));
+            if (version === 2) {
+                // Saving a computer's details, such as its name, while a copy runs doesn't end the copy.
+                expect(targetContext.metadataVersion).toBeTypeOf('number');
+                await db.machine.update({ where: { id: target.id }, data: { metadataVersion: { increment: 1 } } });
+            }
             await call();
             expect(callback).toHaveBeenLastCalledWith({ ok: true, result: { transferId: 'normal-sync-export' } });
             const forwarded = effect.mock.calls[0]?.[1];
@@ -19472,6 +19501,60 @@ describe("external Action execution authorization", () => {
             expect((await issueChild()).statusCode).toBe(200);
         } finally { await app.close(); }
     });
+    it('issues a handoff child with the target Team grant instead of the source Team grant', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const capabilities = { operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] },
+            ownerShareAdmission: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1 };
+        const source = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const target = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: { accountId: source.id, ...capabilities } });
+        const destination = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: target.id,
+            installationId: crypto.randomUUID(), metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
+            ...capabilities } });
+        const share = async (custodianAccountId: string, machineId: string, name: string) => {
+            const team = await db.team.create({ data: { name } });
+            await db.teamMembership.createMany({ data: [custodianAccountId, fixture.account.id].map(accountId =>
+                ({ teamId: team.id, accountId, role: 'member', status: 'active' })) });
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodianAccountId, machineId,
+                principal: { kind: 'team', teamId: team.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+            return team.id;
+        };
+        const sourceTeam = await share(source.id, fixture.machine.id, 'Source Team');
+        const targetTeam = await share(target.id, destination.id, 'Target Team');
+        const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
+            metadata: '{}', encryptionMode: 'plain' } });
+        await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
+            sessionId: session.id, data: 'opaque-handoff-key' } });
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const handoffAdmission = { sessionId: session.id, sourceMachineId: fixture.machine.id, targetMachineId: destination.id };
+        const rootEnvelope = { v: 1 as const, requestId: crypto.randomUUID(), target: { kind: 'machine' as const, machineId: fixture.machine.id },
+            input: { ...handoffAdmission, targetPath: '/workspace/project' }, handoffAdmission };
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, undefined, true);
+        try {
+            const rootResponse = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('session.handoff'),
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: fixture.machine.id, envelope: rootEnvelope } });
+            expect(rootResponse.statusCode, rootResponse.body).toBe(200);
+            const root = ExternalActionExecutionAuthorizationV1Schema.parse(rootResponse.json());
+            expect(root.binding.admittedMachineTeamIds).toEqual([sourceTeam]);
+            const leaf = await auth.deriveExternalActionHandoffAuthorization(root, {
+                kind: 'continuation', actionId: SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, machineId: destination.id,
+                requestEnvelopeDigest: root.binding.requestEnvelopeDigest, handoffId: crypto.randomUUID(),
+            });
+            expect(leaf.binding.admittedMachineTeamIds).toEqual([targetTeam]);
+            // The source reads this signed root too; one that doesn't know the Team facts would refuse all of it.
+            await db.machine.update({ where: { id: fixture.machine.id }, data: { operationProtocolCapabilities: {
+                requesterExecutionIsolation: { protocolVersions: [1] } } } });
+            const olderSource = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('session.handoff'),
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: fixture.machine.id,
+                    envelope: { ...rootEnvelope, requestId: crypto.randomUUID() } } });
+            expect(olderSource.statusCode, olderSource.body).toBe(200);
+            const olderRoot = ExternalActionExecutionAuthorizationV1Schema.parse(olderSource.json()).binding;
+            expect(olderRoot).not.toHaveProperty('admittedMachineTeamIds');
+            expect(olderRoot.handoffAdmission).not.toHaveProperty('targetMachineTeamIds');
+        } finally { await app.close(); }
+    });
+
     it('copies the presented TARGET capture preflight admission unchanged onto the native continuation and refuses any other preflight', async () => {
         const capabilities = { operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1 };

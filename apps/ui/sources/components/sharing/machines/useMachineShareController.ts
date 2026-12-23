@@ -1,3 +1,4 @@
+import { MACHINE_OWNER_SHARE_WRITE_INCOMPLETE } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { MachineWorkSummaryV1 } from '@happier-dev/protocol/machines/machineWorkSummaryV1';
 import { describeMachineWorkCounts } from './MachineWorkSummarySection';
 import { machineWorkSummaryKey, useMachineWorkSummaries } from './machineWorkSummary';
@@ -70,6 +71,7 @@ function failure(code: string, machine: string, person = t('shareSheet.person'),
     if (code === 'principal_not_found') return { code, message: t('session.access.subjectNotFound'), retryable: false };
     if (code === 'principal_ineligible') return { code, message: t('session.access.subjectIneligible'), retryable: false };
     if (code === 'unsupported_operation') return { code, message: t('machines.sharing.unsupportedOperation'), retryable: false };
+    if (code === MACHINE_OWNER_SHARE_WRITE_INCOMPLETE) return { code, message: t('errors.machineOwnerShareWriteIncomplete'), retryable: true };
     if (code === 'outcome_unknown') return { code, message: t('machines.sharing.outcomeUnknown'), retryable: false };
     if (code === 'recipient_encryption_incompatible') return { code,
         message: t('machines.sharing.incompatible', { machine, person }), retryable: false };
@@ -571,7 +573,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         }
         return names;
     }, [canWrite, response, grantDisplayName]);
-    return { model, actions, response, grantCount: response?.grants.length, guestExecution, hostsHome, viewerRow, inherited, canLeave, accessClass, loading: scope !== null && (state.phase === 'initial' || readSettling), issue: scope === null || readSettling ? undefined : state.issue,
+    return { model, actions, response, isCustodian, grantCount: response?.grants.length, guestExecution, hostsHome, viewerRow, inherited, canLeave, accessClass, loading: scope !== null && (state.phase === 'initial' || readSettling), issue: scope === null || readSettling ? undefined : state.issue,
         audience, audienceNames,
         notice: unknownOperation?.kind === 'error' ? unknownOperation.error : notice, retryContent: load, approvalId: approval.approvalId,
         prepareKeys: (ref: PrincipalRefV1) => { if (canWrite && response?.grants.some(row =>

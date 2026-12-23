@@ -158,7 +158,8 @@ vi.mock('../../../../../../cli/src/terminal/prompts/promptInput', async importOr
 
 describe('composed CLI managed Action origination', () => {
     const homeId = managedQb56Input.selection.homeId;
-    const capabilities = MachineOperationProtocolCapabilitiesV1Schema.parse({ externalActionExecutionAuthorization: { protocolVersions: [1] } });
+    const capabilities = MachineOperationProtocolCapabilitiesV1Schema.parse({ externalActionExecutionAuthorization: { protocolVersions: [1] },
+        ownerShareAdmission: { protocolVersions: [1] } });
     let harness: LightSqliteHarness;
     const initialEnv = snapshotEnv();
     beforeAll(async () => {
@@ -395,6 +396,10 @@ describe('composed CLI managed Action origination', () => {
         const { machineId, installationId } = owner.controller;
         await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: requester.account.id,
             accessLevel: 'view', accessClass, createdByAccountId: owner.account.id } });
+        const team = await db.team.create({ data: { name: 'Operation readers' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: requester.account.id, role: 'member' } });
+        await db.machineGrant.create({ data: { principalKind: 'team', machineId, teamId: team.id,
+            accessLevel: 'view', accessClass, createdByAccountId: owner.account.id } });
         const actionId = ACTION_OPERATION_GET_ACTION_ID_V1;
         const target = { kind: 'machine' as const, machineId };
         const binding = { actionId, target, requestId: crypto.randomUUID(), accountId: requester.account.id, serverIdentityId: homeId,
@@ -412,7 +417,9 @@ describe('composed CLI managed Action origination', () => {
             expect(issued.statusCode, issued.body).toBe(200);
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
             expect(authorization.binding).toMatchObject({ accountId: requester.account.id, custodianAccountId: owner.account.id,
-                installationId, requesterOperationRead: true });
+                installationId, requesterOperationRead: true,
+                // The Machine matches these Teams with its owner's signed share.
+                admittedMachineTeamIds: [team.id] });
             const verifyPath = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId);
             const verified = await instance.inject({ method: 'POST', url: verifyPath, payload: { v: 1 },
                 headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),

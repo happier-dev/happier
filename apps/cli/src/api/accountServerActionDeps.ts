@@ -1,3 +1,4 @@
+import { MACHINE_OWNER_SHARE_WRITE_INCOMPLETE } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { splitCommunityIndexPublisherRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -1531,22 +1532,53 @@ export function createAccountServerActionDeps(input: Readonly<{
         if ([404, 405, 501].includes(response.status)) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         throw createHttpStatusError(response.status, 'Machine access Action request failed');
       }
-      if (actionId !== 'machines.access.grant.set') return spec.outputSchema!.parse(response.data);
+      if (actionId !== 'machines.access.grant.set' && actionId !== 'machines.access.grant.remove') {
+        return spec.outputSchema!.parse(response.data);
+      }
       const output = MachineAccessMutationResultV1Schema.parse(response.data);
-      if (!('kind' in output) || output.kind !== 'saved' || !output.canPrepareKeys) return output;
-      // Permission already committed. A private continuation failure is not a
-      // permission failure and must not invite a second grant mutation.
+      const readGrants = async () => {
+        const readActionId = 'machines.access.grants.list';
+        const read = bindMachineAccessActionHttpRequestV1(readActionId, target);
+        const headers = resolveRequestHeaders({ context: actionContext, effectActionId: readActionId, method: read.method, path: read.path });
+        if (!headers.ok) return null;
+        const refreshed = await dispatchAccountServerActionHttpRequest({ headers: headers.headers, method: read.method, path: read.path,
+          sideEffectClass: 'read', ...(signal ? { signal } : {}) });
+        return refreshed.ok && refreshed.response.status === 200 ? refreshed.response.data : null;
+      };
+      // Home has already applied the permission change, including removal when the private record is unreadable.
+      const editOwnerShare = async () => {
+        const credentials = input.credentials;
+        if (!credentials || !serverIdentityId) return;
+        const { readCliMachineOwnerShareMaterial } = await import('@/api/machine/machineOwnerShareMaterial');
+        const material = readCliMachineOwnerShareMaterial(credentials, serverHttpBaseUrl, signal);
+        if (!material) return;
+        const { readMachineOwnerShareChangeV1, readMachineOwnerShareRemainingV1, updateMachineOwnerShareStatementV1 } =
+          await import('@happier-dev/protocol/machines/machineOwnerShareStatementV1');
+        const change = readMachineOwnerShareChangeV1(actionId, actionInput, output);
+        if (!change) return;
+        const { createAccountServerMachineMetadataClient } = await import('@/api/machine/accountServerMachineMetadata');
+        const { getRandomBytes } = await import('@/api/encryption');
+        const withMetadata = await createAccountServerMachineMetadataClient({
+          ...target, credentials, serverHttpBaseUrl, signal, isCredentialCurrent: input.isCredentialCurrent,
+        });
+        return await withMetadata(async (port, readMachine) => {
+          const machine = await readMachine();
+          if (!machine || machine.encryptionMode !== 'e2ee' || machine.access?.custodian.accountId !== material.accountId) return;
+          if (!machine.installationId) return 'unavailable';
+          return await updateMachineOwnerShareStatementV1({ ...material, port,
+            identity: { homeId: serverIdentityId, accountId: material.accountId, machineId: machine.id, installationId: machine.installationId },
+            change, randomBytes: getRandomBytes, signal,
+            readRemaining: async () => readMachineOwnerShareRemainingV1(await readGrants(), machine.id, material.accountId) });
+        });
+      };
+      const shareWrite = await editOwnerShare().catch(() => 'unavailable');
+      if (shareWrite !== undefined && shareWrite !== 'applied' && shareWrite !== 'unchanged' && shareWrite !== 'satisfied') {
+        return { ok: false, errorCode: MACHINE_OWNER_SHARE_WRITE_INCOMPLETE, error: 'Not finished, press Share again', effectAttempted: true };
+      }
+      if (actionId !== 'machines.access.grant.set' || output.kind !== 'saved' || !output.canPrepareKeys) return output;
       const prepared = await prepareKeys().catch(() => null);
       if (prepared?.kind !== 'prepared') return output;
-      // Current readiness remains server-derived after the protected continuation.
-      const readActionId = 'machines.access.grants.list';
-      const read = bindMachineAccessActionHttpRequestV1(readActionId, target);
-      const readHeaders = resolveRequestHeaders({ context: actionContext, effectActionId: readActionId, method: read.method, path: read.path });
-      if (!readHeaders.ok) return output;
-      const refreshed = await dispatchAccountServerActionHttpRequest({ headers: readHeaders.headers, method: read.method, path: read.path,
-        sideEffectClass: 'read', ...(signal ? { signal } : {}) });
-      if (!refreshed.ok || refreshed.response.status !== 200) return output;
-      const audience = MachineAccessGrantsListResultV1Schema.safeParse(refreshed.response.data);
+      const audience = MachineAccessGrantsListResultV1Schema.safeParse(await readGrants());
       if (!audience.success || 'kind' in audience.data) return output;
       const row = audience.data.grants.find(grant => JSON.stringify(grant.principal) === JSON.stringify(output.grant.principal));
       return row ? { ...output, readiness: row.readiness, canPrepareKeys: row.audience.some(member => member.canPrepareKeys) } : output;

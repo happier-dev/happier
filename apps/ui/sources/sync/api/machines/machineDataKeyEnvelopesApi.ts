@@ -90,83 +90,80 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
                     serverUrl: authority.context.targetServerUrl,
                     credentials: authority.context.credentials ?? { token: authority.context.token } });
             const homeId = resolvePortableServerIdentityForRoutingId(authority.scope.serverId);
-            return prepareCurrentMachineDataKeyEnvelopes({
-                serverId: authority.scope.serverId, machineId: params.machineId, homeId,
-                isHostScopeCurrent: isCurrent,
-                ...(params.settleOnEmptyFirstPage !== undefined ? { settleOnEmptyFirstPage: params.settleOnEmptyFirstPage } : {}),
-                ...(contentKeyPreparation ? {
-                    ownerPreparation: {
-                        accountId: authority.scope.accountId,
-                        observeMachine,
-                        prepareContentKey: async () => {
-                            const homeId = resolvePortableServerIdentityForRoutingId(authority.scope.serverId);
-                            preparedOwner = await contentKeyPreparation.prepare({ machineId: params.machineId,
-                                custodianAccountId: authority.scope.accountId, isCurrent, signal: guard.signal,
-                                ...(homeId ? { accountRecipient: { homeId, read: async () => {
-                                    const received = await request(`/v1/machines/${encodeURIComponent(params.machineId)}/content-key/transition`);
-                                    const snapshot = MachineContentKeyTransitionSnapshotV1Schema.safeParse(received);
-                                    return snapshot.success ? snapshot.data.accountRecipient ?? null : null;
-                                } } } : {}),
-                                observe: async () => {
-                                    if (contentKeyPreparation.accountMode === 'plain') {
-                                        observedOwner = null;
-                                        // Ordinary plain readers withhold historical ciphertext.
-                                        // The existing original-custodian snapshot owns recovery.
-                                        return observeMachine(true);
-                                    }
-                                    // The owner lifecycle has just admitted this exact row.
-                                    // Consume it once; conflict/unknown-outcome observations
-                                    // still read the Home afresh before accepting a winner.
-                                    if (observedOwner) {
-                                        const row = observedOwner;
+            const contentRoot = await encryption?.copyCurrentAccountContentRoot();
+            try {
+                return await prepareCurrentMachineDataKeyEnvelopes({
+                    serverId: authority.scope.serverId, machineId: params.machineId, homeId,
+                    isHostScopeCurrent: isCurrent,
+                    ...(contentRoot && encryption ? { shareOwner: { accountId: authority.scope.accountId, contentRoot,
+                        readHistory: encryption.createAccountContentHistoryReader(guard.signal) } } : {}),
+                    ...(params.settleOnEmptyFirstPage !== undefined ? { settleOnEmptyFirstPage: params.settleOnEmptyFirstPage } : {}),
+                    ...(contentKeyPreparation ? {
+                        ownerPreparation: {
+                            accountId: authority.scope.accountId,
+                            observeMachine,
+                            prepareContentKey: async () => {
+                                const homeId = resolvePortableServerIdentityForRoutingId(authority.scope.serverId);
+                                preparedOwner = await contentKeyPreparation.prepare({ machineId: params.machineId,
+                                    custodianAccountId: authority.scope.accountId, isCurrent, signal: guard.signal,
+                                    ...(homeId ? { accountRecipient: { homeId, read: async () => {
+                                        const received = await request(`/v1/machines/${encodeURIComponent(params.machineId)}/content-key/transition`);
+                                        const snapshot = MachineContentKeyTransitionSnapshotV1Schema.safeParse(received);
+                                        return snapshot.success ? snapshot.data.accountRecipient ?? null : null;
+                                    } } } : {}),
+                                    observe: async () => {
+                                        if (contentKeyPreparation.accountMode === 'plain') {
+                                            observedOwner = null;
+                                            // Ordinary plain readers withhold historical ciphertext.
+                                            // The existing original-custodian snapshot owns recovery.
+                                            return observeMachine(true);
+                                        }
+                                        // The owner lifecycle has just admitted this exact row.
+                                        // Consume it once; conflict/unknown-outcome observations
+                                        // still read the Home afresh before accepting a winner.
+                                        if (observedOwner) {
+                                            const row = observedOwner;
+                                            observedOwner = null;
+                                            return row;
+                                        }
+                                        const row = await observeMachine();
                                         observedOwner = null;
                                         return row;
-                                    }
-                                    const row = await observeMachine();
-                                    observedOwner = null;
-                                    return row;
-                                },
-                                transition: async input => MachineContentKeyTransitionResultV1Schema.parse(await request(`/v1/machines/${encodeURIComponent(params.machineId)}/content-key/transition`, {
-                                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
-                                })),
-                            });
+                                    },
+                                    transition: async input => MachineContentKeyTransitionResultV1Schema.parse(await request(`/v1/machines/${encodeURIComponent(params.machineId)}/content-key/transition`, {
+                                        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+                                    })),
+                                });
+                            },
                         },
-                    },
-                } : {}),
-                resolveTransferableMachineDataKey: page => carryNativeWorkerFailure(async () => {
-                    if (params.resolveTransferableMachineDataKey) return params.resolveTransferableMachineDataKey(page);
-                    // The authenticated Manage worklist owns permission and currentness. Foreign
-                    // tuples only exist after conditional recipient delivery. The custodian's
-                    // envelope instead uses the same C40 provenance decision as owner conversion.
-                    if (!page.callerDataEncryptionKey || !encryption) return null;
-                    if (authority.scope.accountId === page.custodianAccountId) {
+                    } : {}),
+                    resolveTransferableMachineDataKey: page => carryNativeWorkerFailure(async () => {
+                        if (params.resolveTransferableMachineDataKey) return params.resolveTransferableMachineDataKey(page);
                         if (!preparedOwner || preparedOwner.encryptionMode !== 'e2ee' || !preparedOwner.encryptionKey
-                            || preparedOwner.row.dataEncryptionKey !== page.callerDataEncryptionKey
+                            || !page.callerDataEncryptionKey || preparedOwner.row.dataEncryptionKey !== page.callerDataEncryptionKey
                             || preparedOwner.row.metadataVersion !== page.content.metadataVersion || preparedOwner.row.daemonStateVersion !== page.content.daemonStateVersion
                             || computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(page.callerDataEncryptionKey)) !== page.machineOwnerEnvelopeFingerprint) {
                             throw new MachineDataKeyPreparationErrorV1('machine_key_changed');
                         }
                         return preparedOwner.encryptionKey;
-                    }
-                    return await encryption.decryptEncryptionKey(page.callerDataEncryptionKey, {
-                        ...authority.scope, dataKeyPurpose: 'machine', workClass: 'interactive',
-                        signal: guard.signal, shouldContinue: isCurrent,
-                    });
-                }),
-                transport: {
-                    fetchPage: async cursor => {
-                        const query = new URLSearchParams({ state: 'action_required' });
-                        if (cursor) query.set('cursor', cursor);
-                        return MachineAccessRecipientCensusResponseV1Schema.parse(await request(`${path}?${query}`));
+                    }),
+                    transport: {
+                        fetchPage: async cursor => {
+                            const query = new URLSearchParams({ state: 'action_required' });
+                            if (cursor) query.set('cursor', cursor);
+                            return MachineAccessRecipientCensusResponseV1Schema.parse(await request(`${path}?${query}`));
+                        },
+                        patchPage: async input => {
+                            const { machineId: _machineId, ...body } = MachineRecipientKeyEnvelopeCommitInputV1Schema.parse(input);
+                            return MachineRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request(path, {
+                                method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+                            }));
+                        },
                     },
-                    patchPage: async input => {
-                        const { machineId: _machineId, ...body } = MachineRecipientKeyEnvelopeCommitInputV1Schema.parse(input);
-                        return MachineRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request(path, {
-                            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-                        }));
-                    },
-                },
-            });
+                });
+            } finally {
+                contentRoot?.fill(0);
+            }
         }));
     } catch (error) {
         return { kind: 'unavailable', code: error instanceof MachineDataKeyPreparationErrorV1 ? error.code : 'machine_unavailable' };
@@ -222,7 +219,7 @@ export async function prepareMachineDataKeyEnvelopesForMachines(params: Readonly
     await Promise.all(params.machines.map(async machine => {
         const key = serverAccountScopedResourceKey(params.scope, 'machine-data-key-envelopes', machine.id);
         if (isMachineRetiredForKeyPreparationV1(machine)
-            || machine.access?.role !== 'manage' || machine.access.accessState !== 'ready' || machine.access.resourceMode !== 'e2ee') {
+            || machine.access?.custodian.accountId !== params.scope.accountId || machine.access.role !== 'manage' || machine.access.accessState !== 'ready' || machine.access.resourceMode !== 'e2ee') {
             const previous = machineRecipientPreparations.get(key);
             if (previous) previous.invalidated = true;
             return;

@@ -55,6 +55,9 @@ const MachineOperationProtocolCapabilitiesV1ObjectSchema = lazyZodSchema(() => z
     // Installed ingress enforces the admitted requester's execution/file boundary
     // or refuses before effects. This is not native setup/effectiveness evidence.
     requesterExecutionIsolation: z.optional(MachineOperationProtocolCapabilityV1Schema),
+    // Reads the Team and metadata-version facts on a guest's admission stamp. Stamps are strict,
+    // so Home leaves those facts out for a computer that doesn't publish this.
+    ownerShareAdmission: z.optional(MachineOperationProtocolCapabilityV1Schema),
     sessionInputAdmission: z.optional(MachineSessionInputAdmissionCapabilitySchema),
     sessionMessageReply: z.optional(MachineOperationProtocolCapabilityV1Schema),
     // Published only once the admitted host can open B witnesses and release held Pending input.

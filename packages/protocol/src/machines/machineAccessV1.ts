@@ -31,12 +31,15 @@ export const MachineAccessLevelV1Schema = lazyZodSchema(() => z.enum(['view', 'a
 export const MachineAccessReadinessV1Schema = lazyZodSchema(() => z.enum(['ready', 'key_pending', 'refused']));
 export const MachineOwnerEnvelopeFingerprintV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^machine-owner-envelope-sha256:[a-f0-9]{64}$/u)));
 export const MachineTargetV1Schema = lazyZodSchema(() => z.strictObject({ serverId: z.string().check(z.minLength(1)), machineId: z.string().check(z.minLength(1)) }));
+export const MACHINE_OWNER_SHARE_REQUIRED = 'machine_owner_share_required';
+export const MACHINE_OWNER_SHARE_WRITE_INCOMPLETE = 'machine_owner_share_write_incomplete';
+export const MACHINE_SHARE_SYNC_PENDING = 'machine_share_sync_pending';
 export const MachineAccessRefusalCodeV1Schema = lazyZodSchema(() => z.enum([
   'access_denied', 'machine_unavailable', 'recipient_encryption_incompatible', 'recipient_key_pending',
   'encryption_material_unavailable', 'recipient_binding_changed', 'machine_key_changed',
   'invalid_recipient_envelope', 'principal_not_found', 'principal_ineligible', 'custodian_protected',
   'data_key_not_required', 'unsupported_operation', 'content_unpublished', 'custodian_only', 'daemon_upgrade_required',
-  'pq_account_foreign_machine',
+  'pq_account_foreign_machine', MACHINE_OWNER_SHARE_REQUIRED,
 ]));
 /** Explicit purpose acknowledgement is required before a Machine profile lends credentials. */
 export const MachineNpmProfileAdmissionRefusalV1Schema = lazyZodSchema(() => z.strictObject({
@@ -197,6 +200,8 @@ export type MachineAvailabilityDiagnosticV1 = z.infer<typeof MachineAvailability
 /** Internal result only; no public parser can mint an admission. */
 export type MachineAdmission =
   | Readonly<{ kind: 'admitted'; actorAccountId: string; custodianAccountId: string; machineId: string; installationId: string; role: MachineAccessRoleV1; encryptionMode: 'plain' | 'e2ee';
+      admittedTeamIds?: string[];
+      metadataVersion?: number;
       /** Request-local liveness observation. Do not send in the installation admission context. */
       disconnectedDiagnostic?: MachineAvailabilityDiagnosticV1 }>
   | Readonly<{ kind: 'denied'; code: 'machine_reach_denied'; details: MachineReachDenialDetailsV1; diagnostic?: never; requiredRole?: never }>
@@ -222,11 +227,12 @@ export const MachineRecipientKeyEnvelopeCommitResponseV1Schema = lazyZodSchema((
 export type MachineRecipientKeyEnvelopeCommitResponseV1 = z.infer<typeof MachineRecipientKeyEnvelopeCommitResponseV1Schema>;
 export const MachineAccessRecipientCensusResponseV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.minLength(1)), custodianAccountId: z.string().check(z.minLength(1)), encryptionMode: z.enum(['plain', 'e2ee']),
+  installationId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   machineOwnerEnvelopeFingerprint: z.nullable(MachineOwnerEnvelopeFingerprintV1Schema),
   callerDataEncryptionKey: z.nullable(SessionDataKeyEnvelopeBytesV1Schema),
   nextCursor: z.nullable(DataKeyEnvelopePageQueryV1Schema.shape.cursor._zod.def.innerType),
   content: z.strictObject({ metadata: z.string(), metadataVersion: z.number().check(z.int(), z.nonnegative()), daemonState: z.nullable(z.string()), daemonStateVersion: z.number().check(z.int(), z.nonnegative()) }),
-  recipients: z.array(ResourceRecipientCensusRowV1Schema),
+  recipients: z.array(z.extend(ResourceRecipientCensusRowV1Schema, { teamIds: z.optional(z.array(z.string().check(z.minLength(1)))) })),
 }));
 export type MachineAccessRecipientCensusResponseV1 = z.infer<typeof MachineAccessRecipientCensusResponseV1Schema>;
 
@@ -248,6 +254,8 @@ export const SocketRpcMachineAdmissionContextV1Schema = lazyZodSchema(() => z.st
   installationId: z.string().check(z.minLength(1)),
   role: MachineAccessRoleV1Schema,
   encryptionMode: z.enum(['plain', 'e2ee']),
+  admittedTeamIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+  metadataVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
   structuredMessageRouting: z.optional(StructuredMessageActionRoutingV1Schema),
 }));
 export type SocketRpcMachineAdmissionContextV1 = Readonly<z.infer<typeof SocketRpcMachineAdmissionContextV1Schema>>;

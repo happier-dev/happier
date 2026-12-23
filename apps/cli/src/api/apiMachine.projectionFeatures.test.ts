@@ -27,9 +27,9 @@ describe('machine projection reads the incumbent daemon feature snapshot', () =>
     });
     afterAll(async () => { await fixture?.dispose(); });
 
-    it('publishes protected requester support from the observed Home snapshot and withdraws it when retired', async () => {
+    it('publishes protected requester and owner share support from the observed Home snapshot and withdraws it when retired', async () => {
         const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {
-            machines: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            machines: { requesterExecutionIsolation: { protocolVersions: [1] }, ownerShareAdmission: { protocolVersions: [1] } },
         } });
         const api = await ApiClient.create({ token: 'fixture-token', encryption: null });
         api.setServerFeaturesSnapshotProvider(() => ({ status: 'ready', features }));
@@ -47,7 +47,8 @@ describe('machine projection reads the incumbent daemon feature snapshot', () =>
         try {
             await machine.setProjectFiniteExecutionLive(true);
             expect(published.at(-1)).toMatchObject({ machineId: 'publication-feature-machine', capabilities: {
-                requesterExecutionIsolation: { protocolVersions: [1] }, projectFiniteExecution: { protocolVersions: [1] },
+                requesterExecutionIsolation: { protocolVersions: [1] }, ownerShareAdmission: { protocolVersions: [1] },
+                projectFiniteExecution: { protocolVersions: [1] },
             } });
             api.setServerFeaturesSnapshotProvider(() => undefined);
             await machine.refreshProviderBrokerIngressAdvertisement();

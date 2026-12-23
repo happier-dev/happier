@@ -15,6 +15,7 @@ export async function prepareCurrentMachineDataKeyEnvelopes(params: Readonly<{
     machineId: string;
     transport: CurrentMachineDataKeyEnvelopeTransport;
     ownerPreparation?: MachineDataKeyOwnerPreparationV1;
+    shareOwner?: Parameters<typeof prepareMachineDataKeyEnvelopesV1>[0]['shareOwner'];
     resolveTransferableMachineDataKey: (page: MachineAccessRecipientCensusResponseV1) => Promise<Uint8Array | null>;
     isHostScopeCurrent: () => boolean;
     settleOnEmptyFirstPage?: boolean;
@@ -24,6 +25,7 @@ export async function prepareCurrentMachineDataKeyEnvelopes(params: Readonly<{
         homeId: params.homeId,
         transport: params.transport,
         ownerPreparation: params.ownerPreparation,
+        shareOwner: params.shareOwner,
         resolveTransferableDataKey: params.resolveTransferableMachineDataKey,
         isScopeCurrent: params.isHostScopeCurrent,
         ...(params.settleOnEmptyFirstPage !== undefined ? { settleOnEmptyFirstPage: params.settleOnEmptyFirstPage } : {}),

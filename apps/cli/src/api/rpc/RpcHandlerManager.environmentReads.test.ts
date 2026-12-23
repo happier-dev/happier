@@ -1,0 +1,68 @@
+import { expect, it, vi } from 'vitest';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1,
+    TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
+import { authorizeMachineRpcRequest } from '../machine/machineRpcAuthorization';
+import { RpcHandlerManager } from './RpcHandlerManager';
+
+it('leaves telemetry and saved health reads of an Environment to its members and asks for a share for everything else', async () => {
+    const serverId = 'srv_home', environmentId = 'environment', machineId = 'controller', installationId = 'installation';
+    const manager = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'e2ee',
+        encryptionKey: new Uint8Array(32).fill(5), encryptionVariant: 'dataKey', logger: () => {},
+        authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, { machineId,
+            resolveCustodianAccountId: async () => 'owner', resolveInstallationId: () => installationId,
+            resolveHomeServerIdentityId: async () => serverId,
+            // The owner shared this computer with nobody.
+            readOwnerShareCustody: () => ({ installed: { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature` },
+                read: async () => ({ accountId: 'owner', contentRoot: new Uint8Array(32).fill(7), readHistory: async () => null, statement: undefined }) }),
+            verifyMachineAdmission: async () => true }, source) });
+    const reached = vi.fn();
+    manager.registerHandler(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, async () => { reached(); return { reached: true }; });
+    const call = async (actionId: string, input: object, method: string = EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1) => {
+        reached.mockClear();
+        const target = { kind: 'machine' as const, machineId };
+        const principal = { accountId: 'member', authentication: { kind: 'account' as const, tokenEpoch: 1 }, authority: 'present_user' as const };
+        const deploymentReadAdmission = projectDeploymentReadAdmissionV1(actionId, input);
+        const sealedForInstallation = deploymentReadAdmission && ('telemetryCollector' in deploymentReadAdmission || 'savedHealthWatcher' in deploymentReadAdmission)
+            ? { telemetryCollectorCodec: true as const } : {};
+        const envelope = { v: 2 as const, requestId: 'environment-read', target, deploymentReadAdmission, ...sealedForInstallation,
+            payload: { t: 'encrypted' as const, c: 'sealed-input' } };
+        const result = await manager.handleRequest({ method: `${machineId}:${method}`, authorization: ACTION_API_SERVER_ORIGIN,
+            machineAdmission: { actorAccountId: 'member', custodianAccountId: 'owner', machineId, installationId, encryptionMode: 'e2ee', role: 'use' },
+            params: { actionId, principal, envelope, placement: { machineId, target }, executionAuthorization: { v: 1, token: 'checked-by-the-action-executor',
+                binding: { actionId, accountId: 'member', authentication: principal.authentication, target, machineId, installationId,
+                    custodianAccountId: 'owner', serverIdentityId: serverId, admittedMachineRole: 'use', requestId: envelope.requestId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), deploymentReadAdmission, ...sealedForInstallation } } },
+        }, undefined, 'authenticated_home_socket');
+        const refusal = result && typeof result === 'object' && 'errorCode' in result ? result : null;
+        return { reached: reached.mock.calls.length, refusal };
+    };
+    const invoke = (qualifiedId: string, input: object, method?: string) =>
+        call(ACTION_INVOKE_ACTION_ID_V1, { action: parseQualifiedPluginActionId(qualifiedId)!, input }, method);
+    const source = { kind: 'environment', serverId, environmentId };
+    const passed = { reached: 1, refusal: null };
+    const refused = { reached: 0, refusal: { errorCode: 'machine_owner_share_required', error: 'The owner has to share this computer with you first.' } };
+
+    expect(await invoke(TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, { serverId, environmentId, selection: 'page', limit: 10 }))
+        .toEqual(passed);
+    expect(await invoke(DATABASE_CAPTURE_STATUS_ACTION_ID_V1, { source })).toEqual(passed);
+    expect(await invoke(DATABASE_CAPTURE_STATUS_ACTION_ID_V1, { source }, RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW))
+        // Past the share check. This test registers no watch handler.
+        .toMatchObject({ refusal: { errorCode: 'RPC_METHOD_NOT_FOUND' } });
+    expect(await call(ACTION_INVOKE_ACTION_ID_V1, { action: ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1,
+        input: { serverId, environmentId, triggerIds: ['check'] } })).toEqual(passed);
+
+    // Changing the collector's telemetry is not a read.
+    expect(await invoke(DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, { source })).toMatchObject(refused);
+    expect(await invoke(DATABASE_TARGETS_LIST_ACTION_ID_V1, { scope: { kind: 'environment',
+        environment: { serverId, projectSourceId: 'source', environmentId } } })).toMatchObject(refused);
+    const placed = { serverId, environmentId, targetLinkId: 'link', machineId };
+    expect(await call('deployments.logs.read', { ...placed, deploymentId: 'deployment', installationId, kind: 'runtime' })).toMatchObject(refused);
+    expect(await call('deployments.health.current', placed)).toMatchObject(refused);
+});

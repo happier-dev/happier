@@ -912,6 +912,7 @@ export const ExternalActionHandoffBindingV1Schema = lazyZodSchema(() => (<T exte
   targetInstallationId: ExternalActionTargetIdV1Schema,
   /** The requester's role on the TARGET, as Home admitted it once at this root. Later phases keep it. */
   targetMachineRole: z.optional(MachineAccessRoleV1Schema),
+  targetMachineTeamIds: z.optional(z.array(ExternalActionTargetIdV1Schema)),
 })));
 export const ExternalActionHandoffContinuationV1Schema = lazyZodSchema(() => z.strictObject({
   rootRequestId: ExternalActionRequestIdV1Schema,
@@ -1844,6 +1845,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     installationId: ExternalActionTargetIdV1Schema,
     /** Effective grant already decided by Home Machine admission, never an operation-selected role. */
     admittedMachineRole: z.optional(MachineAccessRoleV1Schema),
+    admittedMachineTeamIds: z.optional(z.array(ExternalActionTargetIdV1Schema)),
     workspaceSyncAdmission: z.optional(WorkspaceSyncAdmissionV1Schema),
     actionId: ExternalActionActionIdV1Schema,
     /** Home-derived admitted contributed Action identity when `actionId === 'action.invoke'`. */

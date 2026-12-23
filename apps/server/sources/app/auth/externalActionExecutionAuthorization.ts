@@ -358,7 +358,8 @@ import { isExternalActionManagedResourceAction, readExternalActionManagedAcquire
 import { resolveManagedNativeCredentialActionMachineAdmissionInTx, type ExternalActionManagedAdmissionContext } from './externalActionManagedNativeAdmission';
 import type { Machine, Prisma } from '@prisma/client';
 import { withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
-import { resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
+import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { readActiveMachineAdmissionInTx, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
 import { MACHINE_ACCESS_FACTS_SELECT } from '@/app/machines/machineAccessFactsSelect';
 import { hasAdmittedExternalActionHandoffScope, projectAdmittedExternalActionHandoffMachineFromRow, readAdmittedExternalActionHandoffMachineInTx, readAdmittedExternalActionMachineInTx } from './externalActionHandoffAdmission';
 import { readExternalActionDeploymentDomainPurpose, type DomainHttpPurpose } from './externalActionDeploymentDomainPurpose';
@@ -783,8 +784,12 @@ async function resolveExternalActionExecutionMachineAccessInTx(
             || native && (native.actionId !== input.actionId || native.accountId !== input.actorAccountId
                 || native.machineId !== input.machineId || native.custodianAccountId !== machine.accountId
                 || native.installationId !== machine.installationId)) return { kind: 'denied', code: 'machine_unavailable' };
+        // The Machine matches these Teams with its owner's signed share; the signed root carries them from here.
+        const admittedTeamIds = requesterOperationRead && !native && machine.accountId !== input.actorAccountId
+            ? (await readActiveMachineAdmissionInTx(reader, input))?.admittedTeamIds : undefined;
         return { kind: 'admitted', actorAccountId: input.actorAccountId, machineId: input.machineId, role: 'use',
             custodianAccountId: machine.accountId, installationId: machine.installationId, encryptionMode: mode.mode,
+            ...(admittedTeamIds ? { admittedTeamIds } : {}),
             ...(input.requesterOperationRead || input.telemetryCollectorCodec || options?.scopedDeploymentReadCarrier
                 ? { selectedInstallationPublicKey: machine.installationPublicKey,
                     selectedInstallationAccessClass: machine.accessClass } : {}),
@@ -1186,9 +1191,14 @@ export async function readCurrentExternalActionHandoffBindingInTx(reader: Tx, in
         || !await hasCurrentSessionActionRpcSourceBindingInTx(reader, { accountId: input.accountId,
             machineId: handoff.sourceMachineId, installationId: source.installationId,
             sourceSessionId: handoff.sessionId })) return null;
+    // The source daemon reads this signed root as well, so it has to know the target's Team facts too.
+    const targetMachineTeamIds = target.admittedTeamIds && supportsMachineOperationProtocolCapabilityV1(
+        (await reader.machine.findUnique({ where: { id: handoff.sourceMachineId }, select: { operationProtocolCapabilities: true } }))
+            ?.operationProtocolCapabilities, 'ownerShareAdmission') ? target.admittedTeamIds : undefined;
     return { sessionId: handoff.sessionId, sourceMachineId: handoff.sourceMachineId,
         targetMachineId: handoff.targetMachineId, sourceInstallationId: source.installationId,
-        targetInstallationId: target.installationId, targetMachineRole: target.role };
+        targetInstallationId: target.installationId, targetMachineRole: target.role,
+        ...(targetMachineTeamIds ? { targetMachineTeamIds } : {}) };
 }
 
 type IssuedAcquireNativeFactPurpose = Readonly<{ kind: 'issued-managed-acquire-native-fact'; report: ManagedControllerReportV1 }>;
@@ -7687,8 +7697,10 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
     let targetRoute: NonNullable<Awaited<ReturnType<typeof readMachineDevcontainerWorkspaceSyncRouteInTx>>> | undefined;
     if (targetReceiver) {
         const { targetContext, ...phase } = targetReceiver.routing;
-        const { kind: _kind, ...targetAdmission } = target;
-        if (!sameManagedInput(phase, routing.target) || !sameManagedInput(targetContext.machineAdmission, targetAdmission)
+        // The metadata version only says how fresh the daemon's copy is; saving a computer's details doesn't change who was admitted.
+        const { kind: _kind, metadataVersion: _currentVersion, ...targetAdmission } = target;
+        const { metadataVersion: _stampedVersion, ...stampedAdmission } = targetContext.machineAdmission;
+        if (!sameManagedInput(phase, routing.target) || !sameManagedInput(stampedAdmission, targetAdmission)
             || !sameManagedInput({ ...targetContext, machineAdmission: routing.source.sourceContext.machineAdmission }, routing.source.sourceContext)) return null;
         if (targetReceiver.machineId !== undefined && physicalTarget.machineId !== targetReceiver.machineId) return null;
         if (physicalTarget.machineId !== target.machineId) targetRoute = { custodianAccountId: physicalTarget.custodianAccountId,

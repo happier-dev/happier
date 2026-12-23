@@ -1,3 +1,4 @@
+import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import type { MachineDeletedSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import type { TranscriptAccountActorMetadata } from "@happier-dev/session-core/messages";
@@ -299,6 +300,7 @@ export const MachineMetadataSchema = StoredMachinePublishedMetadataV1Schema;
 export type MachineMetadata = z.infer<typeof MachineMetadataSchema>;
 
 export const MachineLockedReasonSchema = z.enum([
+    MACHINE_OWNER_SHARE_REQUIRED,
     'encryption_material_unavailable',
     'decryption_failed',
     'content_unreadable',

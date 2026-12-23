@@ -2,11 +2,12 @@ import type { BrowserSurfaceUnavailableReason } from '@/components/browser/surfa
 import type { BrowserAdapterUnavailableReasonCode } from '@/sync/domains/browser/adapters/availability';
 import type { BrowserPreviewRefusalReasonCode } from '@/sync/domains/browser/adapters/targets/localPreview';
 import { t } from '@/text';
+import { describeMachineOwnerShareRequired } from '@/utils/sessions/machineDisplayNames';
 import { ActionRefusalDiagnosticV1Schema } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PluginActionExecutionV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { MachineAvailabilityDiagnosticV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, MachineAvailabilityDiagnosticV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import type { PluginMachineOriginRejectionReasonV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
@@ -1063,6 +1064,8 @@ export function resolveRequesterAccountMaterialCauseCopy(
     // The person's own Machine holds no key for this Account, or an older one.
     if (code === PAIRING_CONTENT_RELINK_REQUIRED && cause?.phase === OWN_MACHINE_ACCOUNT_KEYS_PHASE) return t('errors.ownMachineKeysOutdated');
     if (code === ACCOUNT_KEY_PROOF_REQUIRED) return t('errors.accountKeyProofRequired');
+    if (code === MACHINE_SHARE_SYNC_PENDING || cause?.errorCode === MACHINE_SHARE_SYNC_PENDING) return t('errors.machineShareSyncPending');
+    if (code === MACHINE_OWNER_SHARE_REQUIRED || cause?.errorCode === MACHINE_OWNER_SHARE_REQUIRED) return describeMachineOwnerShareRequired();
     // The recipient is waiting for the owner to share the Machine data key.
     if (code === 'recipient_key_pending' || cause?.errorCode === 'recipient_key_pending') return t('errors.machineKeyPending');
     if (!cause || 'kind' in cause) return null;

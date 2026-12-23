@@ -1,3 +1,4 @@
+import { readCliMachineOwnerShareMaterial } from '@/api/machine/machineOwnerShareMaterial';
 import { hasLegacyCatalogSettingsSource, readAccountCatalogChangePlan } from './client/accountCatalogChangePlan';
 import type { AccountChangesCheckpoint } from './client/accountChangesCheckpoint';
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
@@ -1987,10 +1988,8 @@ export class ApiMachineClient {
                 if (result.status !== 'found') return false;
                 const { machine } = result;
                 const access = machine.access;
-                // The Home owns recipient-work projection and inherited Manage access.
                 // Keep custodian recovery eligible when the normal projection has no work fact.
-                return !(machine.recipientWorkPending === false || access?.role !== 'manage'
-                    || (access.custodian.accountId !== accountId && (access.accessState !== 'ready' || access.resourceMode !== 'e2ee')));
+                return machine.recipientWorkPending !== false && access?.role === 'manage' && access.custodian.accountId === accountId;
             });
             const machineConcurrency = Math.min(4, eligibleMachines.length);
             let nextMachineIndex = 0;
@@ -2062,6 +2061,21 @@ export class ApiMachineClient {
         });
         this.machineRpcAdmissionBoundary = {
             machineId: this.machine.id,
+            readOwnerShareCustody: signal => {
+                if (this.machine.encryptionMode !== 'e2ee') return null;
+                const installed = { token: this.token };
+                const restrictedScope = readRestrictedMachineCredentialScope(installed.token);
+                if (restrictedScope !== undefined) return { installed, restrictedScope };
+                return {
+                    installed,
+                    read: async () => {
+                        const authority = await captureRecipientPreparationAuthority(signal ?? new AbortController().signal);
+                        if (!authority) return null;
+                        const material = readCliMachineOwnerShareMaterial(authority.credential, readMachineRuntimeServerHttpBaseUrl(), signal);
+                        return material ? { ...material, statement: this.machine.metadata?.ownerShareStatement, metadataVersion: this.machine.metadataVersion } : null;
+                    },
+                };
+            },
             isDaemonShuttingDown: this.lifecycleDependencies.managedActivity?.admissionDrain.isFinalShutdown,
             readAgentIsolation: () => this.getAgentIsolationSnapshot(),
             resolvePrivateWorkspaceSyncTargetExecution: input => {
@@ -6227,6 +6241,10 @@ export class ApiMachineClient {
         if (snapshot?.status === 'ready'
             && snapshot.features.capabilities?.machines?.requesterExecutionIsolation?.protocolVersions.includes(1) === true) {
             capabilities = { ...capabilities, requesterExecutionIsolation: { protocolVersions: [1] } };
+        }
+        if (snapshot?.status === 'ready'
+            && snapshot.features.capabilities?.machines?.ownerShareAdmission?.protocolVersions.includes(1) === true) {
+            capabilities = { ...capabilities, ownerShareAdmission: { protocolVersions: [1] } };
         }
         if (this.connectedAccountDaemonRuntime
             && snapshot?.status === 'ready'

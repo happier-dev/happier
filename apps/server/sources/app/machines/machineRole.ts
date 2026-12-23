@@ -103,7 +103,12 @@ export function readMachineCustodianRole(row: Pick<MachinePermissionFacts, 'acco
     return row.accountId === actorAccountId && row.account.status === 'active' ? 'manage' : null;
 }
 
-function buildDirectGrantRoles(sources: readonly Contribution[]): Map<string, MachineAccessRoleV1> {
+/** Encrypted Machine content follows its own grants. Controller roles still govern lifecycle. */
+export function requiresDirectMachineContentGrant(encryptionMode: 'plain' | 'e2ee' | null): boolean {
+    return encryptionMode === 'e2ee';
+}
+
+export function buildDirectGrantRoles(sources: readonly Contribution[]): Map<string, MachineAccessRoleV1> {
     const directByAccount = new Map<string, MachineAccessRoleV1>();
     for (const source of sources) {
         const role: MachineAccessRoleV1 = source.level === 'admin' ? 'manage' : 'use';

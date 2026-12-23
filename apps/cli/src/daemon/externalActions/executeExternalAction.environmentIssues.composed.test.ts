@@ -10,7 +10,7 @@ import {
     sealExternalActionRequestV2,
 } from '@happier-dev/protocol/actions';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -90,14 +90,16 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
             acquireRuntimeRegistryLease: async () => ({ registry: fixture.registry, source: 'ephemeral',
                 durableRevision: -1, release: async () => {} }) }) });
 
-    const read = async (accountId: string, selection: object) => {
-        const input = { action, input: { serverId, environmentId, ...selection } };
+    const execute = async (accountId: string, selection: object, sealedInstead?: { action: typeof action; input: object }) => {
+        const signedInput = { action, input: { serverId, environmentId, ...selection } };
+        const input = sealedInstead ?? signedInput;
+        const deploymentReadAdmission = projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, signedInput);
         const target = { kind: 'machine' as const, machineId };
         const binding = { serverIdentityId: serverId, accountId, authentication: { kind: 'terminal' as const, tokenEpoch: 0 },
             actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: `${accountId}-${JSON.stringify(selection).length}`, target };
         const envelope = { ...sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             binding, input, material, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes }),
-            telemetryCollectorCodec: true as const };
+            deploymentReadAdmission, telemetryCollectorCodec: true as const };
         // Home signs only the member's Environment facts. It sends no requester credentials or Saved Secret custody.
         const authorization = sealManagedControllerActionCodecV1({ material, installationPublicKey: installation.publicKey,
             randomBytes: nacl.randomBytes, invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'account_automation' },
@@ -106,7 +108,7 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
             authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-signed-home-proof', binding: {
                 ...binding, custodianAccountId: 'collector-owner', machineId, installationId, accountEncryptionMode: 'e2ee',
                 telemetryCollectorCodec: true, contributedActionId: TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1,
-                deploymentReadAdmission: projectDeploymentReadAdmissionV1(binding.actionId, input),
+                deploymentReadAdmission,
                 deploymentTelemetryRead: [{ environmentId, revision: 7, capabilities: { exceptions: true } }],
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } }) });
         const result = await executeExternalAction({ actionId: binding.actionId, envelope, executionAuthorization: authorization,
@@ -119,9 +121,14 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
                 serverId, serverIdentityId: serverId, serverHttpBaseUrl: 'http://127.0.0.1:1', ownCredentials: credentials,
                 isCurrent: async () => true, isCustodyCurrent: async () => true, isRetainedCustodyCurrent: async () => true,
                 createExecutor: () => executor }) });
+        return { result, open: (response: Parameters<typeof openExternalActionResponseV2>[0]['envelope']) =>
+            openExternalActionResponseV2({ envelope: response, binding, material, request: envelope }) };
+    };
+    const read = async (accountId: string, selection: object) => {
+        const { result, open } = await execute(accountId, selection);
         expect(result, JSON.stringify(result)).toMatchObject({ kind: 'response' });
         if (result.kind !== 'response') throw new Error('Expected the collector response');
-        return openExternalActionResponseV2({ envelope: result.response, binding, material, request: envelope });
+        return open(result.response);
     };
 
     const exact = await read('environment-member', { selection: 'exact', issueId: issueIn(environmentId) });
@@ -132,4 +139,9 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
     // Admission to one Environment never reaches an issue the same collector retains for another.
     expect(await read('environment-member', { selection: 'exact', issueId: issueIn(otherEnvironmentId) }))
         .toMatchObject({ ok: true, result: { kind: 'absent' } });
+    // The owner's share record isn't asked for this read, so the sealed input has to be the read Home signed.
+    expect((await execute('environment-member', { selection: 'page', limit: 10 }, {
+        action: parseQualifiedPluginActionId(DATABASE_CAPTURE_CLEAR_ACTION_ID_V1)!,
+        input: { source: { kind: 'environment', serverId, environmentId } },
+    })).result).toMatchObject({ kind: 'invalid_request' });
 });

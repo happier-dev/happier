@@ -13,7 +13,7 @@ import { decodeSessionDataKeyEnvelopeCursorV1, encodeSessionDataKeyEnvelopeCurso
 import { isMachinePublishedContentSafeV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { parseEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { MachineRecipientKeyEnvelopePageQueryV1Schema, type AccessibleMachineAccessV1, type MachineAdmission, type MachineAccessRoleV1, type MachineAccessClassV1, type MachineAccessGrantSetBodyV1, type MachineAccessRefusalV1, type MachineAccessRefusalCode, type MachineAccessGrantRowV1, type MachineAccessGrantsListResultV1, type MachineAccessMutationResultV1, type MachineAccessRecipientCensusResponseV1, type MachineRecipientKeyEnvelopeCommitInputV1, type MachineRecipientKeyEnvelopeCommitResponseV1, type MachineRecipientKeyEnvelopePageQueryV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_OWNER_SHARE_REQUIRED, MachineRecipientKeyEnvelopePageQueryV1Schema, type AccessibleMachineAccessV1, type MachineAdmission, type MachineAccessRoleV1, type MachineAccessClassV1, type MachineAccessGrantSetBodyV1, type MachineAccessRefusalV1, type MachineAccessRefusalCode, type MachineAccessGrantRowV1, type MachineAccessGrantsListResultV1, type MachineAccessMutationResultV1, type MachineAccessRecipientCensusResponseV1, type MachineRecipientKeyEnvelopeCommitInputV1, type MachineRecipientKeyEnvelopeCommitResponseV1, type MachineRecipientKeyEnvelopePageQueryV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { type PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { resourceTeamShareScopeV1, type ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { readProjectExecutionOutputMachineAdmissionMethodV1, readSessionOperationGetRpcMethodV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
@@ -28,7 +28,7 @@ import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executo
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions';
 import { NpmRegistryProfileActionOutputSchemasV1 } from '@happier-dev/protocol/actions/npmRegistryProfileActionFamily';
 import { isProviderActionIdV1, resolveProviderActionRpcRouteV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
-import { readMachineIrohEndpointAuthorityV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { readMachineIrohEndpointAuthorityV1, supportsMachineOperationProtocolCapabilityV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { withManagedWakeAvailabilityInTx } from './managed/managedWakeAvailability';
@@ -49,7 +49,7 @@ import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRe
 import { readExplicitResourceRecipientAccountsInTx, readResourceRecipientEnvelopeRejectionV1 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { isMachineRecipientWorkPending, readMachineRecipientEnvelope, readMachineAudienceAccountIdsInTx, readMachineAudienceAccountIdsForMachinesInTx, readMachineRecipientWorkInTx, readMachineRecipientWorkSummariesInTx } from './machineRecipientWork';
 import { classifyMachineAvailabilityState, readManagedMachineDisconnectedDiagnostic, readMachineOnlineAvailabilityDiagnostic } from './machineStateGuards';
-import { MACHINE_PERMISSION_FACTS_SELECT, contributions, readMachineRoleGraphInTx, projectMachineRoles, projectEffectiveMachineAccessClasses, readMachineRoleGraphForMachinesInTx, projectMachineTeamRoles, expandMachineIdsWithManagedGuestsInTx, readManagedGuestEdgesInTx, closeOverManagedGuests, readMachineCustodianRole } from './machineRole';
+import { MACHINE_PERMISSION_FACTS_SELECT, contributions, readMachineRoleGraphInTx, projectMachineRoles, projectEffectiveMachineAccessClasses, readMachineRoleGraphForMachinesInTx, projectMachineTeamRoles, expandMachineIdsWithManagedGuestsInTx, readManagedGuestEdgesInTx, closeOverManagedGuests, readMachineCustodianRole, requiresDirectMachineContentGrant, buildDirectGrantRoles } from './machineRole';
 import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, readRestrictedDriveTargetsInTx } from './machineDriveReach';
 import { MACHINE_RESOURCE_FACTS_SELECT, MACHINE_ACCESS_FACTS_SELECT, buildMachineAdmissionFactsSelect, machineAccessGrantRelationsSelect } from './machineAccessFactsSelect';
 export { MACHINE_ACCESS_FACTS_SELECT, buildMachineAdmissionFactsSelect } from './machineAccessFactsSelect';
@@ -247,6 +247,25 @@ async function machineRolesInTx(tx: Tx, rows: readonly Parameters<typeof readMac
     return projectMachineRoles(await readMachineRoleGraphInTx(tx, rows, accountIds), accountIds);
 }
 
+/** What a guest's daemon check compares with the owner's signed share. Stamps are strict, so a computer that
+ * doesn't publish this capability gets the stamp it already knows. The owner's own stamp never carries it. */
+function projectOwnerShareFacts(row: MachineFacts, actorAccountId: string, role: MachineAccessRoleV1, encryptionMode: 'plain' | 'e2ee') {
+    if (row.accountId === actorAccountId
+        || !supportsMachineOperationProtocolCapabilityV1(row.operationProtocolCapabilities, 'ownerShareAdmission')) return {};
+    return { ...projectAdmittedDirectTeamIds(row, actorAccountId, role),
+        ...(encryptionMode === 'e2ee' ? { metadataVersion: row.metadataVersion } : {}) };
+}
+
+function projectAdmittedDirectTeamIds(row: MachineFacts, actorAccountId: string, role: MachineAccessRoleV1) {
+    if (row.kind !== 'persistent' || row.teamGrants.length + row.groupGrants.length === 0) return {};
+    const teamIds = new Set<string>();
+    for (const contribution of contributions(row)) {
+        if (contribution.principal.kind !== 'account' && (role === 'use' || contribution.level === 'admin')
+            && contribution.accountIds.includes(actorAccountId)) teamIds.add(contribution.principal.teamId);
+    }
+    return teamIds.size > 0 ? { admittedTeamIds: [...teamIds].sort() } : {};
+}
+
 /** Current grant lookup for work whose Session binding was already admitted.
  * This does not admit a new Machine operation or reopen recipient key material.
  */
@@ -254,12 +273,14 @@ export async function projectActiveMachineAdmissionFromFacts(
     tx: Tx, row: MachineAdmissionFacts, actorAccountId: string,
 ): Promise<SocketRpcMachineAdmissionContextV1 | null> {
     const facts = { ...row, ...projectResourceGrantRows(row.grants) };
-    const role = (await machineRolesInTx(tx, [facts], [actorAccountId])).get(facts.id)?.get(actorAccountId) ?? null;
     const encryptionMode = resourceMode(facts);
+    const role = facts.accountId !== actorAccountId && requiresDirectMachineContentGrant(encryptionMode)
+        ? buildDirectGrantRoles(contributions(facts)).get(actorAccountId)
+        : (await machineRolesInTx(tx, [facts], [actorAccountId])).get(facts.id)?.get(actorAccountId);
     if (!role || !encryptionMode || !facts.installationId
         || classifyMachineAvailabilityState(facts) !== 'available') return null;
     return { actorAccountId, custodianAccountId: facts.accountId, machineId: facts.id,
-        installationId: facts.installationId, role, encryptionMode };
+        installationId: facts.installationId, role, encryptionMode, ...projectOwnerShareFacts(facts, actorAccountId, role, encryptionMode) };
 }
 
 /** The same still-active lookup for admitted work that holds only its Machine binding. */
@@ -541,13 +562,20 @@ type MachineAccessFactInput = Pick<MachineFacts,
 async function accessFromFactsInTx(tx: Tx, row: MachineAccessFactInput, actorAccountId: string,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
     resolvedRole?: MachineAccessRoleV1 | null,
-    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>): Promise<MachineAccessFacts | null> {
-    const role = resolvedRole === undefined ? (await machineRolesInTx(tx, [row], [actorAccountId])).get(row.id)?.get(actorAccountId) ?? null : resolvedRole;
+    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>,
+    directGrantRole?: MachineAccessRoleV1 | null): Promise<MachineAccessFacts | null> {
+    let role = resolvedRole === undefined ? (await machineRolesInTx(tx, [row], [actorAccountId])).get(row.id)?.get(actorAccountId) ?? null : resolvedRole;
     if (!role) return null;
     const owned = row.accountId === actorAccountId;
     if (!owned && classifyMachineAvailabilityState(row) !== 'available') return null;
     const encryptionMode = resourceMode(row);
     if (encryptionMode === null) return null;
+    if (!owned && requiresDirectMachineContentGrant(encryptionMode)) {
+        const directRole = directGrantRole === undefined ? buildDirectGrantRoles(contributions(row)).get(actorAccountId) : directGrantRole;
+        if (!directRole) return { custodianAccountId: row.accountId, role, encryptionMode, accessState: 'refused',
+            reason: MACHINE_OWNER_SHARE_REQUIRED, canPrepareKeys: false, installationId: row.installationId, owned };
+        role = directRole;
+    }
     const storedContentMatchesMode = storedContentMatchesByMachine?.get(row) ?? resourceContentMatchesMode(row, encryptionMode);
     storedContentMatchesByMachine?.set(row, storedContentMatchesMode);
     let accessState: MachineAccessFacts['accessState'] = storedContentMatchesMode ? 'ready' : 'refused';
@@ -578,10 +606,14 @@ async function accessFromFactsInTx(tx: Tx, row: MachineAccessFactInput, actorAcc
 }
 
 async function accessFromFactsForActorsInTx(tx: Tx, row: MachineFacts, accountIds: readonly string[],
-    roles: ReadonlyMap<string, MachineAccessRoleV1 | null> | undefined): Promise<Map<string, MachineAccessFacts | null>> {
-    const recipients = accountIds.filter(accountId => accountId !== row.accountId && roles?.get(accountId));
+    roles: ReadonlyMap<string, MachineAccessRoleV1 | null> | undefined,
+    postSources?: ReturnType<typeof contributions>): Promise<Map<string, MachineAccessFacts | null>> {
+    const encryptionMode = resourceMode(row);
+    const direct = requiresDirectMachineContentGrant(encryptionMode)
+        ? buildDirectGrantRoles(postSources ?? contributions(row)) : undefined;
+    const recipients = accountIds.filter(accountId => accountId !== row.accountId && (direct ?? roles)?.get(accountId));
     const contentMatches = new Map<MachineFacts, boolean>();
-    if (recipients.length > 0 && classifyMachineAvailabilityState(row) === 'available' && resourceMode(row) === 'e2ee') {
+    if (recipients.length > 0 && classifyMachineAvailabilityState(row) === 'available' && encryptionMode === 'e2ee') {
         contentMatches.set(row, resourceContentMatchesMode(row, 'e2ee'));
     }
     const materials = contentMatches.get(row) === true
@@ -590,7 +622,7 @@ async function accessFromFactsForActorsInTx(tx: Tx, row: MachineFacts, accountId
     const states = new Map<string, MachineAccessFacts | null>();
     for (const accountId of accountIds) {
         states.set(accountId, await accessFromFactsInTx(tx, row, accountId, materials?.get(accountId),
-            roles?.get(accountId) ?? null, contentMatches));
+            roles?.get(accountId) ?? null, contentMatches, direct ? direct.get(accountId) ?? null : undefined));
     }
     return states;
 }
@@ -901,7 +933,7 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAcces
             || admission.custodianAccountId !== row.accountId || admission.installationId !== row.installationId
             || admission.encryptionMode !== resourceMode(row))) continue;
         const facts = await accessFromFactsInTx(tx, row, input.actorAccountId, material,
-            admission?.role ?? roles?.get(row.id)?.get(input.actorAccountId) ?? null);
+            admission?.role ?? roles?.get(row.id)?.get(input.actorAccountId) ?? null, undefined, admission?.role);
         if (!facts) continue;
         const key = callerDataEncryptionKeyFromFacts(row, facts, material);
         const accessClass = accessClasses?.get(row.id)?.get(input.actorAccountId);
@@ -1287,7 +1319,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
             machineId: row.id, installationId: row.installationId, role: access.role, encryptionMode: access.encryptionMode,
             availability };
     }
-    if (access.accessState === 'refused' && access.reason === 'encryption_material_unavailable') {
+    if (access.accessState === 'refused' && (access.reason === 'encryption_material_unavailable' || access.reason === MACHINE_OWNER_SHARE_REQUIRED)) {
         return { kind: 'denied', code: access.reason };
     }
     const availability = classifyMachineAvailabilityState(row);
@@ -1422,6 +1454,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
         : input.retainDisconnectedDiagnostic ? disconnectedDiagnostic : undefined;
     return { kind: 'admitted', actorAccountId: input.actorAccountId, custodianAccountId: row.accountId,
         machineId: row.id, installationId: row.installationId, role: access.role, encryptionMode: access.encryptionMode,
+        ...projectOwnerShareFacts(row, input.actorAccountId, access.role, access.encryptionMode),
         ...(requesterStart ? { requesterStart } : {}),
         ...(input.purpose === 'workflow' ? { availability: 'available' as const } : {}),
         ...(admittedDisconnection ? { disconnectedDiagnostic: admittedDisconnection } : {}) };
@@ -1465,7 +1498,9 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
     // Older class-aware clients only have editing controls for Team grants.
     const includeSourceClass = (source: typeof sources[number]) =>
         input.includeGrantAccessClass || (input.includeAccessClass && source.principal.kind === 'team');
-    const canManage = actorRole === 'manage';
+    const directContentGrant = requiresDirectMachineContentGrant(encryptionMode);
+    const canManage = actorRole === 'manage' && (owned || !directContentGrant);
+    const direct = directContentGrant ? buildDirectGrantRoles(sources) : null;
     const custodian = { accountId: row.accountId, displayName: resolveAccountDisplayLabelV1(row.account) ?? '' };
     // The existing effective audience owns identity disclosure. This is only a
     // safe display projection for the custodian/Manage roster, never Session
@@ -1544,7 +1579,8 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
         const material = materials.get(accountId);
         if (material) material.currentRecipient = currentRecipient;
     }
-    const access = await accessFromFactsInTx(tx, row, input.actorAccountId, materials.get(input.actorAccountId), actorRole, storedContentMatches);
+    const access = await accessFromFactsInTx(tx, row, input.actorAccountId, materials.get(input.actorAccountId), actorRole,
+        storedContentMatches, direct ? direct.get(input.actorAccountId) ?? null : undefined);
     if (!access) return refusal('access_denied');
     const effectiveClass = classes?.get(input.actorAccountId) ?? null;
     const sessionStart = classes && readSessionStartOnMachine({ requesterAccountId: input.actorAccountId,
@@ -1559,13 +1595,15 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
     const rosterStates = new Map<string, MachineAccessFacts | null>();
     for (const accountId of rosterRecipients) {
         rosterStates.set(accountId, await accessFromFactsInTx(tx, row, accountId, materials.get(accountId),
-            roles.get(row.id)?.get(accountId) ?? null, storedContentMatches));
+            roles.get(row.id)?.get(accountId) ?? null, storedContentMatches, direct ? direct.get(accountId) ?? null : undefined));
     }
     rosterStates.set(input.actorAccountId, access);
     if (canManage && !scoped) for (const source of sources) {
         const accountIds = source.accountIds.filter(accountId => accountId !== row.accountId);
         const states = accountIds.map(accountId => rosterStates.get(accountId) ?? null);
-        const afterRemoval = projectMachineRoles(graph, source.accountIds, new Map([[row.id, sources.filter(candidate => candidate !== source)]]));
+        const remaining = sources.filter(candidate => candidate !== source);
+        const afterRemoval = direct ? buildDirectGrantRoles(remaining)
+            : projectMachineRoles(graph, source.accountIds, new Map([[row.id, remaining]])).get(row.id);
         const groupName = projectGroupName(source);
         grants.push({ machineId: row.id, principal: source.principal, level: source.level,
             ...(includeSourceClass(source) ? { accessClass: source.accessClass } : {}), display: {
@@ -1576,7 +1614,7 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
                 readiness: states[index]?.accessState ?? 'refused', reason: states[index]?.reason ?? (states[index] ? null : 'machine_unavailable'),
                 canPrepareKeys: states[index]?.canPrepareKeys === true,
                 ...(classes ? { effectiveAccessClass: classes.get(accountId) } : {}) })),
-            removal: { losesAccessAccountIds: source.accountIds.filter(accountId => afterRemoval.get(row.id)?.get(accountId) === null) } });
+            removal: { losesAccessAccountIds: source.accountIds.filter(accountId => accountId !== row.accountId && !afterRemoval?.get(accountId)) } });
     }
     return { machineId: row.id, custodian, ...(classes ? { machineAccessClass: row.accessClass } : {}), access: { custodian, role: access.role, resourceMode: access.encryptionMode, accessState: access.accessState,
         ...(classes ? { effectiveAccessClass: classes.get(input.actorAccountId) } : {}),
@@ -1594,8 +1632,8 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
 
 async function isManagerFromFactsInTx(tx: Tx, row: MachineFacts, actorAccountId: string): Promise<boolean> {
     const access = await accessFromFactsInTx(tx, row, actorAccountId);
-    return access?.role === 'manage' && resourceContentMatchesMode(row, access.encryptionMode)
-        && classifyMachineAvailabilityState(row) === 'available';
+    return access?.role === 'manage' && access.reason !== MACHINE_OWNER_SHARE_REQUIRED
+        && resourceContentMatchesMode(row, access.encryptionMode) && classifyMachineAvailabilityState(row) === 'available';
 }
 async function managerInTx(tx: Tx, input: MachineActor) {
     const row = await readFactsInTx(tx, input.machineId);
@@ -1709,6 +1747,10 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Ma
     const row = await managerInTx(tx, input);
     if (!row) return refusal('access_denied');
     if (row.kind !== 'persistent') return refusal('unsupported_operation');
+    const mode = resourceMode(row);
+    if (row.accountId !== input.actorAccountId && requiresDirectMachineContentGrant(mode)) {
+        return refusal(MACHINE_OWNER_SHARE_REQUIRED);
+    }
     const principal = input.principal;
     if (principal.kind === 'account' && principal.accountId === row.accountId) return refusal('custodian_protected');
     const data = { accessLevel: level, createdByAccountId: input.actorAccountId, ...(accessClass === undefined ? {} : { accessClass }) };
@@ -1755,7 +1797,7 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Ma
     const roles = published
         ? published.roles.get(row.id)
         : (recipients.length > 0 ? (await machineRolesInTx(tx, [row], recipients)).get(row.id) : undefined);
-    const states = [...(await accessFromFactsForActorsInTx(tx, row, recipients, roles)).values()];
+    const states = [...(await accessFromFactsForActorsInTx(tx, row, recipients, roles, postSources)).values()];
     return { kind: 'saved', grant: { machineId: row.id, principal, level, ...(accessClass !== undefined ? { accessClass } : {}) },
         ...grantReadiness(states) };
 }
@@ -1785,9 +1827,12 @@ export async function removeMachineAccessGrantInTx(tx: Tx, input: MachineActor &
             : await tx.machineGrant.deleteMany({ where: { principalKind: 'group', machineId: row.id, teamGroupId: principal.groupId } });
     const published = deleted.count ? await publishMutationInTx(tx, impacts) : null;
     const publishedMachineRoles = published?.roles.get(row.id);
-    const role = publishedMachineRoles?.has(roleSubjectId)
-        ? (publishedMachineRoles.get(roleSubjectId) ?? null)
-        : ((await machineRolesInTx(tx, [row], [roleSubjectId])).get(row.id)?.get(roleSubjectId) ?? null);
+    const mode = resourceMode(row);
+    const role = roleSubjectId !== row.accountId && requiresDirectMachineContentGrant(mode)
+        ? buildDirectGrantRoles(published ? published.sources.get(row.id) ?? [] : contributions(row)).get(roleSubjectId) ?? null
+        : publishedMachineRoles?.has(roleSubjectId)
+            ? (publishedMachineRoles.get(roleSubjectId) ?? null)
+            : ((await machineRolesInTx(tx, [row], [roleSubjectId])).get(row.id)?.get(roleSubjectId) ?? null);
     if (self && role) return { kind: 'inherited_access_remains', role };
     return { kind: self ? 'left' : 'removed', effectiveAccess: role ?? 'none' };
 }
@@ -1825,7 +1870,7 @@ export async function readMachineRecipientCensusInTx(tx: Tx, input: MachineActor
             nextCursor = encodeSessionDataKeyEnvelopeCursorV1(recipients[recipients.length - 1]!.recipientAccountId);
         }
     }
-    return { machineId: row.id, custodianAccountId: row.accountId, encryptionMode, machineOwnerEnvelopeFingerprint: fingerprint,
+    return { machineId: row.id, custodianAccountId: row.accountId, installationId: row.installationId, encryptionMode, machineOwnerEnvelopeFingerprint: fingerprint,
         callerDataEncryptionKey: callerKey ? encodeBase64(callerKey) : null, nextCursor, recipients,
         content: { metadata: row.metadata, metadataVersion: row.metadataVersion, daemonState: row.daemonState, daemonStateVersion: row.daemonStateVersion } };
 }
@@ -1891,14 +1936,16 @@ export async function commitMachineRecipientKeyEnvelopesInTx(tx: Tx, input: Mach
     const accounts = await readExplicitResourceRecipientAccountsInTx(tx, recipientIds,
         {});
     const recipientsById = new Map(accounts.map(account => [account.id, account]));
-    const roles = await machineRolesInTx(tx, [row], recipientIds);
+    const roles = requiresDirectMachineContentGrant(encryptionMode)
+        ? buildDirectGrantRoles(contributions(row))
+        : (await machineRolesInTx(tx, [row], recipientIds)).get(row.id);
     const prepared = input.recipientKeyEnvelopes.map(envelope => ({ ...envelope,
         encryptedDataKey: new Uint8Array(decodeBase64(envelope.encryptedDataKey)) }));
     const requiredTag = ENCRYPTED_DATA_KEY_OTHER_TAG;
     if (prepared.some(envelope => readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) !== requiredTag)) {
         return refusal('invalid_recipient_envelope');
     }
-    if (prepared.some(envelope => envelope.recipientAccountId === row.accountId || !roles.get(row.id)?.get(envelope.recipientAccountId))) {
+    if (prepared.some(envelope => envelope.recipientAccountId === row.accountId || !roles?.get(envelope.recipientAccountId))) {
         return refusal('access_denied');
     }
     const rejection = readResourceRecipientEnvelopeRejectionV1({ recipientsById, envelopes: prepared.map(envelope => ({

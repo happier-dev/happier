@@ -238,6 +238,12 @@ describe('describeMachineLockedReason', () => {
         for (const reason of reasons) expect(keyReasons).not.toContain(reason);
     });
 
+    it('names the owner who can share a locked computer', () => {
+        expect(describeMachineLockedReason({ ...lockedFor('machine_owner_share_required'),
+            access: { custodian: { displayName: 'Ada' } },
+        })).toBe('Ada has to share this computer with you first.');
+    });
+
     it('has no reason for a readable machine', () => {
         expect(describeMachineLockedReason(m('a-1', 'Studio'))).toBeNull();
     });

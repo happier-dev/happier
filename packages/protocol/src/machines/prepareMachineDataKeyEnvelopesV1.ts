@@ -5,6 +5,7 @@ import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeF
 import { runSessionDataKeyPreparationPass } from '../sessions/encryption/sessionDataKeyPreparationPass.js';
 import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { MachinePublishedRowV1Schema } from './machineContentKeyTransitionV1.js';
+import { machineOwnerShareAdmitsV1, openMachineOwnerShareStatementV1, type MachineOwnerShareMaterialV1 } from './machineOwnerShareStatementV1.js';
 
 export class MachineDataKeyPreparationErrorV1 extends Error {
   constructor(readonly code: MachineKeyPreparationUnavailableCodeV1) { super(code); this.name = 'MachineDataKeyPreparationErrorV1'; }
@@ -32,12 +33,13 @@ export function isMachineRetiredForKeyPreparationV1(machine: Readonly<{
   return machine.revokedAt != null || isMachineReplaced(machine);
 }
 
-/** One trusted-holder flow; the Home alone owns audience, permission and conditional tuple writes. */
+/** The owner’s record admits recipients. Home owns current grant and membership facts and conditional tuple writes. */
 export async function prepareMachineDataKeyEnvelopesV1(params: Readonly<{
   machineId: string;
   homeId?: string;
   transport: MachineDataKeyEnvelopeTransportV1;
   ownerPreparation?: MachineDataKeyOwnerPreparationV1;
+  shareOwner?: MachineOwnerShareMaterialV1;
   /** Automatic delivery receives another Account wake when an empty worklist gains recipients. */
   settleOnEmptyFirstPage?: true;
   resolveTransferableDataKey: (page: MachineAccessRecipientCensusResponseV1) => Promise<Uint8Array | null>;
@@ -57,7 +59,6 @@ export async function prepareMachineDataKeyEnvelopesV1(params: Readonly<{
       // The custodian lifecycle owns both legacy keys and Account-mode conversion.
       // A plain Account's locked historical projection still needs that owner
       // before the mode-aware recipient census can admit it.
-      // Foreign Manage holders never convert: their delivered tuple remains census-owned.
       if (machine.access?.custodian.accountId === owner.accountId) {
         await owner.prepareContentKey();
         if (!params.isScopeCurrent()) return { kind: 'unavailable', code: 'machine_key_changed' };
@@ -67,6 +68,11 @@ export async function prepareMachineDataKeyEnvelopesV1(params: Readonly<{
     if (!params.isScopeCurrent()) return { kind: 'unavailable', code: 'machine_key_changed' };
     if (basis.machineId !== params.machineId) return { kind: 'unavailable', code: 'machine_unavailable' };
     if (basis.encryptionMode === 'plain') return { kind: 'prepared' };
+    const { shareOwner, homeId } = params;
+    if (!shareOwner || shareOwner.accountId !== basis.custodianAccountId || !homeId || !basis.installationId) {
+      return { kind: 'pending_holder' };
+    }
+    const identity = { homeId, accountId: shareOwner.accountId, machineId: basis.machineId, installationId: basis.installationId };
     if (!basis.machineOwnerEnvelopeFingerprint || !basis.callerDataEncryptionKey) return { kind: 'pending_holder' };
     const key = await params.resolveTransferableDataKey(basis);
     if (!params.isScopeCurrent()) return { kind: 'unavailable', code: 'machine_key_changed' };
@@ -81,7 +87,13 @@ export async function prepareMachineDataKeyEnvelopesV1(params: Readonly<{
       if (basis.content.daemonState !== null) daemonState = await params.decodeStoredContent(key, basis.content.daemonState);
     } catch { return { kind: 'pending_holder' }; }
     if (!params.isScopeCurrent()) return { kind: 'unavailable', code: 'machine_key_changed' };
-    if (!isMachinePublishedContentSafeV1({ metadata, daemonState })) return { kind: 'pending_holder' };
+    if (!isMachinePublishedContentSafeV1({ metadata, daemonState }) || !metadata || typeof metadata !== 'object') {
+      return { kind: 'pending_holder' };
+    }
+    const statement = await openMachineOwnerShareStatementV1(Reflect.get(metadata, 'ownerShareStatement'), identity,
+      shareOwner.contentRoot, shareOwner.readHistory);
+    if (!params.isScopeCurrent()) return { kind: 'unavailable', code: 'machine_key_changed' };
+    if (!statement) return { kind: 'pending_holder' };
 
     let initial = true;
     let incompatible = false;
@@ -92,13 +104,15 @@ export async function prepareMachineDataKeyEnvelopesV1(params: Readonly<{
         const page = initial ? basis : await params.transport.fetchPage(cursor);
         initial = false;
         if (page.machineId !== basis.machineId || page.encryptionMode !== basis.encryptionMode
+          || page.custodianAccountId !== basis.custodianAccountId || page.installationId !== basis.installationId
           || page.machineOwnerEnvelopeFingerprint !== basis.machineOwnerEnvelopeFingerprint
           || page.callerDataEncryptionKey !== basis.callerDataEncryptionKey
           || page.content.metadataVersion !== basis.content.metadataVersion
           || page.content.daemonStateVersion !== basis.content.daemonStateVersion) {
           throw new MachineDataKeyPreparationErrorV1('machine_key_changed');
         }
-        return { items: page.recipients, nextCursor: page.nextCursor };
+        return { items: page.recipients.filter(item =>
+          machineOwnerShareAdmitsV1(statement, item.recipientAccountId, item.teamIds ?? [], 'use')), nextCursor: page.nextCursor };
       },
       itemKey: item => item.recipientAccountId,
       prepareEntries: async items => {

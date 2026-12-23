@@ -7,6 +7,7 @@ export function machineOperationSupportForTest() {
         operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
             externalActionExecutionAuthorization: { protocolVersions: [1] },
             requesterExecutionIsolation: { protocolVersions: [1] },
+            ownerShareAdmission: { protocolVersions: [1] },
         }),
     };
 }

@@ -91,6 +91,39 @@ describe('Machine current access (real SQLite)', () => {
         return inTx(tx => access.setMachineAccessGrantInTx(tx, { actorAccountId, machineId, principal: { kind: 'account', accountId }, level }));
     };
 
+    it('stamps the owner share facts only for a guest of a computer that says it reads them', async () => {
+        const { owner, machine, key } = await fixture('e2ee');
+        const guest = await account('e2ee');
+        await grant(owner.id, machine.id, guest.id);
+        const team = await db.team.create({ data: { name: 'Share readers' } });
+        await db.teamMembership.createMany({ data: [owner.id, guest.id].map(accountId => ({ teamId: team.id, accountId, role: 'member' })) });
+        expect(await inTx(tx => access.setMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
+            principal: { kind: 'team', teamId: team.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+        await db.machineKeyEnvelope.create({ data: { machineId: machine.id, recipientAccountId: guest.id,
+            encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                dataKey: key, recipientPublicKey: guest.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
+            machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(machine.dataEncryptionKey!),
+            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(guest.keys.publicKey) } });
+        const admit = async (actorAccountId: string) => {
+            const admission = await access.resolveMachineAdmission({ actorAccountId, machineId: machine.id });
+            expect(admission).toMatchObject({ kind: 'admitted' });
+            return admission;
+        };
+        // A computer on an earlier 0.3 build refuses a stamp with a field it doesn't know, from its own owner too.
+        for (const accountId of [owner.id, guest.id]) {
+            const admission = await admit(accountId);
+            expect(admission).not.toHaveProperty('metadataVersion');
+            expect(admission).not.toHaveProperty('admittedTeamIds');
+        }
+        await db.machine.update({ where: { id: machine.id }, data: { operationProtocolCapabilities: {
+            requesterExecutionIsolation: { protocolVersions: [1] }, ownerShareAdmission: { protocolVersions: [1] } } } });
+        expect(await admit(guest.id)).toMatchObject({ metadataVersion: machine.metadataVersion, admittedTeamIds: [team.id] });
+        // The owner's own stamp can reach another of their computers, and nothing reads these facts for the owner.
+        const own = await admit(owner.id);
+        expect(own).not.toHaveProperty('metadataVersion');
+        expect(own).not.toHaveProperty('admittedTeamIds');
+    });
+
     it('refuses enrolled PQ requester custody through Actions and raw RPC before forwarding while preserving predecessor E2EE grants', async () => {
         const { owner, machine, key } = await fixture('e2ee');
         const requester = await account('e2ee');
@@ -917,7 +950,18 @@ describe('Machine current access (real SQLite)', () => {
         const verified = await verifier.invoke({ userId: f.owner.id, params: { id: f.machine.id },
             body: { v: 1, context, method, proof: signMachineInstallationProof({ payload: proofPayload, privateKey: installation.secretKey }) } });
         expect(verified.reply.statusCode).toBe(200);
+        // This computer doesn't say it reads the owner share facts, so its reply keeps the shape it knows.
         expect(verified.reply.send).toHaveBeenCalledWith({ v: 1, ok: true });
+        if (mode === 'e2ee') {
+            const { operationProtocolCapabilities } = await db.machine.findUniqueOrThrow({ where: { id: f.machine.id } });
+            await db.machine.update({ where: { id: f.machine.id }, data: { operationProtocolCapabilities: {
+                requesterExecutionIsolation: { protocolVersions: [1] }, ownerShareAdmission: { protocolVersions: [1] } } } });
+            const current = await verifier.invoke({ userId: f.owner.id, params: { id: f.machine.id },
+                body: { v: 1, context, method, proof: signMachineInstallationProof({ payload: proofPayload, privateKey: installation.secretKey }) } });
+            expect(current.reply.send).toHaveBeenCalledWith({ v: 1, ok: true,
+                receivingMachineAdmission: expect.objectContaining({ actorAccountId: requester.id, role: 'use', metadataVersion: expect.any(Number) }) });
+            await db.machine.update({ where: { id: f.machine.id }, data: { operationProtocolCapabilities: operationProtocolCapabilities! } });
+        }
         emitWithAck.mockClear();
         await grant(f.owner.id, f.machine.id, requester.id, 'admin');
         // Manage on the Machine cannot borrow the custodian's private Session,
@@ -2162,11 +2206,20 @@ describe('Machine current access (real SQLite)', () => {
         try {
             const recipient = await createRotatedE2eeAccount({ seed: 53 });
             expect(await grant(f.owner.id, f.machine.id, recipient.accountId, 'admin')).toMatchObject({ kind: 'saved' });
+            const team = await db.team.create({ data: { name: 'Machine owners' } });
+            await db.teamMembership.createMany({ data: [f.owner.id, recipient.accountId].map(accountId =>
+                ({ teamId: team.id, accountId, role: 'member' })) });
+            expect(await inTx(tx => access.setMachineAccessGrantInTx(tx, {
+                actorAccountId: f.owner.id, machineId: f.machine.id, principal: { kind: 'team', teamId: team.id }, level: 'admin',
+            }))).toMatchObject({ kind: 'saved' });
             const readCensus = (actorAccountId: string) => inTx(tx => access.readMachineRecipientCensusInTx(tx, {
                 actorAccountId, machineId: f.machine.id,
             }));
             const census = await readCensus(f.owner.id);
             if ('kind' in census) throw new Error(census.code);
+            expect(census).toMatchObject({ installationId: 'install', recipients: [
+                { recipientAccountId: recipient.accountId, teamIds: [team.id] },
+            ] });
             const [offered]: readonly ResourceRecipientCensusRowV1[] = census.recipients;
             const verified = offered && await resolveVerifiedResourceRecipientV1({ ...offered,
                 accountId: recipient.accountId, homeId: await getOrCreateServerIdentityId() });
@@ -2267,10 +2320,12 @@ describe('Machine current access (real SQLite)', () => {
         expect(await admittedOpening()).toMatchObject({ access: { accessState: 'key_pending' }, callerDataEncryptionKey: null });
         const third = await account('e2ee');
         await createRotatedE2eeAccount({ existingAccountId: third.id });
-        expect(await grant(recipient.id, f.machine.id, third.id, 'admin')).toMatchObject({ kind: 'saved', readiness: 'key_pending' });
+        // Only the owner can add somebody to an encrypted computer: the owner's daemon checks their signed share.
+        expect(await grant(recipient.id, f.machine.id, third.id, 'admin')).toEqual({ kind: 'refused', code: 'machine_owner_share_required' });
+        expect(await grant(f.owner.id, f.machine.id, third.id, 'admin')).toMatchObject({ kind: 'saved', readiness: 'key_pending' });
         expect(await inTx(tx => access.readMachineRecipientCensusInTx(tx, { actorAccountId: recipient.id, machineId: f.machine.id }))).toEqual({ kind: 'refused', code: 'access_denied' });
         expect(await inTx(tx => access.removeMachineAccessGrantInTx(tx, { actorAccountId: recipient.id, machineId: f.machine.id, principal: { kind: 'account', accountId: third.id } }))).toEqual({ kind: 'removed', effectiveAccess: 'none' });
-        expect(await grant(recipient.id, f.machine.id, f.owner.id, 'admin')).toEqual({ kind: 'refused', code: 'custodian_protected' });
+        expect(await grant(f.owner.id, f.machine.id, f.owner.id, 'admin')).toEqual({ kind: 'refused', code: 'custodian_protected' });
         const census = await inTx(tx => access.readMachineRecipientCensusInTx(tx, { actorAccountId: f.owner.id, machineId: f.machine.id }));
         if ('kind' in census) throw new Error(census.code);
         const input = { actorAccountId: f.owner.id, machineId: f.machine.id, expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
@@ -2286,7 +2341,8 @@ describe('Machine current access (real SQLite)', () => {
         expect(foreignCensus).not.toHaveProperty('machineOwnerDataEncryptionKey');
         if ('kind' in foreignCensus) throw new Error(foreignCensus.code);
         expect(foreignCensus.callerDataEncryptionKey).toBe(input.recipientKeyEnvelopes[0].encryptedDataKey);
-        expect(await grant(recipient.id, f.machine.id, third.id, 'admin')).toMatchObject({ kind: 'saved', readiness: 'key_pending' });
+        expect(await grant(recipient.id, f.machine.id, third.id, 'admin')).toEqual({ kind: 'refused', code: 'machine_owner_share_required' });
+        expect(await grant(f.owner.id, f.machine.id, third.id, 'admin')).toMatchObject({ kind: 'saved', readiness: 'key_pending' });
         const managerCommit = { ...input, actorAccountId: recipient.id, expectedCallerDataEncryptionKey: foreignCensus.callerDataEncryptionKey!,
             recipientKeyEnvelopes: [await sealCurrentRecipientEnvelope(third.id, f.key)] };
         await grant(f.owner.id, f.machine.id, recipient.id, 'view');
@@ -2486,7 +2542,8 @@ describe('Machine current access (real SQLite)', () => {
         expect(await access.resolveMachineAdmission({ actorAccountId: incompatible.id, machineId: f.machine.id }))
             .toEqual({ kind: 'denied', code: 'recipient_encryption_incompatible' });
         const own = await inTx(tx => access.listMachineAccessGrantsInTx(tx, { actorAccountId: unbound.id, machineId: f.machine.id }));
-        expect(own).toMatchObject({ canManage: true });
+        // Managing the computer doesn't include sharing it while it's encrypted.
+        expect(own).toMatchObject({ canManage: false, access: { role: 'manage' } });
         const readyAudience = await readAudience();
         expect(readyAudience.get(eligible.id)).toMatchObject({ role: 'manage', accessState: 'ready', reason: null, canPrepareKeys: false });
         expect(readyAudience.get(incompatible.id)).toMatchObject({ accessState: 'refused', reason: 'recipient_encryption_incompatible' });

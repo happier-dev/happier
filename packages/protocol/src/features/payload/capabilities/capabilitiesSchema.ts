@@ -122,6 +122,7 @@ export const CapabilitiesSchema = lazyZodSchema(() => z.object({
     .object({
       // Accepted operation representation, not a product/native-readiness gate.
       requesterExecutionIsolation: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
+      ownerShareAdmission: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
       connectedAccountAuthentication: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
       scmComparisonIndexPaging: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
       scmStatusSnapshotPaging: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),

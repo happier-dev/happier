@@ -76,6 +76,8 @@ import { openExternalActionRequesterAccountContextV1, openRetainedCheckoutTeardo
 import { deploymentOperationForRootActionV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentReferenceServiceListEnvironmentIdV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { readDeploymentChildRpcV1, doesDeploymentChildInputMatchRootV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
+import { DeploymentReadAdmissionV1Schema, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol/deployments/deploymentArchiveRpcV1';
 import { invokeHostAdmittedSignedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
@@ -608,7 +610,7 @@ export class RpcHandlerManager {
                 : result;
             return respond(request, refusal);
         };
-        const machineAdmission = request.machineAdmission === undefined
+        let machineAdmission = request.machineAdmission === undefined
             ? null : SocketRpcMachineAdmissionContextV1Schema.safeParse(request.machineAdmission);
         if (machineAdmission && (!machineAdmission.success || !this.authorizeRequest)) {
             diagnostic.callerClass = 'unadmitted';
@@ -1130,6 +1132,7 @@ export class RpcHandlerManager {
                     ...(sessionActionOrigin?.success ? { sessionActionOrigin: sessionActionOrigin.data } : {}),
                     method: request.method,
                     params: decryptedParams,
+                    ...(this.isContentFreeRequest(request) ? { contentFree: true as const } : {}),
                     authorization: request.authorization,
                     transportResponseEnvelopeVersion: request.transportResponseEnvelopeVersion,
                     ...(machineAdmission?.success ? { machineAdmission: markTrustedMachineRpcStruct(machineAdmission.data, 'machineAdmission') } : {}),
@@ -1174,6 +1177,7 @@ export class RpcHandlerManager {
                     }
                     return await respond(request, refusal);
                 }
+                if (authorization.machineAdmission) machineAdmission = { success: true, data: authorization.machineAdmission };
                 workspaceSyncPrivateExecution = authorization.workspaceSyncPrivateExecution;
                 directWorkspaceRequester = authorization.directWorkspaceRequester;
             }
@@ -2304,6 +2308,10 @@ export class RpcHandlerManager {
         });
     }
 
+    /**
+     * The one list of calls that carry nothing under this Machine's key and that its owner's share record doesn't
+     * decide. Each one's own handler does.
+     */
     private isContentFreeRequest(request: RpcRequest): boolean {
         if (this.localMachineId !== this.scopePrefix || request.machineAdmission?.machineId !== this.scopePrefix) return false;
         // Once their Machine access ended, a person can no longer open this Machine's key. Their Stop then says only
@@ -2315,7 +2323,23 @@ export class RpcHandlerManager {
         }
         if (request.method === this.getPrefixedMethod(MANAGED_ACTIVITY_READ_RPC_METHOD)) return ManagedActivityReadRequestV1Schema.safeParse(request.params).success;
         return request.method === this.getPrefixedMethod(MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD)
-            && ManagedAdmissionDrainConfirmRequestV1Schema.safeParse(request.params).success;
+            && ManagedAdmissionDrainConfirmRequestV1Schema.safeParse(request.params).success
+            || this.isEnvironmentMemberRead(request);
+    }
+
+    /**
+     * An Environment member's telemetry or saved health read, sealed to this installation. Home's Environment
+     * admission decides it (docs/encryption-machines.md). The Action executor refuses a sealed input that isn't the
+     * read its signed root names.
+     */
+    private isEnvironmentMemberRead(request: RpcRequest): boolean {
+        if (request.method !== this.getPrefixedMethod(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)
+            && request.method !== this.getPrefixedMethod(RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW)
+            || !isSocketRpcActionApiServerOriginAuthorizationContext(request.authorization)) return false;
+        const binding = readRecord(readRecord(readRecord(request.params).executionAuthorization).binding);
+        if (binding.deploymentReadAdmission === undefined) return false;
+        const read = DeploymentReadAdmissionV1Schema.safeParse(binding.deploymentReadAdmission);
+        return read.success && (isSessionDeploymentTelemetryReadAdmissionV1(read.data) || 'savedHealthWatcher' in read.data);
     }
 
     private readServerOriginRpcFamily(request: RpcRequest) {
