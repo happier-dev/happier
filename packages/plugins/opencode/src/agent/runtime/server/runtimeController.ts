@@ -2711,12 +2711,12 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           const userMessages = messages.map(classifyOpenCodeMessageForProjection)
             .filter(message => message.kind === 'user_transcript' && message.messageId);
           const selected = userMessages.findIndex(message => message.messageId === checkpoint.messageId);
-          messageId = selected < 0 ? undefined : userMessages[selected + 1]?.messageId;
-          if (!messageId) {
-            // A whole-session fork could include input accepted after this timeline read.
+          // The last turn has nothing after it: forking the whole session keeps exactly that turn.
+          messageId = userMessages[selected + 1]?.messageId;
+          if (selected < 0) {
             throw new PluginError({
               code: 'agent_session_fork_unavailable',
-              message: 'OpenCode has no exact exclusive boundary for this historical fork',
+              message: 'The selected turn is no longer in this OpenCode session',
               effectAttempted: false,
             });
           }
