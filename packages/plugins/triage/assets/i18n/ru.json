@@ -339,6 +339,7 @@
   "plugins.triage.surface.row.state.active": "Активно",
   "plugins.triage.surface.row.state.resolved": "Решено",
   "plugins.triage.surface.row.state.closed": "Закрыто",
+  "plugins.triage.surface.row.state.ignored": "Игнорируется",
   "plugins.triage.surface.row.state.suppressed": "Скрыто",
   "plugins.triage.surface.row.state.unknown": "Состояние неизвестно",
   "plugins.triage.surface.row.stale": "Устарело",

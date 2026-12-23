@@ -244,7 +244,8 @@ export function projectTriageDetailHeaderV1(
     kindGlyph: kind?.glyph ?? null,
     lastReadAtMs: observation?.observedAtMs ?? null,
     scopeLabel: present?.snapshot.scopeLabel ?? identity.sourceLabel,
-    stateLabel: present?.snapshot.state.nativeLabel ?? null,
+    // A source that names no state gets no pill; a named one reads as on its row.
+    stateLabel: present?.snapshot.state.nativeLabel === undefined ? null : display.lifecycleLabel,
     lifecyclePresentation: present?.snapshot.state.presentation ?? null,
     connectionLabel: input.connectionLabel,
     sourcePluginId: row.entryRef.source.pluginId,

@@ -339,6 +339,7 @@
   "plugins.triage.surface.row.state.active": "Actiu",
   "plugins.triage.surface.row.state.resolved": "Resolt",
   "plugins.triage.surface.row.state.closed": "Tancat",
+  "plugins.triage.surface.row.state.ignored": "Ignorat",
   "plugins.triage.surface.row.state.suppressed": "Silenciat",
   "plugins.triage.surface.row.state.unknown": "Estat desconegut",
   "plugins.triage.surface.row.stale": "Desactualitzat",

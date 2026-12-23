@@ -81,6 +81,21 @@ const LIFECYCLE_COPY_V1: Readonly<Record<
   unknown: Object.freeze({ key: 'plugins.triage.surface.row.state.unknown', fallback: 'State unknown' }),
 });
 
+/** The state words our own sources write, in English. Any other word is the provider's own and stays as it came. */
+const STATE_WORD_KEYS_V1: ReadonlyMap<string, string> = new Map([
+  ['Open', 'plugins.triage.surface.filters.state.open'],
+  ['Closed', 'plugins.triage.surface.row.state.closed'],
+  ['Merged', 'plugins.triage.surface.detail.fixPr.merged'],
+  ['Draft', 'plugins.triage.surface.merge.line.draft'],
+  ['Resolved', 'plugins.triage.surface.row.state.resolved'],
+  ['Ignored', 'plugins.triage.surface.row.state.ignored'],
+]);
+
+export function presentTriageStateWordV1(nativeLabel: string, text: TriageEntryDisplayTextV1): string {
+  const key = STATE_WORD_KEYS_V1.get(nativeLabel);
+  return key === undefined ? nativeLabel : text(key, nativeLabel);
+}
+
 /**
  * `attention` is a required-attention reason (the row's one loud fact);
  * `suggestion` is a suggested-attention reason, said quietly.
@@ -225,10 +240,10 @@ export function projectTriageEntryDisplay(
     kindId: row.entryRef.kindId,
     lifecycleLabel: snapshot === undefined
       ? null
-      : snapshot.state.nativeLabel ?? text(
+      : snapshot.state.nativeLabel === undefined ? text(
           LIFECYCLE_COPY_V1[snapshot.state.presentation].key,
           LIFECYCLE_COPY_V1[snapshot.state.presentation].fallback,
-        ),
+        ) : presentTriageStateWordV1(snapshot.state.nativeLabel, text),
     // Presence is the roll-up of every connection's answer for this entry, so
     // it is the row's own last observation moment; the content observation is
     // one connection's. They agree for an ordinary row and presence is the

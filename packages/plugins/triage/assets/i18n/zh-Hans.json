@@ -339,6 +339,7 @@
   "plugins.triage.surface.row.state.active": "进行中",
   "plugins.triage.surface.row.state.resolved": "已解决",
   "plugins.triage.surface.row.state.closed": "已关闭",
+  "plugins.triage.surface.row.state.ignored": "已忽略",
   "plugins.triage.surface.row.state.suppressed": "已忽略",
   "plugins.triage.surface.row.state.unknown": "状态未知",
   "plugins.triage.surface.row.stale": "已过期",

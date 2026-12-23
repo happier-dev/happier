@@ -339,6 +339,7 @@
   "plugins.triage.surface.row.state.active": "Aktywne",
   "plugins.triage.surface.row.state.resolved": "Rozwiązane",
   "plugins.triage.surface.row.state.closed": "Zamknięte",
+  "plugins.triage.surface.row.state.ignored": "Ignorowane",
   "plugins.triage.surface.row.state.suppressed": "Wyciszone",
   "plugins.triage.surface.row.state.unknown": "Stan nieznany",
   "plugins.triage.surface.row.stale": "Nieaktualne",
