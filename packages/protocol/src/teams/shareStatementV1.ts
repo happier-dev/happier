@@ -63,3 +63,14 @@ export function removeAccountFromShareStatementV1(statement: ShareStatementV1 | 
   if (accountIds.length > 0) return { ...statement, accountIds };
   return statement.teamIds.length > 0 ? { v: 1, teamIds: statement.teamIds } : null;
 }
+
+/** Keep only named Teams that still have a direct or Group route to this item. */
+export function retainShareStatementTeamsV1(
+  statement: ShareStatementV1 | null | undefined, remaining: readonly PrincipalRefV1[],
+): ShareStatementV1 | null {
+  if (!statement?.teamIds.length) return statement ?? null;
+  const activeTeams = new Set(remaining.flatMap(subject => subject.kind === 'account' ? [] : [subject.teamId]));
+  const teamIds = statement.teamIds.filter(teamId => activeTeams.has(teamId));
+  if (teamIds.length === statement.teamIds.length) return statement;
+  return teamIds.length > 0 || statement.accountIds?.length ? { ...statement, teamIds } : null;
+}

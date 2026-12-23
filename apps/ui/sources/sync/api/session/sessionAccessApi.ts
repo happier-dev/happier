@@ -31,6 +31,7 @@ import { SessionAccessEncryptionPrepareResultV1Schema, SessionAccessLayoutUpdate
 import { prepareSessionDataKeyEnvelopesDetached } from './sessionDataKeyEnvelopesApi';
 import type { CurrentSessionPreparationProgress } from '@/sync/encryption/prepareCurrentSessionDataKeyEnvelopes';
 import { migrateSessionForSharing } from '@/sync/ops/sessions/migrateSessionForSharing';
+import { readSessionMetadataMutationFailureCodeV1, type SessionShareStatementChangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { updateSessionShareStatement } from '@/sync/ops/sessions/updateSessionShareStatement';
 import { log } from '@/log';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
@@ -92,6 +93,8 @@ export type SessionAccessRequestOptions = Readonly<{
     onPublicLinkIssued?: (material: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
     /** View observation only; the existing detached preparation owner retains the work. */
     onEncryptionPreparationProgress?: (progress: CurrentSessionPreparationProgress) => void;
+    /** Report a local withdrawal failure beside the acknowledged access change. */
+    onShareStatementWithdrawalFailed?: (error: SessionAccessApiError) => void;
 }>;
 
 /**
@@ -103,10 +106,11 @@ async function updateShareStatementWhenKeyHeld(params: Readonly<{
     authority: ServerAccountRequestAuthority;
     check(): void;
     sessionId: string;
-    change: 'add' | 'remove';
-    subject: PrincipalRefV1;
+    change: SessionShareStatementChangeV1 | 'retainTeams';
     readSnapshot: () => ReturnType<typeof readSessionSnapshotForAuthority>;
     rereadKeyAfterMigration?: boolean;
+    signal?: AbortSignal;
+    onFailure?: (error: SessionAccessApiError) => void;
 }>): Promise<void> {
     try {
         const snapshot = await params.readSnapshot();
@@ -117,12 +121,33 @@ async function updateShareStatementWhenKeyHeld(params: Readonly<{
             encryption: params.authority.context.encryption,
         });
         params.check();
-        if (!sessionDataKey) return;
+        if (!sessionDataKey) {
+            if (params.onFailure) throw new SessionAccessApiError('session_data_key_unavailable');
+            return;
+        }
+        let change = params.change;
+        if (change === 'retainTeams') {
+            const bound = bindSessionAccessActionHttpRequestV1('session.access.grants.list', { sessionId: params.sessionId });
+            const response = await params.authority.request(bound.path, {
+                method: bound.method, headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(bound.body), signal: params.signal,
+            });
+            params.check();
+            const payload: unknown = await response.json().catch(() => null);
+            params.check();
+            if (!response.ok) throw createSessionAccessApiErrorFromResponse(payload, response.status);
+            const access = SessionAccessGrantsListResponseV1Schema.parse(payload);
+            if (access.visibility !== 'complete') throw new SessionAccessApiError('session_access_forbidden');
+            change = { kind: 'retainTeams', access };
+        }
         await updateSessionShareStatement({ scope: params.authority.scope, sessionId: params.sessionId,
-            change: params.change, subject: params.subject, isCurrent: () => { params.check(); return true; } });
+            change, isCurrent: () => { params.check(); return true; } });
     } catch (error) {
         params.check();
-        log.log(`[session access] Share statement not updated: ${error instanceof Error && 'code' in error ? String(error.code) : 'unknown'}`);
+        const failure = error instanceof SessionAccessApiError ? error
+            : new SessionAccessApiError(readSessionMetadataMutationFailureCodeV1(error));
+        log.log(`[session access] Share statement not updated: ${failure.code}`);
+        params.onFailure?.(failure);
     }
     params.check();
 }
@@ -176,7 +201,7 @@ async function materializeSessionGrant(params: Readonly<{
         checkEncryptionScope();
     }
     await updateShareStatementWhenKeyHeld({ authority: params.authority, check: checkEncryptionScope, sessionId: params.sessionId,
-        change: 'add', subject: params.mutation.subject, readSnapshot: async () => snapshot, rereadKeyAfterMigration: requiresLayoutMigration });
+        change: { kind: 'add', subject: params.mutation.subject }, readSnapshot: async () => snapshot, rereadKeyAfterMigration: requiresLayoutMigration });
     if (params.mutation.subject.kind !== 'account') {
         return { mutation: params.mutation, retainedEnvelopeFallback: false, checkCurrentness: checkEncryptionScope };
     }
@@ -372,8 +397,8 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
             if (actionId === 'session.access.context.set') {
                 const { sessionId, primaryTeamId } = SetSessionAccessContextRequestV1Schema.parse(publicInput);
                 if (primaryTeamId !== null) {
-                    await updateShareStatementWhenKeyHeld({ authority, check, sessionId, change: 'add',
-                        subject: { kind: 'team', teamId: primaryTeamId }, readSnapshot: () => readKeySnapshot(sessionId) });
+                    await updateShareStatementWhenKeyHeld({ authority, check, sessionId,
+                        change: { kind: 'add', subject: { kind: 'team', teamId: primaryTeamId } }, readSnapshot: () => readKeySnapshot(sessionId) });
                 }
             }
             if (actionId === 'session.access.grant.set') {
@@ -457,14 +482,6 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
                 }
                 throw responseError;
             }
-            if (actionId === 'session.access.grant.remove') {
-                const { sessionId, subject } = RemoveSessionAccessGrantRequestV1Schema.parse(publicInput);
-                if (subject.kind === 'account') {
-                    // The access is gone either way, so nothing here may hide that result.
-                    await updateShareStatementWhenKeyHeld({ authority, check, sessionId, change: 'remove', subject,
-                        readSnapshot: () => readKeySnapshot(sessionId) }).catch(() => undefined);
-                }
-            }
             try {
                 if (actionId === 'session.public_link.remove') {
                     // The released owner acknowledges removal with `success`;
@@ -486,7 +503,18 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
                     return projectSessionPublicLinkCreateActionResultV1(payload, issuedPublicLink,
                         SessionPublicLinkCreateActionInputV1Schema.parse(publicInput).networkOff === true, true);
                 }
-                return spec.outputSchema!.parse(value);
+                const result = spec.outputSchema!.parse(value);
+                if (actionId === 'session.access.grant.remove' || actionId === 'session.access.context.set') {
+                    const removal = actionId === 'session.access.grant.remove'
+                        ? RemoveSessionAccessGrantRequestV1Schema.parse(publicInput) : null;
+                    const sessionId = removal?.sessionId ?? SetSessionAccessContextRequestV1Schema.parse(publicInput).sessionId;
+                    const change = removal?.subject.kind === 'account'
+                        ? { kind: 'withdrawAccount' as const, accountId: removal.subject.accountId } : 'retainTeams';
+                    // The Home already acknowledged the mutation. A local statement failure cannot undo it.
+                    await updateShareStatementWhenKeyHeld({ authority, check, sessionId, change, signal,
+                        onFailure: params.onShareStatementWithdrawalFailed, readSnapshot: () => readKeySnapshot(sessionId) }).catch(() => undefined);
+                }
+                return result;
             } catch (error) {
                 if (!mutation) throw error;
                 // A 2xx status proves the Home accepted the request, but an

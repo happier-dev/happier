@@ -17,6 +17,7 @@ import { useSessionCollaborationAvailability } from '@/hooks/session/useSessionC
 import { createSessionAccessClient, inspectSessionAccessCandidates, SessionAccessApiError, SessionAccessApprovalPendingError } from '@/sync/api/session/sessionAccessApi';
 import { readSessionDataKeyEnvelopeCollectionPage, prepareSessionDataKeyEnvelopesDetached } from '@/sync/api/session/sessionDataKeyEnvelopesApi';
 import { t } from '@/text';
+import { Modal } from '@/modal';
 // The workspace's router: a hosted pane (the Session's Share) navigates through its destination owner.
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { presentTeamSignInRequired } from '@/components/teams/entry/teamSignInRequirement';
@@ -96,6 +97,10 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
     const client = React.useMemo(()=>createSessionAccessClient({
         scope:{serverId:input.scope.serverId,accountId:input.scope.accountId},sessionId:input.sessionId,
         availability,isCurrent:()=>lifetime.current && currentScope.current===scopeKey,
+        onShareStatementWithdrawalFailed:error=>{
+            if(!lifetime.current||currentScope.current!==scopeKey)return;
+            Modal.alert(t('session.access.encryptedAccess'),presentSessionAccessFailure(error).message);
+        },
         onEncryptionPreparationProgress:(progress)=>{
             if(!lifetime.current||currentScope.current!==scopeKey)return;
             dispatch({type:'preparing',scopeKey,preparedCount:progress.preparedCount,actionableTotal:progress.actionableTotal});

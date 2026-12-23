@@ -1,12 +1,12 @@
 import axios from '@/api/client/credentialAxios';
+import { bindSessionAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
 import { SessionAccessGrantSetActionInputV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import {
   PrepareSessionGrantRecipientRequestV1Schema,
   SessionAccessErrorCodeV1Schema,
+  SessionAccessGrantsListResponseV1Schema,
 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
-import { addSessionShareRecipientsV1, removeSessionShareAccountV1, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { readShareStatementRecipientV1 } from '@happier-dev/protocol/teams/shareStatementV1';
-import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import { readSessionMetadataMutationFailureCodeV1, updateSessionShareStatementV1, SESSION_METADATA_LAYOUT_VERSION_V1, type SessionShareStatementChangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionAccessErrorCodeV1, SetSessionAccessGrantRequestV1 } from '@happier-dev/protocol';
 
 import { getRandomBytes } from '@/api/encryption';
@@ -77,15 +77,11 @@ export async function updateSessionShareStatement(params: Readonly<{
   serverHttpBaseUrl: string;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   sessionId: string;
-  change: 'add' | 'remove';
-  subject: PrincipalRefV1;
+  change: SessionShareStatementChangeV1 | 'retainTeams';
   /** The caller's own current read of this Session. */
   session?: RawSessionRecord;
   signal?: AbortSignal;
 }>): Promise<void> {
-  const { subject } = params;
-  // A Team can still be shared through another of its Groups, so its name stays.
-  if (params.change === 'remove' && subject.kind !== 'account') return;
   try {
     const session = params.session ?? await fetchSessionById({
       reason: 'session-control',
@@ -97,21 +93,34 @@ export async function updateSessionShareStatement(params: Readonly<{
     });
     if (!session || session.encryptionMode === 'plain') return;
     if (!await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session })) return;
+    let change = params.change;
+    if (change === 'retainTeams') {
+      const bound = bindSessionAccessActionHttpRequestV1('session.access.grants.list', { sessionId: params.sessionId });
+      const response = await axios.post<unknown>(`${params.serverHttpBaseUrl}${bound.path}`, bound.body, {
+        headers: authorizationHeaders(params.token), timeout: configuration.sessionControlHttpTimeoutMs,
+        ...(params.signal ? { signal: params.signal } : {}), validateStatus: () => true,
+      });
+      if (response.status !== 200) throwReadFailure({ status: response.status, data: response.data, missing: 'unsupported_action' });
+      const access = SessionAccessGrantsListResponseV1Schema.parse(response.data);
+      if (access.visibility !== 'complete') throw new SessionAccessGrantEnvelopeHostError('session_access_forbidden');
+      change = { kind: 'retainTeams', access };
+    }
+    const update = change;
     const { updateSessionMetadataWithRetry } = await import('@/session/metadata/updateSessionMetadataWithRetry');
     await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => updateSessionMetadataWithRetry({
       token: params.token,
       credentials: params.credentials,
       sessionId: params.sessionId,
       rawSession: session,
-      updater: metadata => params.change === 'remove' && subject.kind === 'account'
-        ? removeSessionShareAccountV1(metadata, subject.accountId)
-        : addSessionShareRecipientsV1(metadata, [readShareStatementRecipientV1(subject)]),
+      updater: metadata => updateSessionShareStatementV1(metadata, update),
       ...(params.signal ? { currentness: { signal: params.signal } } : {}),
     }));
   } catch (error) {
     if (params.signal?.aborted) throw error;
     logger.warn('[SESSION ACCESS] Share statement not updated', {
-      sessionId: params.sessionId, code: error instanceof Error && 'code' in error ? error.code : 'unknown',
+      sessionId: params.sessionId,
+      code: error instanceof SessionAccessGrantEnvelopeHostError ? error.code
+        : readSessionMetadataMutationFailureCodeV1(error),
     });
   }
 }
@@ -196,7 +205,7 @@ export async function materializeSessionAccessGrantEnvelope(params: Readonly<{
         serverHttpBaseUrl: params.serverHttpBaseUrl,
         ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
         sessionId: logical.sessionId,
-        change: 'add', subject: logical.subject,
+        change: { kind: 'add', subject: logical.subject },
         ...(params.signal ? { signal: params.signal } : {}),
       });
     }
@@ -252,7 +261,7 @@ export async function materializeSessionAccessGrantEnvelope(params: Readonly<{
   await assertCurrent();
   await updateSessionShareStatement({
     token: params.token, credentials: params.credentials, serverHttpBaseUrl: params.serverHttpBaseUrl,
-    sessionId: logical.sessionId, change: 'add', subject: logical.subject, session: rawSession,
+    sessionId: logical.sessionId, change: { kind: 'add', subject: logical.subject }, session: rawSession,
     ...(params.signal ? { signal: params.signal } : {}),
   });
   await assertCurrent();

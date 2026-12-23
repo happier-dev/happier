@@ -830,6 +830,79 @@ describe('Session access exact Account transport', () => {
             .toMatchObject({ teamShareStatementV1: { v: 1, teamIds: ['team-1'], accountIds: ['other'] } });
     }, 180_000);
 
+    it.each([null, 'team-1'])('seals the share statement before the next delivery after the last Team route ends (main Team %s)', async (primaryTeam) => {
+        await import('@/sync/syncEngine');
+        const env = await setup({ accountEncryption: 'e2ee' });
+        const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
+        const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
+        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { shareStatementAdmitsAudienceAccountV1 } = await import('@happier-dev/protocol/teams/shareStatementV1');
+        const { SessionSharedMetadataV1Schema } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
+        const sessionDataKey = new Uint8Array(32).fill(16);
+        const cipher = new AES256Encryption(sessionDataKey);
+        const envelope = encryptDataKeyForRecipientV0(sessionDataKey, encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'));
+        let metadata = encodeBase64((await cipher.encrypt([{ v: 1, teamShareStatementV1: { v: 1, teamIds: ['team-1'] } }]))[0]!, 'base64');
+        let metadataVersion = 1;
+        let primaryTeamId = primaryTeam;
+        const groups = ['one', 'two'].map(groupId => ({ kind: 'group', teamId: 'team-1', groupId } as const));
+        const activeGroups = new Set(groups.map(group => group.groupId));
+        const statement = async () => SessionSharedMetadataV1Schema.parse(
+            (await cipher.decrypt([decodeBase64(metadata, 'base64')]))[0],
+        ).teamShareStatementV1;
+        env.request.mockImplementation(async (url, init) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            if (path === '/v2/sessions/same' && init?.method === 'PATCH') {
+                const patch = JSON.parse(String(init.body)) as { sharedMetadata: { ciphertext: string } };
+                metadata = patch.sharedMetadata.ciphertext;
+                metadataVersion += 1;
+                return Response.json({ success: true, metadataLayoutVersion: 1, sharedMetadata: { version: metadataVersion }, agentState: { version: 1 } });
+            }
+            if (path === '/v2/sessions/same') return Response.json({ session: {
+                id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
+                encryptionMode: 'e2ee', dataEncryptionKey: envelope, metadataLayoutVersion: 1, metadataVersion,
+                metadata, ownerMetadata: env.ownerMetadata, agentStateVersion: 1, agentState: null, share: null,
+            } });
+            if (path === '/v2/sessions/access-grants/remove') {
+                const { subject } = JSON.parse(String(init?.body)) as { subject: (typeof groups)[number] };
+                return Response.json({ changed: activeGroups.delete(subject.groupId), subject });
+            }
+            if (path === '/v2/sessions/access-context/set') {
+                primaryTeamId = null;
+                return Response.json({ changed: true, primaryTeamId });
+            }
+            if (path === '/v2/sessions/access-grants/list') return Response.json({
+                visibility: 'complete',
+                owner: { kind: 'account', accountId: 'target-account', firstName: 'Owner', lastName: null, username: 'owner', avatarUrl: null },
+                primaryTeamId,
+                grants: groups.filter(group => activeGroups.has(group.groupId)).map(subject => ({
+                    grant: { subject, accessLevel: 'view', canApprovePermissions: false },
+                    principal: { ...subject, name: { kind: 'unavailable' }, teamName: 'Team' },
+                    allowedTransitions: { accessLevels: ['view'], canChangePermissionDelegation: false, canRemove: true },
+                })),
+                effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: {
+                    readTranscript: true, submitAgentInput: true, editSessionRecords: true,
+                    approveRuntimePermissions: true, manageAccess: true, managePermissionDelegation: true,
+                    managePublicLink: true, archiveSession: true, renameSession: true, assignResponsibility: true,
+                    stopSession: true, deleteSession: true,
+                } },
+            });
+            throw new Error(`Unexpected path ${path}`);
+        });
+        const scope = { serverId: env.target.id, accountId: 'target-account' };
+        for (const [index, subject] of groups.entries()) {
+            await executeSessionAccessHttpAction({ scope, availability: 'available', actionId: 'session.access.grant.remove',
+                input: { sessionId: 'same', subject } });
+            if (index === 0 || primaryTeam !== null) expect((await statement())?.teamIds).toEqual(['team-1']);
+        }
+        if (primaryTeam !== null) {
+            await executeSessionAccessHttpAction({ scope, availability: 'available', actionId: 'session.access.context.set',
+                input: { sessionId: 'same', primaryTeamId: null } });
+        }
+        expect(await statement()).toBeUndefined();
+        expect(shareStatementAdmitsAudienceAccountV1(await statement(), 'unselected')).toBe(false);
+    }, 180_000);
+
     it('does not bless a Session snapshot fetched across an Account encryption generation change', async () => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { Encryption } = await import('@/sync/encryption/encryption');

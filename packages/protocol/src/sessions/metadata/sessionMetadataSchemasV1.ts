@@ -103,7 +103,10 @@ import { SessionRolesV1Schema } from '../../prompts/roles/sessionRolesSnapshot.j
 import { PluginUiNewSessionSeedOriginV1Schema } from '../../plugins/ui/newSessionSeedOrigin.js';
 import { createSessionTerminalMetadataSchema } from './terminalMetadata.js';
 import { addRecipientsToShareStatementV1, removeAccountFromShareStatementV1, ShareStatementV1Schema,
+  readShareStatementRecipientV1, retainShareStatementTeamsV1,
   type ShareStatementRecipientV1, type ShareStatementV1 } from '../../teams/shareStatementV1.js';
+import type { PrincipalRefV1 } from '../../teams/principal.js';
+import type { SessionAccessGrantsListResponseV1 } from '../access/sessionAccessOperationsV1.js';
 import { SessionGuardStateV1Schema } from '../../machines/guard/sessionGuardStateV1.js';
 import { SessionTurnProgressV1Schema } from '../state/valueSchemas/turnProgress.js';
 import { SessionMcpSelectionAuthoringV1Schema, SessionMcpSelectionRestartRequiredAuthoringV1Schema } from '../../mcp/servers/sessionSelectionV1.js';
@@ -598,6 +601,22 @@ export function addSessionShareRecipientsV1<T extends Readonly<Record<string, un
 /** Withdraws one person whose direct access was removed. */
 export function removeSessionShareAccountV1<T extends Readonly<Record<string, unknown>>>(metadata: T, accountId: string): T {
   return replaceSessionShareStatementV1(metadata, statement => removeAccountFromShareStatementV1(statement, accountId));
+}
+
+export type SessionShareStatementChangeV1 =
+  | Readonly<{ kind: 'add'; subject: PrincipalRefV1 }>
+  | Readonly<{ kind: 'withdrawAccount'; accountId: string }>
+  | Readonly<{ kind: 'retainTeams'; access: Extract<SessionAccessGrantsListResponseV1, { visibility: 'complete' }> }>;
+
+/** The shared metadata updater used by both Session-access hosts. */
+export function updateSessionShareStatementV1<T extends Readonly<Record<string, unknown>>>(
+  metadata: T, change: SessionShareStatementChangeV1,
+): T {
+  if (change.kind === 'add') return addSessionShareRecipientsV1(metadata, [readShareStatementRecipientV1(change.subject)]);
+  if (change.kind === 'withdrawAccount') return removeSessionShareAccountV1(metadata, change.accountId);
+  const remaining = change.access.grants.map(({ grant }) => grant.subject);
+  if (change.access.primaryTeamId !== null) remaining.push({ kind: 'team', teamId: change.access.primaryTeamId });
+  return replaceSessionShareStatementV1(metadata, statement => retainShareStatementTeamsV1(statement, remaining));
 }
 
 /**

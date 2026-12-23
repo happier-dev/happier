@@ -2294,7 +2294,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         if (primaryTeamId !== null) {
           try {
             await updateSessionShareStatement({ token: input.token, credentials: input.credentials,
-              serverHttpBaseUrl, sessionId, change: 'add', subject: { kind: 'team', teamId: primaryTeamId }, ...(signal ? { signal } : {}) });
+              serverHttpBaseUrl, sessionId, change: { kind: 'add', subject: { kind: 'team', teamId: primaryTeamId } }, ...(signal ? { signal } : {}) });
           } catch {
             // The statement never fails a share, so only cancellation reaches here.
             return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
@@ -2444,11 +2444,16 @@ export function createAccountServerActionDeps(input: Readonly<{
           return result;
         }
         const result = spec.outputSchema?.parse(response.data) ?? response.data;
-        if (actionId === 'session.access.grant.remove' && input.credentials?.token === input.token) {
-          const { sessionId, subject } = RemoveSessionAccessGrantRequestV1Schema.parse(actionInput);
-          // The access is gone either way; a cancelled statement update must not hide that.
+        if ((actionId === 'session.access.grant.remove' || actionId === 'session.access.context.set')
+          && input.credentials?.token === input.token) {
+          const removal = actionId === 'session.access.grant.remove'
+            ? RemoveSessionAccessGrantRequestV1Schema.parse(actionInput) : null;
+          const sessionId = removal?.sessionId ?? SetSessionAccessContextRequestV1Schema.parse(actionInput).sessionId;
+          const change = removal?.subject.kind === 'account'
+            ? { kind: 'withdrawAccount' as const, accountId: removal.subject.accountId } : 'retainTeams';
+          // The access change is acknowledged. A failed statement update cannot undo it.
           await updateSessionShareStatement({ token: input.token, credentials: input.credentials,
-            serverHttpBaseUrl, sessionId, change: 'remove', subject }).catch(() => undefined);
+            serverHttpBaseUrl, sessionId, change, ...(signal ? { signal } : {}) }).catch(() => undefined);
         }
         return result;
       } catch (error) {

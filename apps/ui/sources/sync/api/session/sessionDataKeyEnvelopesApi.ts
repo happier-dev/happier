@@ -428,7 +428,7 @@ export async function prepareSessionDataKeyEnvelopesForScope(
         const chosenAccountId = options.reprepareRecipientAccountId;
         if (sessionKey && chosenAccountId !== undefined && !shareStatementAdmitsAudienceAccountV1(shareStatement, chosenAccountId)) {
             const subject = { kind: 'account', accountId: chosenAccountId } as const;
-            await updateSessionShareStatement({ scope: bound.authority.scope, sessionId: bound.sessionId, change: 'add', subject, isCurrent });
+            await updateSessionShareStatement({ scope: bound.authority.scope, sessionId: bound.sessionId, change: { kind: 'add', subject }, isCurrent });
             shareStatement = addRecipientsToShareStatementV1(shareStatement, [subject]) ?? undefined;
         }
         return await prepareCurrentSessionDataKeyEnvelopes({
