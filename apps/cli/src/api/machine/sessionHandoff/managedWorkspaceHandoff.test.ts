@@ -52,7 +52,7 @@ describe('managed workspace handoff through real source and target owners', () =
         const managedDirectory = directoryKind === 'managed' ? { v: 1 as const, kind: directoryKind } : undefined;
         const metadata = { machineId: 'source', path: sourcePath,
           ...(managedDirectory ? { sessionDirectoryV1: managedDirectory } : {}) };
-        let resumed: Readonly<{ sessionId: string; directory: string; directoryKind: string }> | undefined;
+        let resumed: Readonly<{ sessionId: string; directory: string; directoryKind: string; providerSessionId: string }> | undefined;
         let sourceStopped = false;
         // The peer transport reads from the source's real, on-disk export.
         const peer: HandoffPayloadTransport = {
@@ -104,12 +104,14 @@ describe('managed workspace handoff through real source and target owners', () =
           spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({
             awaitAgentSessionOpen: async ({ sessionId }) => {
               if (!resumed) throw new Error('Expected the Agent launch before observing its open');
-              return { status: 'opened', request: { kind: 'resume', sessionId, cwd: resumed.directory } };
+              return { status: 'opened', request: { kind: 'resume', sessionId, cwd: resumed.directory,
+                providerSessionId: resumed.providerSessionId } };
             },
             stopSession: async () => true,
             spawnSession: async options => {
               const sessionId = options.existingSessionId;
-              if (!sessionId) throw new Error('Expected to resume the same Session');
+              const providerSessionId = options.resume;
+              if (!sessionId || !providerSessionId) throw new Error('Expected to resume the same Session with imported Agent state');
               const { directory, directoryKind: launchDirectoryKind } = resolvePreparedSessionDirectory({
                 options, normalizedExistingSessionId: sessionId, existingSessionWorkspacePath: sourcePath,
                 ownerMetadata: { v: 1, workspace: { path: sourcePath,
@@ -120,7 +122,7 @@ describe('managed workspace handoff through real source and target owners', () =
                   existingSessionId: sessionId, directory,
                 })).toMatchObject({ ok: true, directory });
               }
-              resumed = { sessionId, directory, directoryKind: launchDirectoryKind ?? 'path' };
+              resumed = { sessionId, directory, directoryKind: launchDirectoryKind ?? 'path', providerSessionId };
               return { type: 'success', sessionId };
             },
           }),
