@@ -203,6 +203,9 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
       throw error;
     }
   };
+  // A display without a focus-free route refuses every background input, so the
+  // first proven refusal settles how this driver reaches its windows.
+  let windowDelivery: 'background' | 'foreground' = 'background';
   const performInput = async (target: ComputerTargetV1, captureId: string | null, operation: ComputerInputOperationV1,
     context?: Readonly<{ signal?: AbortSignal }>): Promise<ComputerDriverInputResult> => {
     if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known' };
@@ -229,8 +232,6 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
     if (observation) captureBinding = undefined;
     const nativeTarget = target.kind === 'display' ? { target: { kind: 'desktop', display_id: 'primary' } }
       : { pid: target.pid, window_id: target.windowId };
-    // Pinned desktop input is foreground-only; background delivery is a window capability.
-    const deliveryMode = target.kind === 'display' ? 'foreground' : 'background';
     let admitted = false;
     try {
       if (process.platform === 'darwin' || target.kind === 'display') {
@@ -293,12 +294,35 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
           break;
         }
       }
-      let result: NativeToolResult = { structuredContent: { effect: 'unverifiable' } };
-      for (const call of calls) {
-        admitted = true;
-        result = await native.call(call.name, operation.kind === 'move'
+      // Pinned desktop input is foreground-only; background delivery is a window capability.
+      const deliver = (call: typeof calls[number]) => {
+        const deliveryMode = target.kind === 'display' ? 'foreground' : windowDelivery;
+        return native.call(call.name, operation.kind === 'move'
           ? { ...call.args, ...(process.platform === 'darwin' ? { delivery_mode: deliveryMode } : {}) }
           : { ...nativeTarget, ...call.args, delivery_mode: deliveryMode });
+      };
+      let result: NativeToolResult = { structuredContent: { effect: 'unverifiable' } };
+      for (const call of calls) {
+        const first = !admitted;
+        admitted = true;
+        result = await deliver(call);
+        // On Linux this refusal is decided before any injection; other platforms can also report it after an attempt.
+        if (first && process.platform === 'linux' && target.kind === 'window' && windowDelivery === 'background' && result.structuredContent?.effect === 'refused'
+          && nativeRefusalCode(result) === 'background_unavailable') {
+          admitted = false;
+          windowDelivery = 'foreground';
+          let args = call.args;
+          if (operation.kind === 'click') {
+            // The refused click used up its capture; the same point needs a fresh one of the unmoved window.
+            const fresh = decodeCapture(await native.call('get_window_state', { ...nativeTarget, include_screenshot: true,
+              include_accessibility_tree: false, max_image_dimension: 0, full_output: true }), target);
+            if (JSON.stringify(fresh.geometry) !== JSON.stringify(observation?.geometry)) return { status: 'failed', code: 'stale_capture' };
+            args = { ...args, capture_id: fresh.captureId };
+          }
+          if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known' };
+          admitted = true;
+          result = await deliver({ ...call, args });
+        }
         if (result.isError || result.structuredContent?.effect === 'refused') break;
       }
       if (result.isError || result.structuredContent?.effect === 'refused') {

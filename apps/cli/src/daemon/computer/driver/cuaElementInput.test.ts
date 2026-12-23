@@ -14,6 +14,30 @@ describe('Cua snapshot element delivery', () => {
       expect(native.tools.filter(tool => tool.name === 'press_key')).toEqual([]);
     } finally { await driver.close(); }
   });
+  it('activates a window that has no focus-free input route, clicks the same point once and keeps typing there', async () => {
+    let captures = 0;
+    native.call.mockImplementation(async ({ name, arguments: args }) => {
+      if (name === 'get_window_state') {
+        const state = captureResult();
+        return args.display_only ? state : { ...state, structuredContent: { ...state.structuredContent, capture_id: `capture-${++captures}` } };
+      }
+      // Cua refuses before delivery and uses up the capture it was given.
+      if (args.delivery_mode === 'background') {
+        const refusal = backgroundTextRefusalResult();
+        return { ...refusal, structuredContent: { ...refusal.structuredContent, effect: 'refused' } };
+      }
+      return { structuredContent: { effect: 'unverifiable' } };
+    });
+    const driver = await createManagedComputerDriver({ displayId: ':73', executablePath: '/managed/cua-driver' });
+    try {
+      const capture = await driver.capture(target);
+      expect(await driver.input(target, capture.captureId, { kind: 'click', x: 10, y: 20 })).toEqual({ status: 'dispatched' });
+      expect(await driver.input(target, null, { kind: 'type', text: 'a' })).toEqual({ status: 'dispatched' });
+      const delivered = native.tools.filter(tool => tool.arguments.delivery_mode === 'foreground');
+      expect(delivered.map(tool => [tool.name, tool.arguments.capture_id, tool.arguments.x, tool.arguments.y]))
+        .toEqual([['click', 'capture-2', 10, 20], ['type_text', undefined, undefined, undefined]]);
+    } finally { await driver.close(); }
+  });
   it('refuses window hover instead of pretending the native overlay moved the app pointer', async () => {
     native.call.mockImplementation(async ({ name }) => name === 'get_window_state' ? captureResult()
       : { structuredContent: { effect: 'unverifiable' } });

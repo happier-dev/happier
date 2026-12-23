@@ -362,7 +362,7 @@ describe.skipIf(process.platform !== 'linux')('native input settlement and recov
     const driver = await createManagedComputerDriver({ displayId: ':73', executablePath: '/managed/cua-driver' });
     try {
       const capture = await driver.capture(target);
-      expect(await driver.input(target, capture.captureId, { kind: 'click', x: 1, y: 1 })).toEqual({ status: 'interrupted', completion: 'unknown' });
+      expect(await driver.input(target, capture.captureId, { kind: 'click', x: 1, y: 1 })).toEqual({ status: 'interrupted', completion: 'unknown', code: 'tool_error' });
       expect(await driver.input(target, capture.captureId, { kind: 'click', x: 1, y: 1 })).toEqual({ status: 'failed', code: 'driver_unavailable' });
     } finally { await driver.close(); }
   });
