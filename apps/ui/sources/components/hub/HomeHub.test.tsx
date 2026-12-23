@@ -948,17 +948,15 @@ describe('HomeHub', () => {
         expect(holdsText(hero!, 'section:start')).toBe(true);
     });
 
-    it('keeps the Home Look entry after selecting None and can reopen it to restore Planet', async () => {
+    it('keeps the Home look panel open after None, so Planet can be chosen again', async () => {
         const screen = await renderHome();
         await screen.pressByTestIdAsync('look-chip');
         await vi.waitFor(() => expect(screen.findByTestId('look-source:none')).toBeTruthy());
         await screen.pressByTestIdAsync('look-source:none');
         await act(async () => { await vi.waitFor(() => expect(storage.getState().settings.homeAtmosphere.source).toBe('none')); });
         expect(screen.findByTestId('home-hero')).toBeNull();
-        // Closing and reopening exercises the actual Home entry, without Customize.
-        if (screen.findByTestId('look-panel')) await screen.pressByTestIdAsync('look-chip');
-        expect(screen.findByTestId('look-chip')).toBeTruthy();
-        await screen.pressByTestIdAsync('look-chip');
+        // The chip moves into the header, and the panel stays open for the next choice.
+        expect(screen.findByTestId('look-panel')).toBeTruthy();
         await vi.waitFor(() => expect(screen.findByTestId('look-source:planet')).toBeTruthy());
         await screen.pressByTestIdAsync('look-source:planet');
         await act(async () => { await vi.waitFor(() => expect(storage.getState().settings.homeAtmosphere.source).toBe('planet')); });

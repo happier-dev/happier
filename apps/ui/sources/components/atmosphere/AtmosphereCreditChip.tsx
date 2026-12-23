@@ -253,12 +253,17 @@ export const AtmosphereTopChips = React.memo(function AtmosphereTopChips(
     lookTarget: LookTarget;
     /** In a nav row that already holds the page's top line (the phone tab shell), not floated over the art. */
     inline?: boolean;
+    /** Held by a page whose chip moves when the background changes, so the panel stays open. */
+    lookOpen?: boolean;
+    onLookOpenChange?: (open: boolean) => void;
   }>,
 ) {
   const { picture } = props;
   const slotRef = React.useRef<View | null>(null);
-  const [lookOpen, setLookOpen] = React.useState(false);
-  const openLook = React.useCallback(() => setLookOpen(true), []);
+  const [ownLookOpen, setOwnLookOpen] = React.useState(false);
+  const lookOpen = props.lookOpen ?? ownLookOpen;
+  const setLookOpen = props.onLookOpenChange ?? setOwnLookOpen;
+  const openLook = React.useCallback(() => setLookOpen(true), [setLookOpen]);
   const caption = useAtmosphereMoment('releaseCaption').on;
   const version = React.useMemo(readAppVersion, []);
   // Floated, the slot stands in the page's top corner and scrolls with the page, so it holds a phone's Side Chat

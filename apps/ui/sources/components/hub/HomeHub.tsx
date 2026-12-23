@@ -530,6 +530,8 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
         .map(section => section.instance.id), [layout.sections]);
     const topLevelIds = layout.order;
     const [customizeOpen, setCustomizeOpen] = React.useState(false);
+    // The Look chip stands over the art or in the header, as the background decides; its panel outlives that move.
+    const [lookOpen, setLookOpen] = React.useState(false);
     // Brief me (lab voice-moments B0/B1): the greeting turns into the brief, in place, while open.
     const [briefOpen, setBriefOpen] = React.useState(false);
     const phone = !useIsTablet();
@@ -844,7 +846,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     </> : null;
     const headerActions = (
         <View style={styles.headerActions}>
-            {!heroActive ? <LookChip target={HOME_LOOK_TARGET} /> : null}
+            {!heroActive ? <LookChip target={HOME_LOOK_TARGET} open={lookOpen} onOpenChange={setLookOpen} /> : null}
             {heroActive ? null : briefEntry}
             {customizeOpen ? null : <HubCustomizeButton onPress={openCustomize} />}
         </View>
@@ -927,13 +929,13 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
                         // The phone tab shell's line over the art, with Home's own chips in it (lab at2 homep).
                         <PhoneTabNavRowLine testID="home-hub-phone-nav-row" controls={(
                             <AtmosphereTopChips picture={atmosphere.source === 'picture' ? atmosphere.builtinPicture : null}
-                                lookTarget={HOME_LOOK_TARGET} inline />
+                                lookTarget={HOME_LOOK_TARGET} lookOpen={lookOpen} onLookOpenChange={setLookOpen} inline />
                         )} />
                     ) : (
                         <>
                             <PhonePageBackLine control={phoneBack} />
                             <AtmosphereTopChips picture={atmosphere.source === 'picture' ? atmosphere.builtinPicture : null}
-                                lookTarget={HOME_LOOK_TARGET} />
+                                lookTarget={HOME_LOOK_TARGET} lookOpen={lookOpen} onLookOpenChange={setLookOpen} />
                         </>
                     )}
                     <HomeHero title={title} titleAccessory={briefEntry} phone={phone} paneHeight={heroFrame.pane.height} frame={heroFrame}
