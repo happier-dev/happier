@@ -42,15 +42,12 @@ it('creates once through signed requester storage on a foreign Machine and refus
         assignments: { create: { machineId, admittedMachineInstallationId: installationId, admittedMachineRole: 'member' } } } });
     const accepted = await db.workflowRunInvocation.create({ data: { runId: run.id, sequence: 1n,
         memberOrdinal: 0n, lifecycle: 'completed', contentEnvelope: '{}' } });
-    const saved = await db.workflowRunInvocation.create({ data: { runId: run.id, sequence: 2n,
-        memberOrdinal: 1n, lifecycle: 'completed', contentEnvelope: '{}' } });
     const result = { runId: run.id, invocationRecordId: accepted.id, invocationAttempt: '0' };
-    const save = { runId: run.id, invocationRecordId: saved.id, invocationAttempt: '0' };
     const producer = projectWorkflowDiscussionProducerV1({ ...result, blockKind: 'action', lifecycle: 'completed',
         execution: { kind: 'action', actionId: 'machines.list' }, result: { checked: true } });
     if (!producer) throw new Error('fixture_producer_missing');
     const makePayload = (ordinal: number[]) => {
-        const source = { result: { ...result }, save: { ...save }, ordinal };
+        const source = { result: { ...result }, ordinal };
         const localId = deriveWorkflowCanvasDiscussionLocalIdV1(source);
         return { operation: 'discussion.canvas.create', publisherMachineId: machineId, runId: run.id,
             source, producer: { ...producer },
@@ -90,10 +87,6 @@ it('creates once through signed requester storage on a foreign Machine and refus
         wrongAttempt.producer.invocationAttempt = '1';
         const stale = await post(requester.id, wrongAttempt);
         expect(stale.json()).toMatchObject({ error: 'discussion_workflow_producer_mismatch' });
-        const wrongSave = makePayload([0, 2]);
-        wrongSave.source.save.invocationAttempt = '1';
-        const unsaved = await post(requester.id, wrongSave);
-        expect(unsaved.json()).toMatchObject({ error: 'discussion_workflow_producer_mismatch' });
         const refused = await post(outsider.id, makePayload([0, 2]));
         expect(refused.statusCode).toBe(401);
         expect(await db.discussionMessage.count({ where: { authorAccountId: requester.id } })).toBe(2);

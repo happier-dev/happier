@@ -14691,11 +14691,10 @@ zero-based position in the original loop inputs, including positions where an
 earlier item failed. The reference is unresolved when the selected item or
 producer has not completed.
 
-Catalog Workflows can declare `canvasDiscussionPublication: { result, save }`
-on a `discussion.create` Action. Both fields are authored producer references.
-`result` identifies the retained output being published, and `save` identifies
-the completed write for the Canvas revision. The executor carries those resolved
-references through Action admission and approval replay. An unresolved
+Catalog Workflows can declare `canvasDiscussionPublication: { result }` on a
+`discussion.create` Action. `result` is an authored producer reference to the
+retained output being published. The executor carries the resolved reference
+through Action admission and approval replay. An unresolved
 publication fails with `discussion_workflow_producer_mismatch`.
 
 The CLI publisher [`generateBundledPluginEntries.ts`](../apps/cli/scripts/build-owned/generateBundledPluginEntries.ts) owns bundled semantic/catalog/daemon projections. Its build-owned [`uiDeclarations.mjs`](../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs) projects the semantic declarations for app-bundled UI. The UI publisher [`generateBundledPluginUiArtifacts.mjs`](../apps/ui/scripts/generateBundledPluginUiArtifacts.mjs) emits their discovery index beside the app-preseed byte inventory and exact per-plugin declaration modules. In development source, the index retains UI descriptors, referenced navigation copy, Account Action/Resource presentation, value-free Saved Secret source declarations, compiler graphs and Collection reader references. Installed bundled-first-party rows reuse the app-bundled declaration at the same plugin/version coordinate for source discovery; Machine census reports remain free of live manifests and this presentation does not grant execution. Full manifests, schemas and remaining copy load on plugin demand. Availability owns acquisition and rechecks current Account policy after loading; presentation manifests cannot authorize execution. Source preparation and retention follow those module references through the same inventory owner. Installed external releases retain their existing Availability path. Loaded-runtime latency and recovery remain separate validation. Finding a digest in the byte inventory does not admit a declaration, and no compiled custody hash joins the two. Change their inputs or producer, never an emitted projection; do not add handwritten Agent/Provider lists beside generated facts.

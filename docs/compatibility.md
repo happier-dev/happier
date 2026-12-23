@@ -20385,10 +20385,10 @@ together. Stored proposal messages retain their existing envelope.
 The authored producer-reference scope adds the closed `item` arm
 `{ kind: 'item', loopBlockId, index }`, with the existing Workflow value
 expression for `index`. The catalog Action leaf adds the optional
-`canvasDiscussionPublication` field with two authored producer references.
+`canvasDiscussionPublication` field with one authored producer reference.
 Definitions and accepted snapshots that omit these fields retain their existing
 shape. The admitted Action's optional `canvasDiscussionCreation` field retains
-the resolved result and save for replay through the installed-source signed
+the resolved result for replay through the installed-source signed
 Workflow storage executor. Strict readers from earlier development builds
 reject the new syntax. Update Protocol, SDK declarations, the catalog publisher
 and execution readers together.

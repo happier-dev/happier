@@ -81,10 +81,8 @@ export const WorkflowAcceptedInvocationAddressV1Schema = z.strictObject({
 });
 export const WorkflowCanvasDiscussionSourceV1Schema = z.strictObject({
   result: WorkflowAcceptedInvocationAddressV1Schema,
-  save: WorkflowAcceptedInvocationAddressV1Schema,
   ordinal: z.array(z.number().check(z.int(), z.nonnegative())).check(z.minLength(1)),
-}).check(z.refine(value => value.result.runId === value.save.runId,
-  'The accepted note and its committed save must belong to the same Workflow Run'));
+});
 export type WorkflowCanvasDiscussionSourceV1 = z.infer<typeof WorkflowCanvasDiscussionSourceV1Schema>;
 
 /** The sealed Action correspondence retains the admitted result for later consent. */

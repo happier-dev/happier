@@ -40,7 +40,7 @@ const itemField = (...path: string[]) => ({ kind: 'item' as const, field: 'value
 const publishJudgeNotes = (
     id: string,
     items: ReturnType<typeof result> | ReturnType<typeof itemField>,
-    canvasDiscussionPublication: { result: ReturnType<typeof result>['producer']; save: ReturnType<typeof result>['producer'] },
+    canvasDiscussionPublication: { result: ReturnType<typeof result>['producer'] },
     notePath: string[] = [],
 ) => ({
     kind: 'loop', id, name: 'Publish the Judge’s notes',
@@ -213,9 +213,6 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                 repetition: { kind: 'items', items: acceptedReviews, execution: 'parallel', failurePolicy: 'fail_stop' },
                 body: [publishJudgeNotes(publishVariantNotesBlockId, itemField('notes'), {
                     result: result('summary', [], { kind: 'outer', levels: 2 }).producer,
-                    save: result(saveVariantBlockId, [], {
-                        kind: 'item', loopBlockId: variantsBlockId, index: itemField('variantIndex'),
-                    }).producer,
                 }, ['note'])],
             },
         ],
@@ -341,7 +338,6 @@ export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
                     {
                         ...publishJudgeNotes(publishRoundNotesBlockId, acceptedImprovementNotes, {
                             result: result(DESIGN_PANEL_KEEP_BEST_ID, [], { kind: 'outer', levels: 1 }).producer,
-                            save: result(DESIGN_PANEL_KEEP_BEST_ID, [], { kind: 'outer', levels: 1 }).producer,
                         }),
                         onlyWhen: { kind: 'exists', value: acceptedImprovementNotes },
                     },

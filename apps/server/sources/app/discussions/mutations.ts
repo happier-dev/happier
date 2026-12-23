@@ -324,20 +324,19 @@ export async function createDiscussionInTx(
             const custody = input.workflowCanvasCreation;
             const identity = parsedProducer.data;
             if (!custody) return discussionFailure('discussion_workflow_custody_missing');
-            const { result, save } = custody.source;
+            const { result } = custody.source;
             if (runtime || request.anchor?.kind !== 'canvas' || request.firstMessage.replyTarget?.kind !== 'canvas_node'
                 || identity.outcome !== 'answer' || identity.execution.kind === 'not_started'
                 || identity.runId !== result.runId || identity.invocationRecordId !== result.invocationRecordId
                 || identity.invocationAttempt !== result.invocationAttempt) {
                 return discussionFailure('discussion_workflow_producer_mismatch');
             }
-            const rows = await tx.workflowRunInvocation.findMany({ where: {
-                id: { in: [result.invocationRecordId, save.invocationRecordId] },
+            const row = await tx.workflowRunInvocation.findFirst({ where: {
+                id: result.invocationRecordId,
                 runId: identity.runId,
                 run: { accountId: input.actorAccountId, workflowAcceptedSnapshotEnvelope: { not: null } },
-            }, select: { id: true, attempt: true, lifecycle: true } });
-            if (![result, save].every(address => rows.some(row => row.id === address.invocationRecordId
-                && row.attempt.toString() === address.invocationAttempt && row.lifecycle === 'completed'))) {
+            }, select: { attempt: true, lifecycle: true } });
+            if (row?.attempt.toString() !== result.invocationAttempt || row.lifecycle !== 'completed') {
                 return discussionFailure('discussion_workflow_producer_mismatch');
             }
             const localId = deriveWorkflowCanvasDiscussionLocalIdV1(custody.source);

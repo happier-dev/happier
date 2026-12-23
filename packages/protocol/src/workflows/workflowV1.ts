@@ -514,7 +514,6 @@ export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
   input: z._default(z.record(z.string().check(z.minLength(1)), WorkflowActionFieldBindingV1Schema), {}),
   canvasDiscussionPublication: z.optional(z.strictObject({
     result: WorkflowAuthoredProducerRefSchema,
-    save: WorkflowAuthoredProducerRefSchema,
   })),
   timeoutMs: z.optional(z.number().check(z.int(), z.positive(), z.int())),
   pauseForReview: z.optional(z.boolean()),

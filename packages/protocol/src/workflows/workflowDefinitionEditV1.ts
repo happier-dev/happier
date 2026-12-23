@@ -528,7 +528,7 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
     case 'action': return {
       ...block, ...guarded, ...failure, ...execution,
       ...(block.canvasDiscussionPublication ? { canvasDiscussionPublication: {
-        result: producer(block.canvasDiscussionPublication.result), save: producer(block.canvasDiscussionPublication.save),
+        result: producer(block.canvasDiscussionPublication.result),
       } } : {}),
       input: Object.fromEntries(Object.entries(block.input).map(([key, value]) => [key,
         mapWorkflowActionFieldReferencesV1(value, (item) => item.kind === 'origin_session_id' ? item : reference(item))])),
