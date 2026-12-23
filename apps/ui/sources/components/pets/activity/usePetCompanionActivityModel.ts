@@ -6,6 +6,8 @@ import { useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAcc
 import { buildSharedActivityProjection } from '@/activity/delivery/sharedActivityProjection';
 import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { useLocalSetting } from '@/sync/domains/state/storage';
+import { useFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useDesktopHostRoleAvailability } from '@/utils/platform/desktopHost';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -18,6 +20,8 @@ export function usePetCompanionActivityModel(input?: Readonly<{
     insideApp?: boolean;
 }>): PetCompanionActivityModel {
     const insideApp = input?.insideApp === true;
+    const viewedSession = useFocusedSessionAddress();
+    const viewedSessionKey = insideApp && viewedSession ? sessionAddressKey(viewedSession) : null;
     const source = useActivityAttentionSummarySource();
     const isSessionVisible = useSessionRecordingVisibility();
     const resolveAccountSettings = useExactHomeAccountSettings(source.audienceScopes);
@@ -43,9 +47,10 @@ export function usePetCompanionActivityModel(input?: Readonly<{
         const next = buildPetCompanionActivityModel({
             projection: suppressTray ? { ...projection, tray: [] } : projection,
             dismissedTrayItemKeys: input?.dismissedTrayItemKeys,
+            viewedSessionKey,
         });
         const retained = retainDeep(previousModelRef.current, next);
         previousModelRef.current = retained;
         return retained;
-    }, [projection, suppressTray, input?.dismissedTrayItemKeys]);
+    }, [projection, suppressTray, input?.dismissedTrayItemKeys, viewedSessionKey]);
 }

@@ -243,6 +243,7 @@ function NativePetCompanionLayer({
                         ]}
                     >
                         <PetCompanionActivityTray
+                            insideApp
                             items={activity.trayItems}
                             open
                             onOpenItem={handleOpenTrayItem}

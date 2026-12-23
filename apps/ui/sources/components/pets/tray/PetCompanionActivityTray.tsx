@@ -5,6 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import type { PetCompanionTrayItem } from '@/components/pets/activity';
 import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
+import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -69,6 +70,8 @@ export type PetCompanionActivityTrayProps = Readonly<{
     onQuickReply: (item: PetCompanionTrayItem, message: string) => void | Promise<void>;
     onInteractionLayoutChange?: () => void;
     externalActiveItemId?: string | null;
+    /** The tray floats over an app page (not in the desktop overlay's own window), so its bubbles take the floating surface. */
+    insideApp?: boolean;
     style?: StyleProp<ViewStyle>;
 }>;
 
@@ -88,6 +91,7 @@ function resolveStatusColor(activity: PetCompanionTrayItem['activity'], theme: R
 function PetCompanionActivityTrayItemCard(props: Readonly<{
     item: PetCompanionTrayItem;
     active: boolean;
+    insideApp: boolean;
     replyOpen: boolean;
     onActiveChange: (item: PetCompanionTrayItem, active: boolean) => void;
     onReplyOpenChange: (item: PetCompanionTrayItem, open: boolean) => void;
@@ -101,7 +105,7 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
     const statusLabel = resolveStatusLabel(props.item.activity);
     const statusColor = resolveStatusColor(props.item.activity, theme);
     const statusIcon = resolveStatusIcon(props.item.activity);
-    const bubbleTheme = theme.colors.desktopPetOverlay?.bubble ?? {
+    const overlayBubble = theme.colors.desktopPetOverlay?.bubble ?? {
         background: theme.colors.surface.base,
         backgroundPressed: theme.colors.surface.pressed,
         text: theme.colors.text.primary,
@@ -109,6 +113,8 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
         controlBackground: theme.colors.surface.base,
         controlBackgroundPressed: theme.colors.surface.pressed,
     };
+    const floatingFill = theme.colors.edge.floatingFill;
+    const bubbleTheme = props.insideApp ? { ...overlayBubble, background: floatingFill, controlBackground: floatingFill } : overlayBubble;
     const primaryButtonTheme = theme.colors.button.primary;
     const writingDirection = I18nManager.isRTL ? 'rtl' : 'ltr';
     const replyOpen = props.replyOpen;
@@ -152,31 +158,12 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
     }, [handleSend]);
 
     return (
-        <Pressable
+        // Opening the Session, dismissing and replying are controls beside each other: a button never holds another.
+        <View
             {...noDragProps}
             {...trayItemDragProps}
-            testID={`desktop-pet-overlay-tray-item-${safeSessionId}`}
-            data-pet-collapsed={active ? 'false' : 'true'}
-            data-pet-reply-expanded={replyOpen ? 'true' : 'false'}
-            accessibilityRole="button"
-            accessibilityLabel={props.item.accessibilityContext
-                ? `${statusLabel}: ${props.item.title}, ${props.item.accessibilityContext}`
-                : `${statusLabel}: ${props.item.title}`}
-            onHoverIn={() => props.onActiveChange(props.item, true)}
-            onHoverOut={() => props.onActiveChange(props.item, false)}
-            onFocus={() => props.onActiveChange(props.item, true)}
-            onBlur={() => props.onActiveChange(props.item, false)}
-            onPress={() => {
-                void props.onOpen(props.item);
-            }}
-            style={({ pressed }) => [
-                styles.item,
-                replyOpen ? styles.itemReplyOpen : null,
-                {
-                    background: pressed ? bubbleTheme.backgroundPressed : bubbleTheme.background,
-                    backgroundColor: pressed ? bubbleTheme.backgroundPressed : bubbleTheme.background,
-                },
-            ]}
+            testID={`desktop-pet-overlay-tray-card-${safeSessionId}`}
+            style={styles.card}
         >
             <View
                 pointerEvents="none"
@@ -186,15 +173,57 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
                     backgroundFillStyle,
                 ]}
             />
-            <View
+            <Pressable
                 {...noDragProps}
-                testID={`desktop-pet-overlay-tray-status-${safeSessionId}`}
-                data-pet-status-icon={statusIcon}
-                accessibilityLabel={statusLabel}
-                style={styles.statusBadge}
+                testID={`desktop-pet-overlay-tray-item-${safeSessionId}`}
+                data-pet-collapsed={active ? 'false' : 'true'}
+                data-pet-reply-expanded={replyOpen ? 'true' : 'false'}
+                accessibilityRole="button"
+                accessibilityLabel={props.item.accessibilityContext
+                    ? `${statusLabel}: ${props.item.title}, ${props.item.accessibilityContext}`
+                    : `${statusLabel}: ${props.item.title}`}
+                onHoverIn={() => props.onActiveChange(props.item, true)}
+                onHoverOut={() => props.onActiveChange(props.item, false)}
+                onFocus={() => props.onActiveChange(props.item, true)}
+                onBlur={() => props.onActiveChange(props.item, false)}
+                onPress={() => {
+                    void props.onOpen(props.item);
+                }}
+                style={({ pressed }) => [
+                    styles.item,
+                    pressed ? { backgroundColor: bubbleTheme.backgroundPressed } : null,
+                ]}
             >
-                <Icon name={statusIcon} size={14} color={statusColor} />
-            </View>
+                <View style={styles.copy}>
+                    <Text
+                        numberOfLines={1}
+                        style={[styles.title, { color: bubbleTheme.text, writingDirection }]}
+                    >
+                        {props.item.title}
+                    </Text>
+                    {props.item.subtitle ? (
+                        <Text
+                            testID={`desktop-pet-overlay-tray-subtitle-${safeSessionId}`}
+                            numberOfLines={replyOpen ? 2 : 1}
+                            style={[
+                                styles.subtitle,
+                                { color: bubbleTheme.textSecondary, writingDirection },
+                            ]}
+                        >
+                            {props.item.subtitle}
+                        </Text>
+                    ) : null}
+                </View>
+                <View
+                    {...noDragProps}
+                    testID={`desktop-pet-overlay-tray-status-${safeSessionId}`}
+                    data-pet-status-icon={statusIcon}
+                    accessibilityLabel={statusLabel}
+                    style={styles.statusBadge}
+                >
+                    <Icon name={statusIcon} size={14} color={statusColor} />
+                </View>
+            </Pressable>
             <Pressable
                 {...noDragProps}
                 {...webStopPropagationProps}
@@ -204,6 +233,8 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
                 accessibilityLabel={t('settingsPets.overlayDismissAction')}
                 onHoverIn={() => props.onActiveChange(props.item, true)}
                 onHoverOut={() => props.onActiveChange(props.item, false)}
+                onFocus={() => props.onActiveChange(props.item, true)}
+                onBlur={() => props.onActiveChange(props.item, false)}
                 onPressIn={stopEventPropagation}
                 onStartShouldSetResponder={claimResponder}
                 onPress={(event) => {
@@ -224,26 +255,6 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
             >
                 <Icon name="x" size={14} color={bubbleTheme.textSecondary} />
             </Pressable>
-            <View style={styles.copy}>
-                <Text
-                    numberOfLines={1}
-                    style={[styles.title, { color: bubbleTheme.text, writingDirection }]}
-                >
-                    {props.item.title}
-                </Text>
-                {props.item.subtitle ? (
-                    <Text
-                        testID={`desktop-pet-overlay-tray-subtitle-${safeSessionId}`}
-                        numberOfLines={replyOpen ? 2 : 1}
-                        style={[
-                            styles.subtitle,
-                            { color: bubbleTheme.textSecondary, writingDirection },
-                        ]}
-                    >
-                        {props.item.subtitle}
-                    </Text>
-                ) : null}
-            </View>
             <Pressable
                 {...noDragProps}
                 {...webStopPropagationProps}
@@ -253,6 +264,8 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
                 accessibilityLabel={t('settingsPets.overlayReplyAction')}
                 onHoverIn={() => props.onActiveChange(props.item, true)}
                 onHoverOut={() => props.onActiveChange(props.item, false)}
+                onFocus={() => props.onActiveChange(props.item, true)}
+                onBlur={() => props.onActiveChange(props.item, false)}
                 onPressIn={stopEventPropagation}
                 onStartShouldSetResponder={claimResponder}
                 onPress={(event) => {
@@ -370,7 +383,8 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
                     </Pressable>
                 ) : null}
             </View>
-        </Pressable>
+            {props.insideApp ? <SurfaceRim role="floating" radius={14} border="modal" /> : null}
+        </View>
     );
 }
 
@@ -451,6 +465,7 @@ export function PetCompanionActivityTray(props: PetCompanionActivityTrayProps): 
                         key={item.id}
                         item={item}
                         active={activeItemId === item.id || props.externalActiveItemId === item.id}
+                        insideApp={props.insideApp === true}
                         replyOpen={replyItemId === item.id}
                         onActiveChange={handleActiveChange}
                         onReplyOpenChange={handleReplyOpenChange}

@@ -9,7 +9,7 @@ export function buildPetCompanionActivityModel(input: BuildPetCompanionActivityM
         state: input.projection.activity,
         address: primary?.address ?? null,
         sessionId: primary?.sessionId ?? null,
-        trayItems: input.projection.tray.filter(entry => !dismissed.has(entry.dismissKey))
+        trayItems: input.projection.tray.filter(entry => !dismissed.has(entry.dismissKey) && entry.id !== input.viewedSessionKey)
             .map(entry => ({ ...entry, actions: { open: true, dismiss: true, quickReply: true } })),
     };
 }

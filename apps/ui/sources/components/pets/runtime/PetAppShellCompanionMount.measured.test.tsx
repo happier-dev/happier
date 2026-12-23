@@ -17,6 +17,7 @@ import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { ComposerKeyboardScaffold } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardScaffold.web';
 import {
     SessionCockpitChromeRegistryProvider,
+    useSessionCockpitBottomChromeHeightSetter,
     useSessionCockpitTranscriptBottomClearance,
     useSessionCockpitPageFloatingCover,
     useSessionCockpitPetRect,
@@ -348,6 +349,29 @@ describe('PetAppShellCompanionMount', () => {
         try {
             expect(narrow.pet().y + narrow.pet().height).toBeCloseTo(700, 3);
         } finally { await narrow.screen.unmount(); }
+    });
+
+    it("stands above a phone's bottom bar and its New button, and the page keeps room up to the pet", async () => {
+        host.os = 'web';
+        host.width = 390;
+        host.height = 844;
+        vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: 390, innerHeight: 844 }));
+        function BottomBar(props: Readonly<{ height: number }>) {
+            const setHeight = useSessionCockpitBottomChromeHeightSetter();
+            React.useLayoutEffect(() => { setHeight(props.height); }, [props.height, setHeight]);
+            return null;
+        }
+        const scene = (height: number) => <SessionCockpitChromeRegistryProvider>
+            <BottomBar height={height} /><WebPetMount /><PetRectProbe /><PageCoverProbe />
+        </SessionCockpitChromeRegistryProvider>;
+        const screen = await renderScreen(scene(60));
+        try {
+            const pet = readRect(screen)!;
+            expect(pet.y + pet.height).toBeCloseTo(844 - 60, 3);
+            expect(screen.findByTestId('measured-page-cover')!.props.accessibilityValue.now).toBe(Math.round(844 - pet.y));
+            await screen.update(scene(0));
+            expect(readRect(screen)!.y + readRect(screen)!.height).toBeCloseTo(844 - 24, 3);
+        } finally { await screen.unmount(); }
     });
 
     it('stays off a long draft that an open keyboard lifts', async () => {

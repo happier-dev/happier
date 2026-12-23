@@ -39,10 +39,13 @@ import {
     useReportSessionCockpitPageFloatingCover,
     useReportSessionCockpitPetRect,
     useReportSessionCockpitTranscriptBottomClearance,
+    useSessionCockpitBottomChromeHeight,
     useSessionCockpitComposerRects,
 } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { APP_SHELL_PET_MARGIN, resolvePetAppShellRest, type PetDragOffset } from './petAppShellRest';
 
+const PET_TRAY_GAP_ABOVE = 18;
+const PET_TRAY_GAP_BESIDE = 8;
 const APP_SHELL_DEFAULT_METRICS = resolvePetCompanionOverlayMetrics(1);
 const APP_SHELL_PET_WEB_Z_INDEX = 90_000;
 const APP_SHELL_PET_WEB_POSITION = ('fixed' as unknown) as ViewStyle['position'];
@@ -65,7 +68,7 @@ function clampDragOffset(offset: PetDragOffset, metrics: PetCompanionOverlayMetr
     };
 }
 
-function useAppShellPetDrag(hasTrayItems: boolean): {
+function useAppShellPetDrag(trayHeight: number | null): {
     /** Where the pet is drawn: under the pointer while dragged, otherwise its rest. */
     offset: PetDragOffset;
     /** Where the pet rests, clear of the composers on screen. */
@@ -73,6 +76,11 @@ function useAppShellPetDrag(hasTrayItems: boolean): {
     /** The person has not moved the pet from its corner. */
     inCorner: boolean;
     viewport: Readonly<{ width: number; height: number }>;
+    phone: boolean;
+    /** On a phone the tray stands beside the pet in its corner, in the band the pet already keeps free of text. */
+    trayBesideWidth: number | null;
+    /** How far up the drawn pet and its tray reach from where the pet stands. */
+    reachPx: number;
     width: number;
     height: number;
     metrics: PetCompanionOverlayMetrics;
@@ -92,15 +100,24 @@ function useAppShellPetDrag(hasTrayItems: boolean): {
     const dimensions = useWindowDimensions();
     // The shared pointer owner already uses client coordinates from this viewport.
     const viewport = React.useMemo(readViewportSize, [dimensions.width, dimensions.height]);
-    const width = hasTrayItems ? Math.max(PET_COMPANION_ACTIVITY_TRAY_WIDTH, metrics.spriteWidth) : metrics.spriteWidth;
-    const height = hasTrayItems ? PET_COMPANION_ACTIVITY_TRAY_MAX_HEIGHT + metrics.spriteHeight + 18 : metrics.spriteHeight;
+    const phone = isMobileLayoutWidth(viewport.width);
+    const inCorner = settledOffset.x === 0 && settledOffset.y === 0;
+    const hasTrayItems = trayHeight !== null;
+    const trayBesideWidth = hasTrayItems && phone && inCorner ? Math.min(PET_COMPANION_ACTIVITY_TRAY_WIDTH,
+        viewport.width - APP_SHELL_PET_MARGIN * 2 - metrics.spriteWidth - PET_TRAY_GAP_BESIDE) : null;
+    const above = hasTrayItems && trayBesideWidth === null;
+    const width = trayBesideWidth !== null ? metrics.spriteWidth + PET_TRAY_GAP_BESIDE + trayBesideWidth
+        : above ? Math.max(PET_COMPANION_ACTIVITY_TRAY_WIDTH, metrics.spriteWidth) : metrics.spriteWidth;
+    const height = above ? PET_COMPANION_ACTIVITY_TRAY_MAX_HEIGHT + metrics.spriteHeight + PET_TRAY_GAP_ABOVE : metrics.spriteHeight;
+    const reachPx = above ? metrics.spriteHeight + PET_TRAY_GAP_ABOVE + trayHeight : Math.max(metrics.spriteHeight, trayHeight ?? 0);
     const composerRects = useSessionCockpitComposerRects();
+    const bottomBarHeight = useSessionCockpitBottomChromeHeight();
     const composerMaxWidth = useLayoutMaxWidth('conversation');
     const keyboardHeight = useKeyboardHeight();
     const rest = React.useMemo(() => resolvePetAppShellRest({
-        viewport, offset: settledOffset, composerRects, composerMaxWidth, keyboardHeight,
+        viewport, offset: settledOffset, composerRects, bottomBarHeight, composerMaxWidth, keyboardHeight, companionReachPx: reachPx,
         sprite: { width: metrics.spriteWidth, height: metrics.spriteHeight }, companion: { width, height },
-    }), [composerMaxWidth, composerRects, height, keyboardHeight, metrics, settledOffset, viewport, width]);
+    }), [bottomBarHeight, composerMaxWidth, composerRects, height, keyboardHeight, metrics, reachPx, settledOffset, viewport, width]);
     // A drag starts from where the pet is seen, which a composer may have moved off the place it was left in.
     const startRef = React.useRef({ settledOffset, shown: rest.offset });
     startRef.current = { settledOffset, shown: rest.offset };
@@ -122,8 +139,11 @@ function useAppShellPetDrag(hasTrayItems: boolean): {
     return {
         offset: offset === settledOffset ? rest.offset : offset,
         rest,
-        inCorner: settledOffset.x === 0 && settledOffset.y === 0,
+        inCorner,
         viewport,
+        phone,
+        trayBesideWidth,
+        reachPx,
         width,
         height,
         metrics,
@@ -152,14 +172,15 @@ function PetAppShellCompanionRuntime({
     const activity = usePetCompanionActivityModel({ dismissedTrayItemKeys, insideApp: true });
     const spritesheet = usePetSpritesheetSourceResult(selectedPetPackage.source, DEFAULT_BUILT_IN_PET_ID);
     const hasTrayItems = activity.trayItems.length > 0;
-    const drag = useAppShellPetDrag(hasTrayItems);
+    const [trayHeight, setTrayHeight] = React.useState(0);
+    const drag = useAppShellPetDrag(hasTrayItems ? trayHeight : null);
     // The companion's ambient motion exists only for a user who is looking at it. The native mount
     // already resolved both facts; without them here the web/desktop pet ran its frame ticker and
     // its ambient action chain through an OS reduced-motion preference and behind a hidden tab.
     const reducedMotion = useReducedMotionPreference();
     const hostActivelyViewed = useHostActivelyViewed();
     const actionExecutor = React.useMemo(() => createDefaultActionExecutor(), []);
-    const { viewport, width, height, rest } = drag;
+    const { viewport, phone, trayBesideWidth, reachPx, width, height, rest } = drag;
     const reportPetRect = useReportSessionCockpitPetRect(true);
     const [measuredSize, setMeasuredSize] = React.useState<Readonly<{ width: number; height: number }> | null>(null);
     const measuredWidth = measuredSize?.width ?? width;
@@ -173,19 +194,18 @@ function PetAppShellCompanionRuntime({
     }, [rest, measuredHeight, measuredWidth, reportPetRect, viewport.height, viewport.width]);
     // On a phone-width page the pet resting in its corner covers the end of the page beneath it, so the page keeps room
     // up to the pet's top, as it does for the docked New session card; a pet the person moved reserves nothing.
-    const phone = isMobileLayoutWidth(viewport.width);
     const reportPageCover = useReportSessionCockpitPageFloatingCover(phone);
     React.useEffect(() => {
-        reportPageCover(drag.inCorner ? APP_SHELL_PET_MARGIN + drag.metrics.spriteHeight - rest.offset.y : 0);
-    }, [drag.inCorner, drag.metrics.spriteHeight, reportPageCover, rest]);
+        reportPageCover(drag.inCorner ? APP_SHELL_PET_MARGIN + reachPx - rest.offset.y : 0);
+    }, [drag.inCorner, reachPx, reportPageCover, rest]);
     // Standing on a composer instead, it covers the transcript's last row: the transcript keeps that much room after
     // it, which moves no row. A phone's composer always reaches the pet, so there the room is the pet's own height from
     // the start and stays: a Session that opens rests its last row clear of the pet, before the composer is measured,
     // and moving the pet away shifts nothing under the reader.
     const reportTranscriptClearance = useReportSessionCockpitTranscriptBottomClearance(true);
     React.useEffect(() => {
-        reportTranscriptClearance(phone ? drag.metrics.spriteHeight : drag.inCorner ? rest.aboveComposerPx : 0);
-    }, [drag.inCorner, drag.metrics.spriteHeight, phone, reportTranscriptClearance, rest]);
+        reportTranscriptClearance(phone ? (drag.inCorner ? reachPx : drag.metrics.spriteHeight) : drag.inCorner ? rest.aboveComposerPx : 0);
+    }, [drag.inCorner, drag.metrics.spriteHeight, phone, reachPx, reportTranscriptClearance, rest]);
     const handleOpenTrayItem = React.useCallback(async (item: PetCompanionTrayItem) => {
         await actionExecutor.execute(
             'session.open',
@@ -253,17 +273,23 @@ function PetAppShellCompanionRuntime({
                 shouldSuppressPress={drag.shouldSuppressPress}
             />
             {hasTrayItems ? (
-                <PetCompanionActivityTray
-                    items={activity.trayItems}
-                    open
-                    onOpenItem={handleOpenTrayItem}
-                    onDismissItem={dismissTrayItem}
-                    onQuickReply={handleQuickReply}
-                    style={[
-                        styles.tray,
-                        { bottom: drag.metrics.spriteHeight + 18 },
-                    ]}
-                />
+                <View
+                    pointerEvents="box-none"
+                    onLayout={(event) => { setTrayHeight(event.nativeEvent.layout.height); }}
+                    style={[styles.tray, trayBesideWidth === null
+                        ? { bottom: drag.metrics.spriteHeight + PET_TRAY_GAP_ABOVE }
+                        : { bottom: 0, right: drag.metrics.spriteWidth + PET_TRAY_GAP_BESIDE }]}
+                >
+                    <PetCompanionActivityTray
+                        insideApp
+                        items={activity.trayItems}
+                        open
+                        onOpenItem={handleOpenTrayItem}
+                        onDismissItem={dismissTrayItem}
+                        onQuickReply={handleQuickReply}
+                        style={trayBesideWidth === null ? undefined : { width: trayBesideWidth }}
+                    />
+                </View>
             ) : null}
         </View>
     );

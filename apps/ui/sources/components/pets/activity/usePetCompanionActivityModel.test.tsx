@@ -15,6 +15,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 import { usePetCompanionActivityModel } from './usePetCompanionActivityModel';
+import { clearFocusedSessionId, setFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 
 vi.mock('socket.io-client', async original =>
@@ -119,6 +120,33 @@ describe('usePetCompanionActivityModel', () => {
             expect(hook.getCurrent().trayItems.map(item => item.sessionId).sort()).toEqual(['private-pet', 'public-pet']);
             await hook.unmount();
         } finally { storage.setState(previousState, true); }
+    });
+
+    it('leaves out of the in-app bubble the Session the person is looking at, and names it again after', async () => {
+        const previousState = storage.getState();
+        const sessions = ['open-session', 'other-session'].map(id => createSessionFixture({ id, encryptionMode: 'plain',
+            active: true, activeAt: 4_000, thinking: true, thinkingAt: 4_000,
+            metadata: { path: '/repo', host: 'host', name: id },
+        }));
+        try {
+            storage.setState({ isDataReady: true, sessions: Object.fromEntries(sessions.map(session => [session.id, session])),
+                ...buildSessionListProjection(sessions), sessionMessages: {},
+            });
+            setFocusedSessionId('open-session', serverId);
+            const hook = await renderHook(() => ({ app: usePetCompanionActivityModel({ insideApp: true }), overlay: usePetCompanionActivityModel() }), {
+                wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled={false}>{children}</ActivityPersonalSessionMembershipProvider>,
+                flushOptions: { cycles: 1, turns: 4 },
+            });
+            const named = (model: { trayItems: readonly { sessionId: string }[] }) => model.trayItems.map(item => item.sessionId).sort();
+            expect(named(hook.getCurrent().app)).toEqual(['other-session']);
+            // The desktop overlay is its own window over other apps: it keeps naming every Session.
+            expect(named(hook.getCurrent().overlay)).toEqual(['open-session', 'other-session']);
+            expect(hook.getCurrent().app.state).toBe('working');
+            await act(async () => { clearFocusedSessionId('open-session', serverId); });
+            await flushHookEffects();
+            expect(named(hook.getCurrent().app)).toEqual(['open-session', 'other-session']);
+            await hook.unmount();
+        } finally { clearFocusedSessionId('open-session', serverId); storage.setState(previousState, true); }
     });
 
     it.each([false, true])('honors Home-restricted pet delivery with a permitted control (permitted=%s)', async permitted => {
