@@ -3,6 +3,7 @@ import { projectLaunchProfileAuthoringPreferencesV1, type LaunchProfileEditorSet
 import { areSessionCapabilitySelectionsEquivalentV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
 import { writeSetupConfiguration } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
 
 type PresetEngineOptions = Partial<Pick<NewSessionDraft, 'acpSessionModeId' | 'sessionConfigOptionOverrides'>>;
@@ -17,6 +18,27 @@ function projectPresetConfiguration(draft: PresetEngineOptions, current: LaunchP
     const overrides = { ...kept?.overrides, ...Object.fromEntries(chosen) };
     return writeSetupConfiguration(current, { acpSessionModeId: modeId,
         sessionConfigOptionOverrides: { v: 1, updatedAt: Date.now(), overrides } }, Date.now());
+}
+
+type AuthoredSetup = Readonly<Partial<Pick<NewSessionDraft, 'agentTarget' | 'modelSelection' | 'permissionMode' | 'permissionModeExplicit'
+    | 'approvalProfileId' | 'capabilitySelection' | 'checkoutCreationDraft' | 'managedMachineSelection' | 'placementExplicit'
+    | 'selectedMachineId' | 'selectedPath'>>> & PresetEngineOptions;
+
+/** Everything authored in the draft came along when it was opened: nobody edited its Preset. */
+export function isDraftSetupAsOpened(draft: AuthoredSetup, opened: NewSessionDraft['openedSetup']): boolean {
+    if (!opened) return false;
+    const agentKey = (target: NewSessionDraft['agentTarget']) => target ? buildBackendTargetKeyV2(target) : null;
+    return (!draft.agentTarget || agentKey(draft.agentTarget) === agentKey(opened.agentTarget))
+        && (draft.modelSelection === undefined || sameStrictJsonValue(draft.modelSelection, opened.modelSelection ?? null))
+        && (!draft.permissionModeExplicit || draft.permissionMode === opened.permissionMode)
+        && (draft.approvalProfileId === undefined || draft.approvalProfileId === (opened.approvalProfileId ?? null))
+        && (draft.acpSessionModeId == null || draft.acpSessionModeId === opened.acpSessionModeId)
+        && Object.entries(draft.sessionConfigOptionOverrides?.overrides ?? {})
+            .every(([id, option]) => option.value === opened.sessionConfigOptionOverrides?.overrides[id]?.value)
+        && (!draft.placementExplicit
+            || (draft.selectedMachineId === opened.selectedMachineId && draft.selectedPath === opened.selectedPath))
+        && !draft.checkoutCreationDraft && !draft.managedMachineSelection
+        && (!draft.capabilitySelection || areSessionCapabilitySelectionsEquivalentV1(draft.capabilitySelection, {}));
 }
 
 /** Only reusable authoring fields from the source draft enter the Settings form. */

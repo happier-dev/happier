@@ -86,6 +86,10 @@ export type NewSessionDraftIntroV1 = Readonly<{
     suggestions: readonly string[];
 }>;
 
+/** What an opener brought along: a copied Session's setup or a chosen start, before the person changed anything. */
+export type NewSessionDraftOpenedSetupV1 = Readonly<Pick<NewSessionDraft, 'agentTarget' | 'modelSelection' | 'permissionMode'
+    | 'approvalProfileId' | 'acpSessionModeId' | 'sessionConfigOptionOverrides' | 'selectedMachineId' | 'selectedPath'>>;
+
 export type NewSessionDraftSeedV1 = Readonly<{
     intro?: NewSessionDraftIntroV1;
     actionDefault?: NewSessionDraft['actionDefault'];
@@ -291,6 +295,12 @@ export function seedNewSessionDraftV1(input: Readonly<{
         materializationIntent: seedsContent ? 'seeded' : 'seededContext',
         draft: {
             ...draft,
+            openedSetup: {
+                agentTarget: draft.agentTarget, modelSelection: draft.modelSelection, permissionMode: draft.permissionMode,
+                approvalProfileId: draft.approvalProfileId, acpSessionModeId: draft.acpSessionModeId,
+                sessionConfigOptionOverrides: draft.sessionConfigOptionOverrides,
+                selectedMachineId: draft.selectedMachineId, selectedPath: draft.selectedPath,
+            },
             ...(input.attachmentSeeds ? { composerAttachmentSeeds: input.attachmentSeeds } : {}),
             ...(input.hostAttachments ? { composerAttachments: input.hostAttachments } : {}),
         },

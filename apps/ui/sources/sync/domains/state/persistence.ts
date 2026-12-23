@@ -166,6 +166,8 @@ const NewSessionDraftExecutionTargetSchema = z.strictObject({
 
 export interface NewSessionDraft {
     intro?: import('@/components/sessions/new/newSessionDraftSeed').NewSessionDraftIntroV1;
+    /** The setup this draft was opened with. What came along is not an edit of its Preset. */
+    openedSetup?: import('@/components/sessions/new/newSessionDraftSeed').NewSessionDraftOpenedSetupV1;
     actionDefault?: PluginUiNewSessionActionDefaultV1;
     creationReview?: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedV1['creationReview'];
     postCreateAction?: Readonly<{

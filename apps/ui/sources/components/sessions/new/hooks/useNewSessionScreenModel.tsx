@@ -1,7 +1,7 @@
 import { crewHomeFolderNotice } from '@/components/sessions/new/startAs/crewHomeFolderNotice';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { resolveAutomationAuthoringAvailability } from '@/components/sessions/new/modules/automationFeatureGate';
-import { projectPresetEditorSetup } from '@/components/profiles/edit/projectPresetEditorSetup';
+import { isDraftSetupAsOpened, projectPresetEditorSetup } from '@/components/profiles/edit/projectPresetEditorSetup';
 import { NewSessionPresetEdits } from '../components/NewSessionPresetEdits';
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -5397,7 +5397,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const presetEdited = React.useMemo(() => {
         if (!draftPersistenceEnabled || !preset || !('name' in preset) || typeof preset.name !== 'string' || !previewStart?.ok
             || previewStart.provenance.profileId !== preset.id) return null;
-        const setup = projectPresetEditorSetup({
+        const authored = {
             agentTarget: draftAgentTarget,
             modelSelection: modelSelectionForPersistence,
             permissionMode: permissionModeForPersistence,
@@ -5405,7 +5405,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             approvalProfileId,
             capabilitySelection: capabilitySelection ?? undefined,
             executionTarget: placementForPersistence.executionTarget,
-            directoryKind: authoredDirectoryIntent?.kind === 'managed' ? 'managed' : undefined,
+            directoryKind: authoredDirectoryIntent?.kind === 'managed' ? 'managed' as const : undefined,
             selectedPath: authoredDirectoryIntent?.kind === 'path' ? authoredDirectoryIntent.path : null,
             // Where each session runs is no edit, unless the Preset names its Machine and the place was changed here,
             // not brought along by the Project it opened from.
@@ -5415,11 +5415,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
             checkoutCreationDraft,
             managedMachineSelection,
             ...authoredEngineOptions,
-        }, preset);
+        };
+        if (isDraftSetupAsOpened({ ...authored, selectedMachineId: placementForPersistence.selectedMachineId,
+            selectedPath: placementForPersistence.selectedPath }, persistedDraft?.openedSetup)) return null;
+        const setup = projectPresetEditorSetup(authored, preset);
         return setup.status === 'supported' && setup.editor?.changed ? preset.name : null;
     }, [approvalProfileId, authoredDirectoryIntent, authoredEngineOptions, capabilitySelection,
         checkoutCreationDraft, draftAgentTarget, draftPersistenceEnabled, effectiveMachineIdParam, effectivePathParam, managedMachineSelection,
-        modelSelectionForPersistence, permissionModeExplicit, permissionModeForPersistence, placementForPersistence, preset, previewStart]);
+        modelSelectionForPersistence, permissionModeExplicit, permissionModeForPersistence, persistedDraft?.openedSetup, placementForPersistence, preset, previewStart]);
     const composerBottomContent = React.useMemo(() => <>
         {input?.composerBottomContent}
         {presetEdited ? <NewSessionPresetEdits presetName={presetEdited} onSave={saveSetupAsPreset} /> : null}

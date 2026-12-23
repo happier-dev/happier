@@ -153,6 +153,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         : undefined;
     const draft: NewSessionDraft = {
         ...(localState?.intro === undefined ? {} : { intro: localState.intro }),
+        ...(localState?.openedSetup === undefined ? {} : { openedSetup: localState.openedSetup }),
         ...(typeof sessionName === 'string' ? { sessionName } : {}),
         ...(initialSessionFacts ? { initialSessionFacts } : {}),
         ...(typeof memoryEnabled === 'boolean' ? { memoryEnabled } : {}),
@@ -340,8 +341,9 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
     if (!live && getSessionDraftSnapshot(input.scope, { kind: 'newSession', draftId: input.draftId })) return;
     const draft = {
         ...input.draft,
-        // Screen autosave owns editable authoring fields, while the host's intro stays with its draft.
+        // Screen autosave owns editable authoring fields, while the opener's intro and setup stay with their draft.
         ...(input.draft.intro === undefined && live?.intro !== undefined ? { intro: live.intro } : {}),
+        ...(live?.openedSetup === undefined ? {} : { openedSetup: live.openedSetup }),
         // Pending attachment custody belongs to Composer. Authoring snapshots
         // neither drop waiting requests nor resurrect requests already settled.
         composerAttachmentSeeds: live?.composerAttachmentSeeds,

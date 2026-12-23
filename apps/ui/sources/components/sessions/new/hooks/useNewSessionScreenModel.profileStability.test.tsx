@@ -34,6 +34,7 @@ const { useDaemonMergedProjectionInputs } = await import('@/agents/backendCatalo
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { NewSessionEmbeddedHostProvider } = await import('../navigation/newSessionHost');
 const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
+const { buildNewSessionConfigurationDraft } = await import('@/components/sessions/authoring/draft/sessionConfigurationSeed');
 const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
 const { applyProfileCatalogSnapshot, beginProfileCatalogLoad, getProfileCatalogSnapshot } = await import('@/sync/store/settings/profileCatalogSnapshot');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
@@ -219,6 +220,38 @@ describe('remembered launch profile through real New Session state', () => {
         expect(Boolean(changed.findByTestId('new-session-save-as-preset'))).toBe(true);
         await changed.unmount();
         await project.unmount();
+
+        // The sidebar's "+" copies the Project's latest Session: its Agent and place came along, nobody edited Work.
+        const copied = seedAndOpenNewSession({
+            seed: { profileId: 'builtin:work', placement: { kind: 'exactTarget', serverId: savedHome.id, machineId: 'studio', directory: '/home/owner/web' } },
+            configurationDraft: buildNewSessionConfigurationDraft({ prompt: '', machineId: 'studio', directory: '/home/owner/web',
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }),
+            scope, isCurrent: () => true, navigateToNewSession: () => {},
+        });
+        if (copied.kind !== 'opened') throw new Error(`Expected the copied setup to open, got ${copied.kind}`);
+        const openCopy = () => renderHook(() => useNewSessionScreenModel({ draftId: copied.draftId }), {
+            wrapper: ({ children }: React.PropsWithChildren) => <NewSessionEmbeddedHostProvider host={{ ...host, params: {} }}>{children}</NewSessionEmbeddedHostProvider>,
+        });
+        const offersToSave = async (hook: Awaited<ReturnType<typeof openCopy>>) => {
+            const current = hook.getCurrent();
+            if (current.variant !== 'simple') throw new Error('Expected simple New Session surface');
+            const line = await renderScreen(<>{current.simpleProps.composerBottomContent}</>);
+            const offered = Boolean(line.findByTestId('new-session-save-as-preset'));
+            await line.unmount();
+            return offered;
+        };
+        const copy = await openCopy();
+        expect(copy.getCurrent()).toMatchObject({ simpleProps: { selectedProfileId: 'builtin:work' } });
+        expect(await offersToSave(copy)).toBe(false);
+        await act(async () => {
+            const current = copy.getCurrent();
+            if (current.variant === 'simple') current.simpleProps.handlePermissionModeChange('read-only');
+        });
+        expect(await offersToSave(copy)).toBe(true);
+        await copy.unmount();
+        const reopened = await openCopy();
+        expect(await offersToSave(reopened)).toBe(true);
+        await reopened.unmount();
         await projection.unmount();
     });
 

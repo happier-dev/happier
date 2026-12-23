@@ -16,6 +16,7 @@ import { ManagedMachineAcquisitionDraftSchema, ManagedMachineSelectionDraftSchem
  */
 export type NewSessionDraftLocalState = Readonly<Pick<NewSessionDraft,
     | 'intro'
+    | 'openedSetup'
     | 'instructionsDraft'
     | 'isolationOverride'
     | 'entryIntent'
@@ -45,6 +46,7 @@ export type NewSessionDraftLocalState = Readonly<Pick<NewSessionDraft,
 export function buildNewSessionDraftLocalState(draft: NewSessionDraft): NewSessionDraftLocalState {
     return {
         ...(draft.intro === undefined ? {} : { intro: draft.intro }),
+        ...(draft.openedSetup === undefined ? {} : { openedSetup: draft.openedSetup }),
         ...(draft.isolationOverride === undefined ? {} : { isolationOverride: draft.isolationOverride }),
         ...(draft.placementExplicit === true ? { placementExplicit: true } : {}),
         ...(draft.permissionModeExplicit === true ? { permissionModeExplicit: true } : {}),
