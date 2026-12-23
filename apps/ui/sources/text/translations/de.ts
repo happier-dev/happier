@@ -17983,6 +17983,8 @@ settingsSession: {
         certificateRequiredBody: "Wähle oder installiere das Zertifikat für dein Home und versuche es erneut. Ist es bereits ausgewählt, bitte die Home-Administration, das Gateway zu prüfen.",
         certificateRejectedTitle: "Dieses Zertifikat wird hier nicht akzeptiert",
         certificateRejectedBody: "Prüfe, ob du das Zertifikat dieses Home ausgewählt hast, oder frage deine Administration.",
+        certificateOffTitle: "Die Anmeldung mit Zertifikat ist aus",
+        certificateOffBody: "Dieses Home nimmt gerade keine Zertifikate an. Geh zurück und melde dich anders an.",
         emailSignInDescription: 'Melde dich mit der E-Mail an, die du bisher verwendet hast.',
         emailCreateDescription: 'Erstelle ein Konto mit deiner E-Mail-Adresse.',
         emailConnectDescription: 'Füge sie dem Konto hinzu, das du bereits nutzt.',

@@ -20,10 +20,12 @@ export function CertificateAuthenticationProblem(props: Readonly<{
     const transportCopy = outcome.reason === 'transport_failed' ? describeHomeCertificateFailure(outcome.code) : null;
     const title = transportCopy?.title ?? (outcome.reason === 'certificate_required' ? t('welcome.certificateRequiredTitle')
         : outcome.reason === 'certificate_rejected' ? t('welcome.certificateRejectedTitle')
+        : outcome.reason === 'method_off' ? t('welcome.certificateOffTitle')
         : outcome.reason === 'restore_required' ? t('settingsAccount.restoreRequiredTitle')
         : t('welcome.signInWithCertificate'));
     const subtitle = transportCopy?.body ?? (outcome.reason === 'certificate_required' ? t('welcome.certificateRequiredBody')
         : outcome.reason === 'certificate_rejected' ? t('welcome.certificateRejectedBody')
+        : outcome.reason === 'method_off' ? t('welcome.certificateOffBody')
         : outcome.reason === 'restore_required' ? t('settingsAccount.restoreRequiredBody')
         : outcome.reason === 'consent_required' ? undefined
         : 'message' in outcome && outcome.message ? outcome.message : t('errors.operationFailed'));

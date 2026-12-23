@@ -9721,6 +9721,12 @@ const de: typeof en = {
         recommendedInherited: 'Homestandard',
         recommendedE2ee: 'E2EE',
         errorWideningUnconfirmed: 'Diese Änderung lässt mehr Personen herein und braucht deine Bestätigung. Es wurde nichts geändert.',
+        withdrawal: {
+            staysOn: ({ method }: { method: string }) => `${method} bleibt an`,
+            onlyWayIn: 'Jemand würde den einzigen Anmeldeweg verlieren. Bitte die Person, zuerst eine weitere Anmeldemethode hinzuzufügen.',
+            teamRequires: 'Ein Team verlangt die Anmeldung mit Zertifikat. Erhalte diesen Anmeldeweg für seine Mitglieder.',
+            certificateStops: 'Nach dem Speichern enden neue Anmeldungen mit Zertifikat. Die Einrichtung bleibt.',
+        },
         widening: {
             titleAnyone: 'Allen erlauben, ein Konto zu erstellen?',
             titleInvited: 'Eingeladenen erlauben, Konten zu erstellen?',

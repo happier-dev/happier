@@ -346,6 +346,10 @@ function homeGovernanceFailureBody(
             const blocker = readErasureDeploymentBlocker(failure.details);
             return blocker ? erasureDeploymentBlockerBody(blocker) : t('homeGovernance.errorErasureDeploymentCleanupRequired');
         }
+        case 'account_would_lose_all_login_routes':
+            return t('homeGovernance.signInPolicy.withdrawal.onlyWayIn');
+        case 'home_policy_certificate_required_by_team':
+            return t('homeGovernance.signInPolicy.withdrawal.teamRequires');
         case 'home_policy_widening_unconfirmed':
             return t('homeGovernance.signInPolicy.errorWideningUnconfirmed');
         case 'home_claim_refused':

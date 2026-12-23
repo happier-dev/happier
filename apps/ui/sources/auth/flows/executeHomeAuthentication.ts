@@ -202,7 +202,7 @@ function parseMtlsBrowserStart(value: unknown): Readonly<{ startUrl: string; adm
  * fallthrough (L02-R28).
  */
 export type CertificateAuthenticationFailure =
-    | Readonly<{ kind: 'certificate_failed'; reason: 'certificate_required' | 'certificate_rejected' | 'destination_unavailable' | 'restore_required' | 'consent_required' }>
+    | Readonly<{ kind: 'certificate_failed'; reason: 'certificate_required' | 'certificate_rejected' | 'method_off' | 'destination_unavailable' | 'restore_required' | 'consent_required' }>
     | Readonly<{ kind: 'certificate_failed'; reason: 'transport_failed'; code: HomeClientCertificateFailureCode }>
     | Readonly<{ kind: 'certificate_failed'; reason: 'request_failed'; message?: string }>;
 
@@ -210,6 +210,10 @@ function readCertificateAccountRefusal(status: number, payload: unknown): Certif
     if (typeof payload !== 'object' || payload === null || !('error' in payload)) return null;
     if (status === 401 && payload.error === 'mtls-required') {
         return { kind: 'certificate_failed', reason: 'certificate_required' };
+    }
+    // The Home answers its certificate route as absent while the method is off.
+    if (status === 404 && payload.error === 'Not found') {
+        return { kind: 'certificate_failed', reason: 'method_off' };
     }
     if (status === 403 && payload.error === 'not-eligible') {
         return { kind: 'certificate_failed', reason: 'certificate_rejected' };

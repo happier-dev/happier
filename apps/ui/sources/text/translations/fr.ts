@@ -17772,6 +17772,8 @@ settingsSession: {
     certificateRequiredBody: "Sélectionne ou installe le certificat de ton Foyer et réessaie. S’il est déjà sélectionné, demande à la personne qui administre le Foyer de vérifier la passerelle.",
     certificateRejectedTitle: "Ce certificat n’est pas accepté ici",
     certificateRejectedBody: "Vérifie que tu as choisi le certificat de ce Foyer ou contacte ton administrateur.",
+    certificateOffTitle: "La connexion par certificat est désactivée",
+    certificateOffBody: "Ce Home n’accepte pas les certificats pour le moment. Reviens en arrière et connecte-toi autrement.",
     emailSignInDescription: "Connecte-toi avec l’e-mail utilisé auparavant.",
     emailCreateDescription: "Crée un compte avec ton adresse e-mail.",
     emailConnectDescription: "Ajoute-les au compte que tu utilises déjà.",

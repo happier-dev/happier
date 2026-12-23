@@ -9666,6 +9666,12 @@ const ja: typeof en = {
         recommendedInherited: 'Homeの既定',
         recommendedE2ee: 'E2EE',
         errorWideningUnconfirmed: 'この変更は利用できる人を広げるため、確認が必要です。何も変更されていません。',
+        withdrawal: {
+            staysOn: ({ method }: { method: string }) => `${method} はオンのままです`,
+            onlyWayIn: '唯一のサインイン方法を失う人がいます。先に別のサインイン方法を追加するよう依頼してください。',
+            teamRequires: '証明書でのサインインを必須にしているチームがあります。メンバーが引き続き証明書でサインインできるようにしてください。',
+            certificateStops: '保存すると、証明書での新しいサインインは停止します。設定は残ります。',
+        },
         widening: {
             titleAnyone: '誰でもアカウントを作成できるようにしますか？',
             titleInvited: '招待された人がアカウントを作成できるようにしますか？',

@@ -17897,6 +17897,8 @@ settingsSession: {
     certificateRequiredBody: "Selecciona o instala el certificado de tu Hogar y vuelve a intentarlo. Si ya está seleccionado, pide a quien administra tu Hogar que revise la pasarela.",
     certificateRejectedTitle: "Este certificado no se acepta aquí",
     certificateRejectedBody: "Comprueba que elegiste el certificado de este Hogar o consulta a tu administrador.",
+    certificateOffTitle: "El inicio de sesión con certificado está desactivado",
+    certificateOffBody: "Este Home no acepta certificados ahora mismo. Vuelve atrás e inicia sesión de otra forma.",
     emailSignInDescription: "Inicia sesión con el correo que ya usaste.",
     emailCreateDescription: "Crea una cuenta con tu dirección de correo.",
     emailConnectDescription: "Añádelos a la cuenta que ya usas.",

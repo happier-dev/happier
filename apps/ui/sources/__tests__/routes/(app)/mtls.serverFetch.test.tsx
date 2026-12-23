@@ -297,6 +297,7 @@ describe('MtlsCallbackScreen', () => {
 
     it.each([
         [401, 'invalid-code', 'terminal.invalidConnectionLink', 'connectedServices.errors.accountAuthenticationRestartRequired'],
+        [404, 'Not found', 'welcome.certificateOffTitle', 'welcome.certificateOffBody'],
         [403, 'e2ee-required', 'settingsAccount.requireE2eeNeedsEncryptionTitle', 'settingsAccount.encryptionRequiredByHome'],
         [403, 'terms_acceptance_required', 'settings.termsOfService', 'settingsAccount.nativePassword.cloudTermsRequired'],
         [503, 'unavailable', 'welcome.homeUnreachableTitle(home=Fathom Studio)', 'connectedServices.errors.accountAuthenticationUnavailable'],

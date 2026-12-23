@@ -9737,6 +9737,12 @@ const pl: typeof en = {
         recommendedInherited: 'Domyślne Home',
         recommendedE2ee: 'E2EE',
         errorWideningUnconfirmed: 'Ta zmiana wpuszcza więcej osób i wymaga twojego potwierdzenia. Nic nie zostało zmienione.',
+        withdrawal: {
+            staysOn: ({ method }: { method: string }) => `${method} pozostaje włączone`,
+            onlyWayIn: 'Ktoś straciłby jedyny sposób logowania. Poproś tę osobę, aby najpierw dodała inny.',
+            teamRequires: 'Zespół wymaga logowania certyfikatem. Zachowaj tę możliwość dla jego członków.',
+            certificateStops: 'Zapisanie zatrzyma nowe logowania certyfikatem. Konfiguracja zostaje.',
+        },
         widening: {
             titleAnyone: 'Pozwolić każdemu utworzyć konto?',
             titleInvited: 'Pozwolić zaproszonym tworzyć konta?',

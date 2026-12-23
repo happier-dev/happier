@@ -16953,6 +16953,8 @@ settingsSession: {
         certificateRequiredBody: "Selecciona o instal·la el certificat de la teva Llar i torna-ho a provar. Si ja està seleccionat, demana a l’administrador de la Llar que comprovi la passarel·la.",
         certificateRejectedTitle: "Aquí no s’accepta aquest certificat",
         certificateRejectedBody: "Comprova que has seleccionat el certificat d’aquesta Llar o consulta l’administrador.",
+        certificateOffTitle: "L’inici de sessió amb certificat està desactivat",
+        certificateOffBody: "Aquest Home no accepta certificats ara mateix. Torna enrere i inicia la sessió d’una altra manera.",
         emailSignInDescription: 'Inicia sessió amb el correu que ja vas fer servir.',
         emailCreateDescription: 'Crea un compte amb la teva adreça de correu.',
         emailConnectDescription: 'Afegeix-los al compte que ja fas servir.',

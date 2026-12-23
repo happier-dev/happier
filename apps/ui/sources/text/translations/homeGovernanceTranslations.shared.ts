@@ -1467,6 +1467,12 @@ export const en = {
         recommendedInherited: 'Home default',
         recommendedE2ee: 'E2EE',
         errorWideningUnconfirmed: 'This change lets more people in, so it needs your confirmation. Nothing was changed.',
+        withdrawal: {
+            staysOn: ({ method }: { method: string }) => `${method} stays on`,
+            onlyWayIn: 'Someone would lose their only way to sign in. Ask them to add another sign-in method first.',
+            teamRequires: 'A Team requires certificate sign-in. Keep a working certificate route for its members.',
+            certificateStops: 'Saving stops new sign-ins with a certificate. The setup is kept.',
+        },
         widening: {
             titleAnyone: 'Let anyone create an account?',
             titleInvited: 'Let invited people create accounts?',

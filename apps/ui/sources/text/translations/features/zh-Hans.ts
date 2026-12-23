@@ -9606,6 +9606,12 @@ const zhHans: typeof en = {
         recommendedInherited: 'Home默认',
         recommendedE2ee: 'E2EE',
         errorWideningUnconfirmed: '此更改会让更多人进入，需要你确认。未做任何更改。',
+        withdrawal: {
+            staysOn: ({ method }: { method: string }) => `${method} 仍保持开启`,
+            onlyWayIn: '有人会失去唯一的登录方式。请先让其添加另一种登录方式。',
+            teamRequires: '有团队要求使用证书登录。请确保其成员仍能通过证书登录。',
+            certificateStops: '保存后将停止新的证书登录。设置会保留。',
+        },
         widening: {
             titleAnyone: '允许任何人创建账户？',
             titleInvited: '允许受邀者创建账户？',

@@ -18179,6 +18179,8 @@ settingsSession: {
     certificateRequiredBody: "ホームの証明書を選択またはインストールして、再試行してください。選択済みの場合は、ホームの管理者にゲートウェイの確認を依頼してください。",
     certificateRejectedTitle: "この証明書はここでは使えません",
     certificateRejectedBody: "このホームの証明書を選択したか確認するか、管理者に問い合わせてください。",
+    certificateOffTitle: "証明書でのサインインはオフです",
+    certificateOffBody: "この Home は現在、証明書を受け付けていません。戻って別の方法でサインインしてください。",
     emailSignInDescription: "以前に使ったメールアドレスでサインインします。",
     emailCreateDescription: "メールアドレスでアカウントを作成します。",
     emailConnectDescription: "すでに使っているアカウントに追加します。",

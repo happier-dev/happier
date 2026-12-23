@@ -9717,6 +9717,12 @@ const it: typeof en = {
         recommendedInherited: 'Predefinito dell’Home',
         recommendedE2ee: 'E2EE',
         errorWideningUnconfirmed: 'Questa modifica fa entrare più persone e richiede la tua conferma. Non è stato cambiato nulla.',
+        withdrawal: {
+            staysOn: ({ method }: { method: string }) => `${method} resta attivo`,
+            onlyWayIn: 'Qualcuno perderebbe l’unico modo per accedere. Chiedigli prima di aggiungere un altro metodo.',
+            teamRequires: 'Un team richiede l’accesso tramite certificato. Mantieni disponibile questo metodo per i suoi membri.',
+            certificateStops: 'Il salvataggio interrompe i nuovi accessi con certificato. La configurazione resta.',
+        },
         widening: {
             titleAnyone: 'Consentire a chiunque di creare un account?',
             titleInvited: 'Consentire agli invitati di creare account?',

@@ -9605,6 +9605,12 @@ const es: typeof en = {
         recommendedInherited: 'Predeterminado del Home',
         recommendedE2ee: 'E2EE',
         errorWideningUnconfirmed: 'Este cambio deja entrar a más personas y necesita tu confirmación. No se cambió nada.',
+        withdrawal: {
+            staysOn: ({ method }: { method: string }) => `${method} sigue activado`,
+            onlyWayIn: 'Alguien perdería su única forma de iniciar sesión. Pídele que añada antes otro método.',
+            teamRequires: 'Un equipo requiere iniciar sesión con certificado. Mantén esta vía disponible para sus miembros.',
+            certificateStops: 'Al guardar, se detienen los nuevos inicios de sesión con certificado. La configuración se conserva.',
+        },
         widening: {
             titleAnyone: '¿Permitir que cualquiera cree una cuenta?',
             titleInvited: '¿Permitir que las personas invitadas creen cuentas?',

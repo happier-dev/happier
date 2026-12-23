@@ -39,13 +39,14 @@ type CertificateProblem =
     | { kind: 'refused'; cause: ReturnType<typeof createAuthenticationFailure>; serverUrl: string }
     | { kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> | 'iroh_transport_unavailable' | 'http_unavailable'; serverId?: string }
     | { kind: 'unverified-home'; code: 'no_approved_application_origin' | 'iroh_transport_failed_closed'; serverId?: string }
-    | { kind: 'invalid-link' | 'e2ee-required' | 'terms_acceptance_required' | 'restore-required' | 'failed' };
+    | { kind: 'invalid-link' | 'e2ee-required' | 'terms_acceptance_required' | 'restore-required' | 'method-off' | 'failed' };
 
 type CertificateFailure = Readonly<CertificateProblem & { returnTo: string }>;
 
 function readCertificateClaimFailure(response: Response, body: unknown, serverId: string, serverUrl: string): CertificateProblem {
     const code = body !== null && typeof body === 'object' && 'error' in body ? body.error : undefined;
     if (response.status === 401 && code === 'invalid-code') return { kind: 'invalid-link' };
+    if (response.status === 404 && code === 'Not found') return { kind: 'method-off' };
     if (response.status === 403 && (code === 'e2ee-required' || code === 'terms_acceptance_required')) return { kind: code };
     if (response.status === 409 && code === 'restore-required') return { kind: code };
     if (response.status === 503 || classifyEndpointResponse(response, false)?.status === 'retry_later') {
@@ -89,6 +90,8 @@ function certificateProblemCopy(problem: CertificateProblem): { title: string; s
             return { title: t('settings.termsOfService'), subtitle: t('settingsAccount.nativePassword.cloudTermsRequired') };
         case 'restore-required':
             return { title: t('settingsAccount.restoreRequiredTitle'), subtitle: t('settingsAccount.restoreRequiredBody') };
+        case 'method-off':
+            return { title: t('welcome.certificateOffTitle'), subtitle: t('welcome.certificateOffBody') };
         case 'failed':
             return { title: t('common.error'), subtitle: t('errors.operationFailed') };
     }

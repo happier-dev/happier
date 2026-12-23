@@ -18116,6 +18116,8 @@ settingsSession: {
     certificateRequiredBody: "Seleziona o installa il certificato della tua Casa e riprova. Se è già selezionato, chiedi a chi amministra la Casa di controllare il gateway.",
     certificateRejectedTitle: "Questo certificato non è accettato qui",
     certificateRejectedBody: "Verifica di aver scelto il certificato di questa Casa o chiedi al tuo amministratore.",
+    certificateOffTitle: "L’accesso con certificato è disattivato",
+    certificateOffBody: "Al momento questo Home non accetta certificati. Torna indietro e accedi in un altro modo.",
     emailSignInDescription: "Accedi con l’email che hai già usato.",
     emailCreateDescription: "Crea un account con il tuo indirizzo email.",
     emailConnectDescription: "Aggiungili all’account che usi già.",

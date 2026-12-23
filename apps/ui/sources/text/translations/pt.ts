@@ -18008,6 +18008,8 @@ settingsSession: {
     certificateRequiredBody: "Seleciona ou instala o certificado da tua Casa e tenta novamente. Se já estiver selecionado, pede à pessoa que administra a Casa para verificar o gateway.",
     certificateRejectedTitle: "Este certificado não é aceite aqui",
     certificateRejectedBody: "Confirma que selecionaste o certificado desta Casa ou fala com o administrador.",
+    certificateOffTitle: "O login com certificado está desativado",
+    certificateOffBody: "Este Home não aceita certificados no momento. Volte e entre de outra forma.",
     emailSignInDescription: "Entre com o e-mail que já usou.",
     emailCreateDescription: "Crie uma conta com o seu endereço de e-mail.",
     emailConnectDescription: "Adicione-os à conta que já usa.",

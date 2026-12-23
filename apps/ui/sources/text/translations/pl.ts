@@ -17731,6 +17731,8 @@ settingsSession: {
     certificateRequiredBody: "Wybierz lub zainstaluj certyfikat swojego Domu i spróbuj ponownie. Jeśli jest już wybrany, poproś administratora Domu o sprawdzenie bramy.",
     certificateRejectedTitle: "Ten certyfikat nie jest tutaj akceptowany",
     certificateRejectedBody: "Sprawdź, czy wybrano certyfikat tego Domu, lub skontaktuj się z administratorem.",
+    certificateOffTitle: "Logowanie certyfikatem jest wyłączone",
+    certificateOffBody: "To Home nie przyjmuje teraz certyfikatów. Wróć i zaloguj się w inny sposób.",
     emailSignInDescription: "Zaloguj się adresem e-mail, którego już używasz.",
     emailCreateDescription: "Utwórz konto przy użyciu adresu e-mail.",
     emailConnectDescription: "Dodaj je do konta, którego już używasz.",

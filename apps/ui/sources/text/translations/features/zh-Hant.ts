@@ -9626,6 +9626,12 @@ const zhHant: typeof en = {
         recommendedInherited: 'Home預設',
         recommendedE2ee: 'E2EE',
         errorWideningUnconfirmed: '此變更會讓更多人進入，需要你確認。未做任何變更。',
+        withdrawal: {
+            staysOn: ({ method }: { method: string }) => `${method} 仍保持開啟`,
+            onlyWayIn: '有人會失去唯一的登入方式。請先讓對方新增另一種登入方式。',
+            teamRequires: '有團隊要求使用憑證登入。請確保其成員仍能以憑證登入。',
+            certificateStops: '儲存後將停止新的憑證登入。設定會保留。',
+        },
         widening: {
             titleAnyone: '允許任何人建立帳戶？',
             titleInvited: '允許受邀者建立帳戶？',

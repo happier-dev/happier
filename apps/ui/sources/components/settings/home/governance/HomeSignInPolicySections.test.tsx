@@ -187,7 +187,7 @@ describe('SignInPolicyEditor', () => {
         expect(vi.mocked(Modal.confirm)).not.toHaveBeenCalled();
         const card = textUnder(screen.findByTestId('home-policy-auth-widening:admission'));
         expect(card).toContain('homeGovernance.signInPolicy.widening.titleAnyone');
-        expect(card).toContain('homeGovernance.signInPolicy.widening.exposureAnyone(host=Home A)');
+        expect(card).toContain('homeGovernance.signInPolicy.widening.exposureAnyone(host=https://home-a.example)');
         expect(card).toContain('homeGovernance.signInPolicy.widening.unchanged');
         expect(card).toContain('homeGovernance.signInPolicy.widening.recorded');
         expect(harness.requestsFor(POLICY_PATH)).toHaveLength(1);
@@ -280,7 +280,10 @@ describe('SignInPolicyEditor', () => {
             .authenticationPolicy.enabledMethodIds).toEqual(['key_challenge']);
     });
 
-    it('says at the row why the Home refused turning a method off, and shows the method on again', async () => {
+    it.each([
+        { code: 'home_policy_certificate_required_by_team', reason: 'homeGovernance.signInPolicy.withdrawal.teamRequires' },
+        { code: 'account_would_lose_all_login_routes', reason: 'homeGovernance.signInPolicy.withdrawal.onlyWayIn' },
+    ])('says at the row why the Home refused turning a method off, and shows the method on again ($code)', async ({ code, reason }) => {
         const { screen, serverId } = await renderEditor({
             options: {
                 methods: [
@@ -290,14 +293,18 @@ describe('SignInPolicyEditor', () => {
             },
             authentication: { ...NARROWED, enabledMethodIds: ['key_challenge', 'mtls'] },
         });
-        harness.answer(serverId, POLICY_PATH, { status: 409, body: { error: 'home_policy_certificate_required_by_team' } });
+        harness.answer(serverId, POLICY_PATH, { status: 409, body: { error: code } });
 
         await screen.pressByTestIdAsync('home-policy-auth-method:mtls');
         expect(screen.findByTestId('home-policy-auth-method:mtls-switch')?.props.value).toBe(false);
+        expect(screen.getTextContent()).toContain('homeGovernance.signInPolicy.withdrawal.certificateStops');
         await screen.pressByTestIdAsync('home-policy-auth-save');
 
         await waitForHomeGovernance(() => expect(harness.requestsFor(POLICY_PATH)).toHaveLength(1));
         await vi.waitFor(() => expect(screen.findByTestId('home-policy-auth-refusal:mtls')).not.toBeNull(), CARD_WAIT);
+        const refusal = textUnder(screen.findByTestId('home-policy-auth-refusal:mtls'));
+        expect(refusal).toContain('homeGovernance.signInPolicy.withdrawal.staysOn(method=Device certificates (mTLS))');
+        expect(refusal).toContain(reason);
         expect(vi.mocked(Modal.alertAsync)).not.toHaveBeenCalled();
         expect(screen.findByTestId('home-policy-auth-method:mtls-switch')?.props.value).toBe(true);
         expect(screen.findByTestId('home-policy-auth-save')).toBeNull();

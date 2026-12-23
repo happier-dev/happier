@@ -9745,6 +9745,12 @@ const fr: typeof en = {
         recommendedInherited: 'Valeur du Home',
         recommendedE2ee: 'E2EE',
         errorWideningUnconfirmed: 'Ce changement laisse entrer plus de monde et doit être confirmé. Rien n’a été modifié.',
+        withdrawal: {
+            staysOn: ({ method }: { method: string }) => `${method} reste activé`,
+            onlyWayIn: 'Une personne perdrait sa seule façon de se connecter. Demande-lui d’abord d’en ajouter une autre.',
+            teamRequires: 'Une équipe exige la connexion par certificat. Garde cette méthode accessible à ses membres.',
+            certificateStops: 'L’enregistrement arrête les nouvelles connexions par certificat. La configuration est conservée.',
+        },
         widening: {
             titleAnyone: 'Laisser tout le monde créer un compte ?',
             titleInvited: 'Laisser les personnes invitées créer un compte ?',

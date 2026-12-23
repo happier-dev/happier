@@ -9710,6 +9710,12 @@ const ca: typeof en = {
         recommendedInherited: 'Predeterminat del Home',
         recommendedE2ee: 'E2EE',
         errorWideningUnconfirmed: 'Aquest canvi deixa entrar més persones i necessita la teva confirmació. No s’ha canviat res.',
+        withdrawal: {
+            staysOn: ({ method }: { method: string }) => `${method} continua activat`,
+            onlyWayIn: 'Algú perdria l’única manera d’iniciar la sessió. Demana-li que primer hi afegeixi un altre mètode.',
+            teamRequires: 'Un equip requereix l’inici de sessió amb certificat. Mantén aquesta via disponible per als seus membres.',
+            certificateStops: 'En desar, s’aturen els nous inicis de sessió amb certificat. La configuració es conserva.',
+        },
         widening: {
             titleAnyone: 'Permetre que qualsevol creï un compte?',
             titleInvited: 'Permetre que les persones convidades creïn comptes?',

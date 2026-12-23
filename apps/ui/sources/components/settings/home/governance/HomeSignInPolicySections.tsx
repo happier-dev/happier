@@ -19,6 +19,8 @@ import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Modal } from '@/modal';
 import { setHomeAuthenticationPolicies } from '@/sync/ops/home/homeGovernanceOperations';
+import { resolveHomeDisplayAddress } from '@/components/settings/server/homeDisplayName';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
 import { HomeCertificateAccountCreationRow } from '../signInProviders/certificate/HomeCertificateAccountCreationRow';
@@ -293,6 +295,8 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     const { context, certificateAutoProvision } = props;
     const router = useRouter();
     const options = context.projection.authenticationOptions;
+    const homeProfile = getServerProfileById(context.scope.serverId);
+    const homeAddress = homeProfile ? resolveHomeDisplayAddress(homeProfile) : context.homeName;
     const committed = draftFromProjection(context);
     const committedKey = committed ? JSON.stringify(committed) : '';
     const [draft, setDraft] = React.useState<SignInPolicyDraft | null>(null);
@@ -378,7 +382,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                 confirmWidening: () => new Promise<boolean>((resolve) => {
                     const pending: PendingWidening = {
                         anchor: wideningAnchor(intent),
-                        copy: homePolicyWideningCopy(intent, context.homeName),
+                        copy: homePolicyWideningCopy(intent, homeAddress),
                         resolve,
                     };
                     wideningRef.current = pending;
@@ -413,7 +417,14 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                         : null,
                 };
                 setDraft(sameDraft(restored, committed) ? null : restored);
-                setRefusal({ methodId: withdrawn[0]!, ...homeGovernanceFailureNotice(outcome.failure) });
+                const methodId = withdrawn[0]!;
+                setRefusal({
+                    methodId,
+                    title: t('homeGovernance.signInPolicy.withdrawal.staysOn', {
+                        method: methodRows.find((method) => method.id === methodId)?.displayName ?? methodId,
+                    }),
+                    body: homeGovernanceFailureNotice(outcome.failure).body,
+                });
                 return;
             }
             // The Home's own verdict, not one generic sentence: a save whose
@@ -529,7 +540,8 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                             ? t('homeGovernance.signInPolicy.methodUnavailable')
                             : retained
                                 ? t('homeGovernance.policyEditingUnavailable')
-                                : on ? problemActionsDescription(method) : undefined;
+                                : on ? problemActionsDescription(method)
+                                    : method.id === 'mtls' && committedOn ? t('homeGovernance.signInPolicy.withdrawal.certificateStops') : undefined;
                     return (
                         <React.Fragment key={method.id}>
                         <Item

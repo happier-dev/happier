@@ -229,7 +229,10 @@ describe('executeHomeAuthentication native mTLS', () => {
         }
     });
 
-    it('returns the server’s typed missing-certificate outcome to the sign-in step', async () => {
+    it.each([
+        [401, 'mtls-required', 'certificate_required'],
+        [404, 'Not found', 'method_off'],
+    ])('returns the Home’s own refusal of a certificate sign-in to the sign-in step (%i %s)', async (status, error, reason) => {
         const originalOs = Platform.OS;
         Platform.OS = 'web';
         vi.stubGlobal('location', { origin: 'https://edge.example.test' });
@@ -239,10 +242,10 @@ describe('executeHomeAuthentication native mTLS', () => {
                     return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home_team' } } });
                 }
                 if (String(input).endsWith('/health')) return Response.json({});
-                return Response.json({ error: 'mtls-required' }, { status: 401 });
+                return Response.json({ error }, { status });
             });
             const outcome = await executeHomeAuthentication({ request, loginWithCredentials: vi.fn(), returnTo: '/' });
-            expect(outcome).toEqual({ kind: 'certificate_failed', reason: 'certificate_required' });
+            expect(outcome).toEqual({ kind: 'certificate_failed', reason });
         } finally {
             vi.unstubAllGlobals();
             Platform.OS = originalOs;

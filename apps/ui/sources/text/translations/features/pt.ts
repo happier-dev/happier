@@ -9704,6 +9704,12 @@ const pt: typeof en = {
         recommendedInherited: 'Padrão do Home',
         recommendedE2ee: 'E2EE',
         errorWideningUnconfirmed: 'Esta mudança deixa mais pessoas entrarem e precisa da sua confirmação. Nada foi alterado.',
+        withdrawal: {
+            staysOn: ({ method }: { method: string }) => `${method} continua ativado`,
+            onlyWayIn: 'Alguém perderia a única forma de entrar. Peça que adicione outro método primeiro.',
+            teamRequires: 'Uma equipe exige o login com certificado. Mantenha esse método disponível para os seus membros.',
+            certificateStops: 'Ao salvar, novos logins com certificado são interrompidos. A configuração é mantida.',
+        },
         widening: {
             titleAnyone: 'Permitir que qualquer pessoa crie uma conta?',
             titleInvited: 'Permitir que convidados criem contas?',

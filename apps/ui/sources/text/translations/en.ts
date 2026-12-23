@@ -20429,6 +20429,8 @@ const enWelcome = {
   certificateRequiredBody: "Select or install your Home’s certificate and try again. If it’s already selected, ask your Home administrator to check the gateway.",
   certificateRejectedTitle: "This certificate isn’t accepted here",
   certificateRejectedBody: "Check that you selected this Home’s certificate, or ask your administrator.",
+  certificateOffTitle: "Certificate sign-in is off",
+  certificateOffBody: "This Home doesn’t accept certificates right now. Go back and sign in another way.",
   emailSignInDescription: 'Sign in with the email you used before.',
   emailCreateDescription: 'Create an account with your email address.',
   emailConnectDescription: 'Add them to the account you already use.',

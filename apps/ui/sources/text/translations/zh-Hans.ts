@@ -17400,6 +17400,8 @@ settingsSession: {
     certificateRequiredBody: "请选择或安装此主站的证书，然后重试。如果已选择，请让主站管理员检查网关。",
     certificateRejectedTitle: "此处不接受这份证书",
     certificateRejectedBody: "请确认选择了此主站的证书，或联系管理员。",
+    certificateOffTitle: "证书登录已关闭",
+    certificateOffBody: "此 Home 目前不接受证书。请返回并用其他方式登录。",
     emailSignInDescription: "使用你之前用过的邮箱登录。",
     emailCreateDescription: "用你的邮箱地址创建账户。",
     emailConnectDescription: "添加到你已有的账户。",
