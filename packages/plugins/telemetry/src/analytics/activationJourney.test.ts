@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
@@ -324,6 +325,39 @@ describe('native analytics end-to-end activation journey', () => {
                 expect(truncated).toMatchObject({ status: 'comparable', productDetails: { pages: expect.arrayContaining([
                     { key: '/z-rank', before: null, after: 1, change: null },
                 ]) } });
+
+                // 6. The snippet a person pastes: two people open the site and go to a second page; Insights counts both.
+                const visitsFrom = Date.now();
+                const script = await (await fetch(`${endpoint}/v1/analytics/script.js`)).text();
+                for (const userAgent of ['Mozilla/5.0 (Macintosh) Chrome/140.0', 'Mozilla/5.0 (Windows NT 10.0) Firefox/144.0']) {
+                    const location = new URL('/welcome?utm_source=newsletter', origin);
+                    const page: { happierAnalytics?: { flush(): Promise<void>; dispose(): void } } = {};
+                    const history = { pushState(_state: unknown, _title: string, url: string) { location.href = new URL(url, origin).href; }, replaceState() {} };
+                    runInNewContext(script, {
+                        window: page, location, history, URL, URLSearchParams, AbortController, AbortSignal, setTimeout, clearTimeout,
+                        document: Object.assign(new EventTarget(), {
+                            visibilityState: 'visible',
+                            currentScript: { src: `${endpoint}/v1/analytics/script.js`, getAttribute: (name: string) => name === 'data-key' ? issuedKey : null },
+                        }),
+                        // The browser adds where the page is and who is asking; everything else is the script's own request.
+                        fetch: (target: string, init: RequestInit) => fetch(target, { ...init, headers: { ...init.headers, origin, 'user-agent': userAgent } }),
+                    });
+                    try {
+                        history.pushState({}, '', '/docs');
+                        await page.happierAnalytics!.flush();
+                    } finally { page.happierAnalytics?.dispose(); }
+                }
+                const visits = TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.result.parse(await plugin.invokeAction(
+                    databaseActionLocalIdV1(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1),
+                    { ...scope, since: visitsFrom, until: Date.now() + 1, bucketMs: 60_000, limit: 10 },
+                ));
+                expect(visits).toMatchObject({
+                    trend: { uniqueActors: 2 }, pageviews: { totalEvents: 4 },
+                    breakdowns: { path: { rows: expect.arrayContaining([
+                        expect.objectContaining({ key: '/welcome', events: 2, uniqueActors: 2 }),
+                        expect.objectContaining({ key: '/docs', events: 2, uniqueActors: 2 }),
+                    ]) } },
+                });
             } finally {
                 await collector.stop();
             }
