@@ -10383,6 +10383,7 @@ export const zhHans: TranslationStructure = {
           providerRejectedBeforeAcceptance: '提供方已拒绝该消息',
           payloadTooLarge: '消息过大',
           deliveryOutcomeUncertain: '这条消息可能已经送达代理，请先确认再重新发送',
+          initialCloudDeliveryUncertain: "第一个对话可能仍在进行。发送新消息前，请先查看代理自己的站点，因为新消息可能会开启第二个对话。",
           unknown: '递送状态需要检查',
         },
         admissionRejected: {

@@ -10928,6 +10928,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
             providerRejectedBeforeAcceptance: 'Il provider ha rifiutato il messaggio',
             payloadTooLarge: 'Il messaggio è troppo grande',
             deliveryOutcomeUncertain: 'Questo messaggio potrebbe aver già raggiunto l’agente: verifica prima di reinviarlo',
+            initialCloudDeliveryUncertain: "La prima conversazione potrebbe essere ancora in corso. Controlla il sito dell’agente prima di inviare un nuovo messaggio, che potrebbe avviare una seconda conversazione.",
             unknown: 'Lo stato della consegna richiede revisione',
           },
           admissionRejected: {

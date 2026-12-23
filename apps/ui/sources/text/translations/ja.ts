@@ -11009,6 +11009,7 @@ localTailscale: {
           providerRejectedBeforeAcceptance: 'プロバイダーがメッセージを拒否しました',
           payloadTooLarge: 'メッセージが大きすぎます',
           deliveryOutcomeUncertain: 'このメッセージはすでにエージェントに届いている可能性があります。再送する前に確認してください',
+          initialCloudDeliveryUncertain: "最初の会話はまだ進行中かもしれません。新しいメッセージを送ると別の会話が始まる可能性があるため、送信前にエージェントの公式サイトを確認してください。",
           unknown: '配信状態の確認が必要です',
         },
         admissionRejected: {

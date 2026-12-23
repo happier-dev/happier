@@ -10805,6 +10805,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
           providerRejectedBeforeAcceptance: 'O provedor rejeitou a mensagem',
           payloadTooLarge: 'A mensagem é grande demais',
           deliveryOutcomeUncertain: 'Esta mensagem pode já ter chegado ao agente — verifique antes de reenviar',
+          initialCloudDeliveryUncertain: "A primeira conversa pode ainda estar em andamento. Consulte o site do agente antes de enviar uma nova mensagem, pois ela pode iniciar uma segunda conversa.",
           unknown: 'O status da entrega precisa de revisão',
         },
         admissionRejected: {

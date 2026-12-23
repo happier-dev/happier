@@ -11633,7 +11633,7 @@ const enSession = {
       deliveryOutcomeUncertain:
         'This may already have reached the agent — check before resending',
       initialCloudDeliveryUncertain:
-        'The first conversation may still be running. Check the provider before sending a new message, which could start a second conversation.',
+        'The first conversation may still be running. Check the agent’s own website before sending a new message, which could start a second conversation.',
       unknown: 'Delivery status needs review',
     },
     admissionRejected: {

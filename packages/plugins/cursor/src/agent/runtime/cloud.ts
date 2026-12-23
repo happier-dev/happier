@@ -2,6 +2,7 @@ import { isPluginError, isRecord, PluginError, type PluginDiagnosticData } from 
 import {
   AgentInputImageUnavailableError,
   createCloudTurnRuntime,
+  describeCloudInputCustodyUnknown,
   readAgentInputImageReferences,
   resolveVerifiedAgentInputImages,
   publishAgentSessionInputCustody,
@@ -367,11 +368,8 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         const failure = diagnostic(error, problem('custody_unknown', 'Check the Cursor Cloud Agent before sending this message again.'));
         if (accepted) emit({ kind: 'turn-failed', turnId, diagnostic: failure });
         else if (!submitted || (isPluginError(error) && error.data.effectAttempted === false)) return reject(failure);
-        else publishAgentSessionInputCustody(input, { kind: 'unknown', diagnostic: providerId ? failure : {
-          ...failure,
-          message: 'The first conversation may still be running. Check the Cursor Cloud Agent before sending a new message, which could start a second conversation.',
-          details: { ...(isRecord(failure.details) ? failure.details : {}), firstConversationMayStillBeRunning: true },
-        } }, emit);
+        else publishAgentSessionInputCustody(input, { kind: 'unknown',
+          diagnostic: describeCloudInputCustodyUnknown(failure, providerId !== null, 'the Cursor Cloud Agent') }, emit);
       } finally {
         cancellableRun = undefined;
         running = false;

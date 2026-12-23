@@ -10698,6 +10698,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
             providerRejectedBeforeAcceptance: 'El proveedor rechazó el mensaje',
             payloadTooLarge: 'El mensaje es demasiado grande',
             deliveryOutcomeUncertain: 'Puede que este mensaje ya haya llegado al agente: comprueba antes de reenviarlo',
+            initialCloudDeliveryUncertain: "Es posible que la primera conversación siga activa. Consulta el sitio web del agente antes de enviar un mensaje nuevo, ya que podría iniciar una segunda conversación.",
             unknown: 'El estado de entrega requiere revisión',
           },
           admissionRejected: {

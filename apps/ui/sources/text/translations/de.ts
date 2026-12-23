@@ -10740,6 +10740,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
 	                providerRejectedBeforeAcceptance: 'Der Provider hat die Nachricht abgelehnt',
 	                payloadTooLarge: 'Die Nachricht ist zu groß',
 	                deliveryOutcomeUncertain: 'Diese Nachricht hat den Agenten möglicherweise schon erreicht – vor dem erneuten Senden prüfen',
+                    initialCloudDeliveryUncertain: "Die erste Unterhaltung läuft möglicherweise noch. Sieh auf der Website des Agenten nach, bevor du eine neue Nachricht sendest. Sie könnte eine zweite Unterhaltung starten.",
 	                unknown: 'Der Zustellstatus muss geprüft werden',
 	            },
 	            admissionRejected: {

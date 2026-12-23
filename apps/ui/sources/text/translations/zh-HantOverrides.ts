@@ -8978,6 +8978,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     providerRejectedBeforeAcceptance: '提供者已拒絕訊息',
                     payloadTooLarge: '訊息太大',
                     deliveryOutcomeUncertain: '這則訊息可能已送達代理，請先確認再重新傳送',
+                    initialCloudDeliveryUncertain: "第一個對話可能仍在進行。傳送新訊息前，請先查看代理自己的網站，因為新訊息可能會開啟第二個對話。",
                     unknown: '傳送狀態需要檢查',
                 },
                 admissionRejected: {

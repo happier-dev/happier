@@ -19,6 +19,24 @@ type InputCustody =
   | Readonly<{ kind: 'unknown'; diagnostic: InputCustodyUnknown['issue'] }>
   | Readonly<{ kind: 'deliveryFailed'; diagnostic: InputDeliveryFailed['issue']; duplicateRisk: InputDeliveryFailed['duplicateRisk'] }>;
 
+/** A missing initial receipt leaves the target of the next deliberate send unknown. */
+export function describeCloudInputCustodyUnknown(
+  diagnostic: InputCustodyUnknown['issue'],
+  hasConversationIdentity: boolean,
+  agentSite: string,
+): InputCustodyUnknown['issue'] {
+  if (hasConversationIdentity) return diagnostic;
+  const { details } = diagnostic;
+  return {
+    ...diagnostic,
+    message: `The first conversation may still be running. Check ${agentSite} before sending a new message, which could start a second conversation.`,
+    details: {
+      ...(details && typeof details === 'object' && !Array.isArray(details) ? details : {}),
+      firstConversationMayStillBeRunning: true,
+    },
+  };
+}
+
 /** Deliver the receipt before the buffered events. A steer can never revoke the incumbent turn's events. */
 export function publishAgentSessionInputCustody(
   request: Pick<InputAccepted, 'inputIds' | 'delivery'>,

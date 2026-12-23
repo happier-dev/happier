@@ -312,6 +312,7 @@ export {
 export {
   createAgentSessionPreAdmissionBuffer,
   createAgentSessionPreAdmissionOutput,
+  describeCloudInputCustodyUnknown,
   publishAgentSessionInputCustody,
 } from '@happier-dev/agents/runtime/session/preAdmissionBuffer';
 

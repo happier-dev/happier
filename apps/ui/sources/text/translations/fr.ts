@@ -10538,6 +10538,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
             providerRejectedBeforeAcceptance: 'Le provider a rejeté le message',
             payloadTooLarge: 'Message trop volumineux',
             deliveryOutcomeUncertain: 'Ce message a peut-être déjà atteint l’agent — vérifie avant de le renvoyer',
+            initialCloudDeliveryUncertain: "La première conversation est peut-être toujours en cours. Consulte le site de l’agent avant d’envoyer un nouveau message, car celui-ci pourrait lancer une deuxième conversation.",
             unknown: 'L’état de livraison doit être vérifié',
           },
           admissionRejected: {

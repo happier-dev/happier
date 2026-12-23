@@ -1,6 +1,7 @@
 import { isPluginError, isRecord, PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
   createCloudTurnRuntime,
+  describeCloudInputCustodyUnknown,
   publishAgentSessionInputCustody,
   type AgentSessionOpenRequest,
   type AgentSessionRuntime,
@@ -131,7 +132,8 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
         emit({ kind: 'turn-start', startedBy: 'host', turnId, agentTurnId: receipt.messageId });
       };
       const unknown = (diagnostic = issue('custody_unknown', 'Check the Kilo Cloud task before sending this message again.')) => {
-        publishAgentSessionInputCustody(input, { kind: 'unknown', diagnostic }, emit);
+        publishAgentSessionInputCustody(input, { kind: 'unknown',
+          diagnostic: describeCloudInputCustodyUnknown(diagnostic, taskId !== null, 'the Kilo Cloud task') }, emit);
         return { status: 'admitted' as const };
       };
       try {

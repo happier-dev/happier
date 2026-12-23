@@ -4,6 +4,7 @@ import { isPluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sd
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     createCloudTurnRuntime,
+    describeCloudInputCustodyUnknown,
     publishAgentSessionInputCustody,
     type AgentRuntime,
     type AgentRuntimeFactory,
@@ -144,10 +145,9 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         }
                         publishAgentSessionInputCustody(input, {
                             kind: 'unknown',
-                            diagnostic: providerSessionId
-                                ? issue('custody_unknown', 'Check Devin before sending this message again.')
-                                : { ...issue('custody_unknown', 'The first conversation may still be running. Check Devin before sending a new message, which could start a second conversation.'),
-                                    details: { firstConversationMayStillBeRunning: true } },
+                            diagnostic: describeCloudInputCustodyUnknown(
+                                issue('custody_unknown', 'Check Devin before sending this message again.'),
+                                providerSessionId !== null, 'Devin'),
                         }, emit);
                     }
                     return { status: 'admitted' };

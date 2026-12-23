@@ -266,19 +266,43 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     await activation.dispose();
   });
 
-  it('leaves a lost submit receipt in uncertain custody without running another send', async () => {
-    const { activation, sessions, context, run } = await fixture();
-    const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: taskId });
+  it.each(['create', 'resume'] as const)('reports the scope of a lost %s receipt before a new send', async (kind) => {
+    const { activation, sessions, context, run, spawn } = await fixture();
+    const runtimeDescriptorV1 = kind === 'create' ? request.runtimeDescriptorV1
+      : sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: taskId });
     assert.ok(runtimeDescriptorV1);
-    const session = await sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1 }, context);
+    const session = await sessions.open({
+      ...request, kind, runtimeDescriptorV1, ...(kind === 'resume' ? { providerSessionId: taskId } : {}),
+    }, context);
     expect(KILO_CLOUD_UI).toHaveProperty('cloudResumeById', true);
     const events: AgentSessionRuntimeEvent[] = [];
     session.watch(event => events.push(event));
-    run.mockRejectedValueOnce(new Error('Lost the process result after sending stdin'));
+    const launch = kind === 'create' ? spawn : run;
+    if (kind === 'create') {
+      spawn.mockResolvedValue({
+        async write() {}, async closeStdin() {}, async dispose() {},
+        async wait() { return cliOutput({}); },
+        async waitForExit() { return cliOutput({}).termination; },
+        onOutput() { return { dispose() {} }; },
+      });
+    } else {
+      run.mockRejectedValueOnce(new Error('Lost the process result after sending stdin'))
+        .mockResolvedValueOnce(cliOutput({ cloudAgentSessionId: taskId, messageId }));
+    }
     try {
       await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
       await session.readCloudTranscript!({ after: null, signal: context.signal });
-      cloudProviderConformance.ambiguousSubmit(events, run.mock.calls.map(([call]) => submittedText(call)), 'input', input.input.text);
+      cloudProviderConformance.ambiguousSubmit(events, launch.mock.calls.map(([call]) => submittedText(call)), 'input', input.input.text);
+      const uncertain = events.find(event => event.kind === 'input-custody-unknown');
+      expect(uncertain?.issue.message?.includes('second conversation')).toBe(kind === 'create');
+      if (kind === 'create') expect(uncertain?.issue.details).toMatchObject({ firstConversationMayStillBeRunning: true });
+
+      await expect(session.send({ inputIds: ['second'], input: { text: 'Different message' },
+        delivery: { kind: 'newTurn', turnId: 'second-turn' } })).resolves.toEqual({ status: 'admitted' });
+      expect(launch.mock.calls.map(([call]) => submittedText(call))).toEqual([input.input.text, 'Different message']);
+      expect(launch.mock.calls.map(([call]) => call.args.slice(0, 3))).toEqual(kind === 'create'
+        ? [['--pure', 'cloud', 'start'], ['--pure', 'cloud', 'start']]
+        : [['--pure', 'cloud', 'send'], ['--pure', 'cloud', 'send']]);
     } finally {
       await session.dispose();
       await activation.dispose();

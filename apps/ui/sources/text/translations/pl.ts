@@ -10539,6 +10539,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
           providerRejectedBeforeAcceptance: 'Dostawca odrzucił wiadomość',
           payloadTooLarge: 'Wiadomość jest za duża',
           deliveryOutcomeUncertain: 'Ta wiadomość mogła już dotrzeć do agenta — sprawdź przed ponownym wysłaniem',
+          initialCloudDeliveryUncertain: "Pierwsza rozmowa może nadal trwać. Zanim wyślesz nową wiadomość, sprawdź stronę agenta, ponieważ wysłanie wiadomości może rozpocząć drugą rozmowę.",
           unknown: 'Status dostarczenia wymaga sprawdzenia',
         },
         admissionRejected: {

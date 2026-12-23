@@ -10068,6 +10068,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                     providerRejectedBeforeAcceptance: 'El proveïdor ha rebutjat el missatge',
                     payloadTooLarge: 'El missatge és massa gran',
                     deliveryOutcomeUncertain: 'Aquest missatge pot haver arribat ja a l’agent: comprova-ho abans de reenviar-lo',
+                    initialCloudDeliveryUncertain: "Pot ser que la primera conversa encara estigui activa. Consulta el web de l’agent abans d’enviar un missatge nou, ja que podria iniciar una segona conversa.",
                     unknown: 'Cal revisar l’estat de l’entrega',
                 },
                 admissionRejected: {

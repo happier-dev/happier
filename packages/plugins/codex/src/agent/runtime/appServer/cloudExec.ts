@@ -1,6 +1,7 @@
-import { isPluginError, isRecord, PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
   type createCloudTurnRuntime,
+  describeCloudInputCustodyUnknown,
   publishAgentSessionInputCustody,
   type AgentSessionOpenRequest,
   type AgentSessionRuntime,
@@ -229,11 +230,8 @@ export function createCodexCloudSession(
             'Live updates from Codex Cloud stopped. Check the original thread in Codex for status.') });
         } else {
           const issue = failure ?? diagnostic('custody_unknown', 'Check Codex Cloud before sending this message again.');
-          publishAgentSessionInputCustody(input, { kind: 'unknown', diagnostic: target.kind === 'retained' ? issue : {
-            ...issue,
-            message: 'The first conversation may still be running. Check Codex Cloud before sending a new message, which could start a second conversation.',
-            details: { ...(isRecord(issue.details) ? issue.details : {}), firstConversationMayStillBeRunning: true },
-          } }, emit);
+          publishAgentSessionInputCustody(input, { kind: 'unknown',
+            diagnostic: describeCloudInputCustodyUnknown(issue, target.kind === 'retained', 'Codex Cloud') }, emit);
         }
       }
       return { status: 'admitted' };
