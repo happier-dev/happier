@@ -22,7 +22,7 @@ import type { AutomationV3RunListItem } from '@happier-dev/protocol/automations/
 import type { AutomationConversationOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { readDeploymentRefusalRecoveryText } from '@/components/projects/deployments/deploymentRecoveryText';
 
 export function formatAutomationScheduleLabel(automation: {
     schedule: { kind: 'once'; scheduledAt: number }
@@ -99,7 +99,7 @@ export function formatAutomationSourceStatusWarning(
         ? null
         : hasTranslation(codeKey)
             ? tLoose(codeKey)
-            : readDeploymentRefusalRecoveryV1(status.code)?.remedy ?? null;
+            : readDeploymentRefusalRecoveryText(status.code)?.remedy ?? null;
     return [
         t(`settingsPlugins.eventAutomationComposer.sourceStatusState.${status.state}`),
         codeLabel,

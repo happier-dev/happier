@@ -28,6 +28,7 @@ import { mcpOAuthConsent } from './features/mcpOAuthConsent.zh-Hant';
 import { managedMachines } from './features/managedMachines.zh-Hant';
 import { projectWorkers } from './features/projectWorkers.zh-Hant';
 import { actionPicker } from './features/actionPicker.zh-Hant';
+import { deploymentRecovery } from './features/deploymentRecovery.zh-Hant';
 import { approvalProfilePage } from './features/approvalProfilePage.zh-Hant';
 import { apiTokenRecord } from './features/apiTokenRecord.zh-Hant';
 import { apiTokenActions } from './features/apiTokenActions.zh-Hant';
@@ -17087,6 +17088,7 @@ settingsSession: {
   ...managedMachines,
   ...projectWorkers,
   ...actionPicker,
+  ...deploymentRecovery,
   ...approvalProfilePage,
   ...apiTokenRecord,
   ...apiTokenActions,

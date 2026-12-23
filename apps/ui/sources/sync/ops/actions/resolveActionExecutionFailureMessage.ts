@@ -19,7 +19,8 @@ import { MachineElevationFailureV1Schema } from '@happier-dev/protocol/machines/
 import { MachineReachabilityNativeFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { readDeploymentInstallationReplacementRefusalV1, readDeploymentMoveStorageFailureDetailsV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { readDeploymentInstallationReplacementRefusalV1, readDeploymentMoveStorageFailureDetailsV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { readDeploymentRefusalRecoveryText } from '@/components/projects/deployments/deploymentRecoveryText';
 import { FeatureDecisionSchema } from '@happier-dev/protocol/features/decision';
 import { readTeamCreationPolicyRefusalV1 } from '@happier-dev/protocol/teams';
 import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1, PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -495,7 +496,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         case 'database_cancelled':
             return t(`plugins.database.failure.${code}`);
     }
-    const deploymentRefusal = code === 'template_domain_required' ? readDeploymentRefusalRecoveryV1(code, record.details) : null;
+    const deploymentRefusal = code === 'template_domain_required' ? readDeploymentRefusalRecoveryText(code, record.details) : null;
     if (deploymentRefusal) return deploymentRefusal.remedy;
     // The Home refused the target Machine as offline (its admission's typed availability diagnostic, carried as the
     // HTTP refusal body or as the diagnostic itself): say so instead of a bare "Request failed."

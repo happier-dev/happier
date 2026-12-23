@@ -7,7 +7,7 @@ import {
   type DeploymentEnvironmentProposedServiceEditV1,
   type DeploymentServiceDefinitionEditV1,
 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
-import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { readDeploymentFailureRecoveryText } from './deploymentRecoveryText';
 import type { DeploymentActionOutput } from './deploymentActions';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
@@ -99,7 +99,7 @@ export function DeploymentProposedServiceEditReview(props: Readonly<{
   });
 
   if (staleRevision) {
-    const conflict = readDeploymentFailureRecoveryV1('deployment_conflict');
+    const conflict = readDeploymentFailureRecoveryText('deployment_conflict');
     return (
       <ItemGroup
         testID="project-deployments.environment.proposedServiceEdit"
@@ -183,7 +183,7 @@ export function DeploymentProposedServiceEditReview(props: Readonly<{
           testID="project-deployments.environment.proposedServiceEdit.invalid"
           size="line"
           kind="error"
-          title={readDeploymentFailureRecoveryV1('deployment_invalid').remedy}
+          title={readDeploymentFailureRecoveryText('deployment_invalid').remedy}
           diagnosticCode="deployment_invalid"
         />
       ) : preview.status === 'ready' ? (

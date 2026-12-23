@@ -1,0 +1,40 @@
+import type { DeploymentRecoveryNamedSentenceV1, DeploymentRecoverySentenceIdV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { fillTranslation } from './fillTranslation';
+
+type Id = DeploymentRecoverySentenceIdV1 | DeploymentRecoveryNamedSentenceV1['id'];
+
+/** Every sentence the Protocol's recovery owner can say; a new one there does not compile here without its words. */
+export type DeploymentRecoveryCopy = Readonly<{
+    /** What "{subject}" says in the image sentences, with and without the image's own name. */
+    imageNamed: string;
+    imageUnnamed: string;
+    remedy: Readonly<Record<Id, string>>;
+    action: Readonly<Record<Id, string>>;
+}>;
+
+export function createDeploymentRecoveryTranslations(copy: DeploymentRecoveryCopy) {
+    const named = fillTranslation<{ image: string; service: string }>(copy.imageNamed);
+    const unnamed = fillTranslation<{ service: string }>(copy.imageUnnamed);
+    const image = (sentence: string) => ({ image: name, service }: { image?: string; service: string }) =>
+        fillTranslation<{ subject: string }>(sentence)({ subject: name ? named({ image: name, service }) : unnamed({ service }) });
+    const { remedy } = copy;
+    return {
+        deploymentRecovery: {
+            remedy: {
+                ...remedy,
+                docker_socket_access_denied_at: fillTranslation<{ endpoint: string }>(remedy.docker_socket_access_denied_at),
+                clone_provider_unsupported: fillTranslation<{ provider: string }>(remedy.clone_provider_unsupported),
+                source_file_missing: fillTranslation<{ path: string }>(remedy.source_file_missing),
+                source_file_unreadable: fillTranslation<{ path: string }>(remedy.source_file_unreadable),
+                image_not_found: image(remedy.image_not_found),
+                image_pull_denied: image(remedy.image_pull_denied),
+                image_network_unavailable: image(remedy.image_network_unavailable),
+                image_command_failed: image(remedy.image_command_failed),
+                service_exited: fillTranslation<{ service: string; exitStatus: number }>(remedy.service_exited),
+                service_exited_variable_missing: fillTranslation<{ service: string; exitStatus: number; variable: string }>(remedy.service_exited_variable_missing),
+                domain_admin_access_on_machine: fillTranslation<{ machine: string }>(remedy.domain_admin_access_on_machine),
+            },
+            action: copy.action,
+        },
+    } as const;
+}

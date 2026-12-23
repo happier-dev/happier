@@ -17,7 +17,8 @@ import { t } from '@/text';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type { DeploymentActorPresentation } from './useDeploymentActorPresentations';
 import { readDeploymentRefusal } from './deploymentActionOutcome';
-import { readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1, type DeploymentFailureRecoveryPresentationV1, type DeploymentRefusalRequestV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import type { DeploymentFailureRecoveryPresentationV1, DeploymentRefusalRequestV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { readDeploymentFailureRecoveryText, readDeploymentRefusalRecoveryText } from './deploymentRecoveryText';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
@@ -431,7 +432,7 @@ export function deploymentStateNotice(
       if (failure?.code === 'deployment_activation_not_observed') return { tone: 'warning', text: deploymentFailureTitle(failure) };
       // A recorded typed cause (T2-RECEIPT) gets the recovery owner's remedy; without one, check the Machine first.
       const cause = failure?.failureCause?.errorCode;
-      const recovery = cause ? readDeploymentRefusalRecoveryV1(cause) : null;
+      const recovery = cause ? readDeploymentRefusalRecoveryText(cause) : null;
       return { tone: 'warning', text: recovery?.remedy ?? t('projects.deployments.unknownBody') };
     }
     case 'running_unverified':
@@ -805,7 +806,7 @@ export function readDeploymentRefusalRecovery(
   } satisfies DeploymentFailureRecoveryPresentationV1;
   const detailsCause = isRecord(details) ? details.failureCause : undefined;
   const cause = context?.failureCause ?? (detailsCause === undefined ? undefined : ActionFailureCauseV1Schema.safeParse(detailsCause).data);
-  const recovery = readDeploymentRefusalRecoveryV1(cause?.errorCode === 'deployment_image_rate_limited'
+  const recovery = readDeploymentRefusalRecoveryText(cause?.errorCode === 'deployment_image_rate_limited'
     ? cause.errorCode : errorCode, details, request, cause);
   if (recovery?.nextAction.destination === 'registryCredentials') {
     const registry = cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === 'docker_hub'
@@ -839,8 +840,8 @@ export function describeDeploymentDomainAdminAccessRefusal(causeCode: string | n
 }
 
 /** The same for a failure's recovery (every refused code has one); every deployment refusal surface reads one of these two. */
-export function readDeploymentFailureRecovery(...args: Parameters<typeof readDeploymentFailureRecoveryV1>) {
-  return nameRecoveryMachine(readDeploymentFailureRecoveryV1(...args));
+export function readDeploymentFailureRecovery(...args: Parameters<typeof readDeploymentFailureRecoveryText>) {
+  return nameRecoveryMachine(readDeploymentFailureRecoveryText(...args));
 }
 
 function nameRecoveryMachine<T extends DeploymentFailureRecoveryPresentationV1>(recovery: T): T {
