@@ -844,6 +844,11 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'team_authentication_unavailable',
             error: 'team_authentication_unavailable' }, 'fallback')).toBe(t('session.access.authenticationUnavailable'));
     });
+    it.each(['role_target_unavailable', 'role_runs_as_mismatch'])('says that the chosen Role cannot be used here for %s', errorCode => {
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode, error: errorCode }, t('common.requestFailed')))
+            .toBe(t('workflows.problem.roleTargetUnavailable'));
+    });
+
     it('says that a reply Happier could not read was unreadable, never the raw code', () => {
         // The exact-Home Session reader's typed cause reaches the person as the Action's own code.
         const failure = { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };

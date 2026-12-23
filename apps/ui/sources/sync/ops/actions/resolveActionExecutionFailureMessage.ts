@@ -549,6 +549,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'machine_not_selected') return t('workflows.page.unavailable.machine_not_selected');
     // A read or run that needs a Session nobody chose (a walkthrough's Narrator choices come from its Session).
     if (code === 'session_not_selected') return t('errors.sessionNotSelected');
+    // The chosen Role is gone, turned off, or runs as its own Session where background work was asked for.
+    if (code === 'role_target_unavailable' || code === 'role_runs_as_mismatch') return t('workflows.problem.roleTargetUnavailable');
     // A typed Session id that opens no Session for this Account (unknown, or not this Account's).
     if (code === 'session_not_found') return t('errors.sessionNotFound');
     if (code === 'session_runner_unavailable') return t('errors.sessionRunnerUnavailable');

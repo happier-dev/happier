@@ -3628,6 +3628,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await send();
         expect(emittedStarts[0]).toMatchObject({ intent: 'plan', roleId: 'planner' });
     });
+    it('offers only Roles that can take background work', async () => {
+        await mount({ intent: 'plan' });
+        await screen.pressByTestIdAsync('contextual-start-who-accessory');
+        await waitFor(() => expect(screen.findByTestId('roles-rail-option:planner')).not.toBeNull());
+        expect(screen.findByTestId('roles-rail-option:builder')).toBeNull();
+    });
     describe('a Subagent row of the Session’s crew', () => {
         const codexKey = canonicalTargetKey('codex');
         const row: SessionCrewRowV1 = { rowId: 'scout', as: 'subagent', label: 'Scout', job: 'Read CI failures',

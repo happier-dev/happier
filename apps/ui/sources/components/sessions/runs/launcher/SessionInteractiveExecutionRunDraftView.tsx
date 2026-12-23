@@ -897,6 +897,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     // target Session's admission resolves it and stamps its engine.
     const { items: roles, status: rolesStatus } = useRoleRailCatalog();
     const engineConfiguration = intent === 'review' ? reviewLauncherEngineConfiguration(actionInput) : actionInput;
+    // A Role that runs as its own Session can't take background work, so it isn't offered.
+    const offeredRoles = React.useMemo(() => roles.filter(item => item.runsAs !== 'session'), [roles]);
     const chosenRoleId = typeof engineConfiguration.roleId === 'string' ? engineConfiguration.roleId : null;
     const roleValue = chosenRoleId ?? resolveExecutionRunImplicitRoleIdV1(intent) ?? null;
     const roleItem = roleValue ? roles.find((item) => item.roleId === roleValue) ?? null : null;
@@ -947,11 +949,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const openRoleSettings = React.useCallback(() => { router.push('/settings/roles' as never); }, [router]);
     const rolesRail = React.useMemo(() => buildRolesRailPickerOption({
         value: roleValue,
-        roles,
+        roles: offeredRoles,
         onChange: chooseRole,
         describeConsequence: describeRoleConsequence,
         onManageRoles: openRoleSettings,
-    }), [chooseRole, describeRoleConsequence, openRoleSettings, roleValue, roles]);
+    }), [chooseRole, describeRoleConsequence, offeredRoles, openRoleSettings, roleValue]);
 
     // The shared Who rows and their demanded model details consume the same launch choices.
     const selectedChoice = options.selectedBackendChoice;
@@ -1312,7 +1314,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         const item = roles.find(candidate => candidate.roleId === value);
         const selected = options.backendChoices.filter(choice => reviewers.some(reviewer => reviewer.kind === 'engine'
             && reviewer.engineId === (choice.reviewEngineId ?? choice.backendId)));
-        const rail = buildRolesRailPickerOption({ value: value ?? null, roles, onManageRoles: openRoleSettings,
+        const rail = buildRolesRailPickerOption({ value: value ?? null, roles: offeredRoles, onManageRoles: openRoleSettings,
             onChange: roleId => setInput(previous => {
                 const role = roles.find(candidate => candidate.roleId === roleId);
                 const follow = role?.agentTargetKey ? options.backendChoices.find(choice => isFreshExecutionRunBackendChoice(choice)
@@ -1376,7 +1378,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             render: (close: () => void) => rolesRail.renderDetailContent?.({ onRequestClose: close }) ?? null,
         } : undefined;
         return { details, whoAccessory };
-    }, [roles, options.backendChoices, options.profileChoices, openRoleSettings, agentDetails, reviewEngineInventory, reviewInheritedModel, machine.name,
+    }, [roles, offeredRoles, options.backendChoices, options.profileChoices, openRoleSettings, agentDetails, reviewEngineInventory, reviewInheritedModel, machine.name,
         props.sessionId, serverId, machineId, editable, rolesStatus, roleItem?.name, roleValue, rolesRail]);
 
     // What to review, first in every Review start (the sheet, or a Session's pane: lab reviews-1117 `entries`, one form):
