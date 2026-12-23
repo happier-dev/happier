@@ -24,7 +24,7 @@ import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverSco
 import { projectServerScopedSessionSendMessageResult, sendSessionMessageWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
-import { executeAccountHomeCloudAction } from '@/sync/api/externalActionAccountTransport';
+import { executeAccountHomeCloudAction, readActionMachineAtHome } from '@/sync/api/externalActionAccountTransport';
 import { randomUUID } from '@/platform/randomUUID';
 import { createUiAccountAction } from './accountActionDeps';
 import { readSessionMessageInputSchema } from './sessionMessageInputSchema';
@@ -57,7 +57,6 @@ export type SessionMessageTargetContext = ActionExecutorContext & {
     endpointUrl: string;
     credentialAuthorityKind: LazyActionAccountContext['credentialAuthorityKind'];
     facts: ReturnType<typeof projectSessionMessageTarget>;
-    hiddenByHome: boolean;
   }>;
 };
 
@@ -96,6 +95,8 @@ export type SessionMessageComposerSubmission = Readonly<{
 export function createSessionMessageDelivery(params: Readonly<{
   account?: LazyActionAccountContext;
   composerSubmission?: SessionMessageComposerSubmission;
+  /** A person wrote this message in the App. */
+  authoredInApp?: boolean;
   readTarget: (account: LazyActionAccountContext, sessionId: string, signal?: AbortSignal)
     => ReturnType<typeof readMachineControlTargetForSessionAuthority>;
   assertExpectedAccount: (account: Pick<LazyActionAccountContext, 'accountId'>, context?: ActionExecutorContext) => void;
@@ -157,7 +158,10 @@ export function createSessionMessageDelivery(params: Readonly<{
         && resolveMachineReachability(account.accountLifetime.scope, machine) === 'unreachable';
       // That Machine runs the Session without the person's sign-in, and the Action below would carry it there.
       const pendingWithoutSignIn = isMachineStartedByWaitingInput(machine) && args.requestedAction?.kind !== 'reset_start';
-      const hiddenByHome = currentPreparation?.hiddenByHome === true;
+      // The Home may have stopped showing that Machine to the person since the Session stopped. An exact miss can't say
+      // why, so a message that may wait goes to the Home's own input admission, which can.
+      const hiddenByHome = params.authoredInApp === true && args.context.surface === 'ui' && target.stopped && !isRecipient
+        && machineId !== null && (await readActionMachineAtHome(account, machineId, signal)).notFound;
       const pendingForHiddenMachine = hiddenByHome && args.requestedAction?.kind === 'enqueue';
       // A committed Stop distinguishes a closed runtime from a new Session waiting to start.
       const reopensStoppedSession = target.stoppedByPerson && args.requestedAction?.kind !== 'reset_start'

@@ -1618,7 +1618,8 @@ function deferActionPort<T>(create: () => T): () => T {
   };
 
   const deliverSessionMessage = createSessionMessageDelivery({ account: accountContext,
-    composerSubmission: opts?.sessionMessageComposerSubmission, readTarget: readAccountSessionControlTarget,
+    composerSubmission: opts?.sessionMessageComposerSubmission,
+    authoredInApp: opts?.sessionMessageAuthoringInput !== undefined, readTarget: readAccountSessionControlTarget,
     assertExpectedAccount: assertExpectedActionAccount });
 
   const readAccountAcpCatalog: NonNullable<ActionExecutorDeps['readAccountAcpCatalog']> = async ({ signal }) => {

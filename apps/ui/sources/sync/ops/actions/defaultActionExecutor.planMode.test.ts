@@ -666,6 +666,38 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/')).map(request => request.path)).toEqual([]);
     expect(outgoing.filter(request => request.method.startsWith('machine-a:'))).toEqual([]);
   });
+  it.each(['enqueue', 'send_now'] as const)('notices that the Home withdrew a stopped Session\'s Machine (%s)', async kind => {
+    const sessionId = `withdrawn-machine-${kind.replace('_', '-')}`;
+    const metadata = { path: '/repo', host: 'bob.local', machineId: 'machine-a', flavor: 'claude' } as const;
+    installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false, metadata }));
+    // The composer shows the Session as stopped.
+    storage.setState(state => ({ sessions: { ...state.sessions, [sessionId]: { ...state.sessions[sessionId]!, active: false } } }));
+    await answerSessionSendInputSchema();
+    // The app still lists the Machine; the Home's exact read no longer shows it.
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob',
+      machine: { activeAt: Date.now(), access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use',
+        resourceMode: 'plain', accessState: 'ready' } } })]);
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-a', status: 'not_found' }] } });
+    const baseline = createRootLayoutFeaturesResponse();
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({ capabilities: {
+      ...baseline.capabilities, session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 1 } } } }) } });
+    const pendingPath = `/v2/sessions/${sessionId}/pending`;
+    homes.answer(serverId, `POST ${pendingPath}`, { body: { requestedAction: { v: 1, kind }, pending: { localId: 'withdrawn' } } });
+    homes.answer(serverId, `/v1/sessions/${sessionId}`, { body: { success: true } });
+    const send = { sessionId, message: 'Go on', localId: 'withdrawn', reply: 'none' as const, requestedAction: { v: 1 as const, kind } };
+    const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+    // The composer hands over the text first and the delivery choice with the authored message.
+    const execute = createFrontDoorActionExecute(undefined, { sessionMessageAuthoringInput: () => send });
+
+    const result = await execute('session.message.send', { sessionId, message: send.message }, context());
+
+    // The Home alone can say why, so a message that may wait goes there; nothing is asked of the Machine.
+    expect(result, JSON.stringify(result)).toMatchObject(kind === 'enqueue' ? { ok: true } : { ok: false, errorCode: 'target_unavailable' });
+    expect(homes.requestsFor(pendingPath).filter(request => request.method === 'POST')).toHaveLength(kind === 'enqueue' ? 1 : 0);
+    expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/')).map(request => request.path)).toEqual([]);
+    expect(outgoing.filter(request => request.method.startsWith('machine-a:'))).toEqual([]);
+  });
   it('keeps attachment preflight guidance through the real wrapper and Action consumer', async () => {
     const sessionId = 'attachment-preflight';
     installSession(sessionId, { path: '/repo', machineId: 'machine-a', flavor: 'claude' });

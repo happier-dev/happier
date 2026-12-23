@@ -47,7 +47,7 @@ export async function prepareUiManagedMachineWake(
                 const machine = resolveServerScopedMachine(state, account.serverId, liveFacts.machineId);
                 if (machine && machine.managedInputRuntime?.state !== 'starting') {
                     const { serverId, accountId, endpointUrl, credentialAuthorityKind } = account;
-                    const targetFacts = { facts: liveFacts, serverId, accountId, endpointUrl, credentialAuthorityKind, hiddenByHome: false };
+                    const targetFacts = { facts: liveFacts, serverId, accountId, endpointUrl, credentialAuthorityKind };
                     return {
                         children: [],
                         executeAdmittedAction: execution => {
@@ -69,27 +69,17 @@ export async function prepareUiManagedMachineWake(
     const captureTarget = request.actionId === 'session.message.send' ? (read: SessionTargetRead) => {
         facts = projectSessionMessageTarget(read);
     } : undefined;
-    let hiddenMachineId: string | undefined;
-    const stoppedSendVisibility = composerSend && captureTarget && request.context.surface === 'ui' && request.approvalReplay !== true
-        && request.machineRuntimeDemand.activation === 'accepted-input'
-        ? {
-            applies: () => facts?.stopped === true && !facts.archived && !facts.isRecipient,
-            captureHidden: (machineId: string) => { hiddenMachineId = machineId; },
-        } : undefined;
     const result = await prepareManagedMachineWakeChildren(request,
-        createUiManagedMachineWakeReads(account, captureTarget, stoppedSendVisibility),
+        createUiManagedMachineWakeReads(account, captureTarget),
         execution => executeUiManagedMachineRuntimeDemand(execution, account));
-    const hiddenByHome = hiddenMachineId !== undefined && hiddenMachineId === facts?.machineId;
-    if (!facts || result && 'ok' in result && !hiddenByHome) return result;
-    // An exact inventory miss cannot distinguish withdrawal. Send may ask Home's
-    // existing input admission owner using the retained Session target.
-    const prepared = result && !('ok' in result) ? result : null;
+    if (!facts || result && 'ok' in result) return result;
+    const prepared = result;
     const executeWake = prepared?.executeAdmittedAction;
     // Input-owned wakes happen after delivery. An explicit wake runs before delivery
     // and may change the Session host, so its continuation must resolve fresh facts.
     if (executeWake && prepared?.children.some(child => child.role === 'managed-wake')) return prepared;
     const { serverId, accountId, endpointUrl, credentialAuthorityKind } = account;
-    const targetFacts = { facts, serverId, accountId, endpointUrl, credentialAuthorityKind, hiddenByHome };
+    const targetFacts = { facts, serverId, accountId, endpointUrl, credentialAuthorityKind };
     return {
         children: prepared?.children ?? [],
         ...prepared,
@@ -111,7 +101,6 @@ type SessionTargetRead = Awaited<ReturnType<typeof readMachineControlTargetForSe
 /** Preparation resolves the captured Home's exact Session target once. */
 export function createUiManagedMachineWakeReads(account: LazyActionAccountContext,
     captureTarget?: (read: SessionTargetRead) => void,
-    stoppedSendVisibility?: Readonly<{ applies: () => boolean; captureHidden: (machineId: string) => void }>,
 ): ManagedWakePreparationReads {
     return {
         readMachineTarget: async (machineId, context) => {
@@ -119,13 +108,9 @@ export function createUiManagedMachineWakeReads(account: LazyActionAccountContex
                 const machine = await getSyncSingleton().ensureMachineInventoryTarget({ serverId: account.serverId, machineId });
                 account.assertCurrent();
                 let managedMachineRef = machine?.managedMachineRef;
-                const checkStoppedSendVisibility = stoppedSendVisibility?.applies() === true;
-                if (managedMachineRef === undefined || checkStoppedSendVisibility) {
-                    const { row, notFound } = await readActionMachineAtHome(account, machineId, context.signal);
-                    if (!row) {
-                        if (notFound && checkStoppedSendVisibility) stoppedSendVisibility?.captureHidden(machineId);
-                        return { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' };
-                    }
+                if (managedMachineRef === undefined) {
+                    const { row } = await readActionMachineAtHome(account, machineId, context.signal);
+                    if (!row) return { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' };
                     managedMachineRef = row.managedMachineRef;
                 }
                 account.assertCurrent();
