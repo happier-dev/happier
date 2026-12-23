@@ -3853,6 +3853,42 @@ describe('PluginSurfacePlacementHost', () => {
             await screen.unmount();
         }
     });
+    it('keeps a mounted plugin page when the plugin projection around it is refreshed', async () => {
+        const { PluginPageContent } = await import('../pages/PluginPageContent');
+        const { resolvePluginPages } = await import('../pages/pluginPages');
+        const { createPluginSurfaceDestinationNavigationBinding, PluginSurfaceDestinationNavigationBindingProvider } = await import('./pluginSurfaceDestinationNavigation');
+        reactNativeSurfaceRuntime.enabled = true;
+        reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(() => React.createElement('Text', { testID: 'refreshed-plugin-page' }, 'Notes')) };
+        const placement = surfacePlacementFixture({
+            binding: { pluginId: 'acme.browser', destinationId: 'notes', rendererId: 'native-panel', container: 'appPage', target: { kind: 'app' } },
+            renderer: { kind: 'reactNative', contributionId: 'native-panel' }, display: { label: 'Notes' },
+        });
+        const page = resolvePluginPages({ target: { kind: 'app' }, placements: [placement] })[0];
+        if (!page) throw new Error('Expected admitted plugin page');
+        const target = primeExactTargetedContributions({ pluginId: 'acme.browser', occurrenceId: placement.occurrenceId! });
+        const model = withMountedTargetPackage(generatedReactNativeProjection, target, { displayName: 'Notes', version: '3.2.1' });
+        const navigation = createPluginSurfaceDestinationNavigationBinding({ placements: [], targetKind: 'app', projection: model,
+            accountLifetime: pluginSurfaceAccountLifetime.value });
+        const routePathFor = (subPath: string) => `/plugins/acme.browser/notes/${subPath}`;
+        const reload = () => {};
+        const renderPage = (pluginUiProjection: typeof model) => <PluginSurfaceDestinationNavigationBindingProvider binding={navigation}>
+            <PluginPageContent pluginId="acme.browser" localId="notes" page={page} routePathFor={routePathFor} subPath="first"
+                projection={{ pluginUiProjection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+                    machineId: 'machine_1', serverId: 'server-a', platform: 'web', accountLifetime: pluginSurfaceAccountLifetime.value,
+                    reloadConnectedAccountProjection: reload, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: reload }} />
+        </PluginSurfaceDestinationNavigationBindingProvider>;
+        const screen = await renderScreen(renderPage(model));
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('refreshed-plugin-page'), surfaceFixtureDiagnostics(screen, 'acme.browser')).not.toBeNull());
+            await flushHookEffects({ cycles: 2 });
+            const mounted = (reactNativeSurfaceProps.at(-1) as { renderContext: RenderContext }).renderContext;
+            await screen.update(renderPage({ ...model }));
+            await flushHookEffects({ cycles: 2 });
+            // A page rebuilt here loses every read it had running.
+            expect(mounted.signal.aborted).toBe(false);
+            expect((reactNativeSurfaceProps.at(-1) as { renderContext: RenderContext }).renderContext.hostApi).toBe(mounted.hostApi);
+        } finally { await screen.unmount(); }
+    });
     it('protects a real plugin page on Back, close and target-location replacement with the host dirty decision', async () => {
         const { PluginPageContent } = await import('../pages/PluginPageContent');
         const { resolvePluginPages } = await import('../pages/pluginPages');

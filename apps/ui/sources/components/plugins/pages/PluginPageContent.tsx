@@ -293,13 +293,14 @@ export function PluginPageContent(props: Readonly<{
         ...(props.reviewContext ? { review: props.reviewContext } : {}),
     }), [pageLaunchInput, props.subPath, props.reviewContext]);
     const temporaryPageOwner = (destinationInstance ?? nativeScene)?.navigation?.openTemporaryPage;
-    const pageOpenFacts = React.useRef({ isFocused, isVisible, pageIsLive, temporaryPageOwner });
-    pageOpenFacts.current = { isFocused, isVisible, pageIsLive, temporaryPageOwner };
+    const pageOpenFacts = React.useRef({ isFocused, isVisible, pageIsLive, temporaryPageOwner, isPageHeaderActionCurrent });
+    pageOpenFacts.current = { isFocused, isVisible, pageIsLive, temporaryPageOwner, isPageHeaderActionCurrent };
+    // Reads its facts when called: a new identity here rebuilds the mounted page and ends every read it has running.
     const openTemporaryPage = React.useCallback<OpenTemporaryWorkspacePage>((href, stage) => {
         const facts = pageOpenFacts.current;
-        if (!facts.isFocused || !facts.isVisible || !facts.pageIsLive || !isPageHeaderActionCurrent()) return false;
+        if (!facts.isFocused || !facts.isVisible || !facts.pageIsLive || !facts.isPageHeaderActionCurrent()) return false;
         return facts.temporaryPageOwner?.(href, stage) ?? false;
-    }, [isPageHeaderActionCurrent]);
+    }, []);
     // The App binding keeps the qualified resolver. This mount lends only its
     // own runtime-local Workspace operation for a requested temporary page.
     const appOpenSurface = appTargetBinding?.openSurface;
