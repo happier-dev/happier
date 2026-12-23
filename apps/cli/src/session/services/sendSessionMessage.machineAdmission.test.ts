@@ -165,7 +165,16 @@ describe('sendSessionMessage machine admission', () => {
     })).resolves.toEqual({
       ok: false,
       code: 'session_not_found',
-      admissionResult: { status: 'rejected', code: 'session_input_target_unavailable' },
+      admissionResult: {
+        status: 'rejected',
+        code: 'session_input_target_unavailable',
+        failureCause: {
+          phase: 'session.message.target_lookup',
+          errorClass: 'UnknownThrownValue',
+          errorCode: 'session_input_target_unavailable',
+          httpStatus: null,
+        },
+      },
     });
   });
 
