@@ -79,6 +79,7 @@ import { executeExternalAction } from '@/daemon/externalActions/executeExternalA
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { prepareApiTokenDeploymentAccountProjection, prepareRequesterAccountActionContext, projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
 import { listCompiledActionCliCommands } from '@/cli/actions/compiledCommands';
@@ -529,7 +530,7 @@ describe('createCliActionDeps workflow boundary', () => {
       invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
       availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false,
         inspectExecution: false, disabledReasons: [] }, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:01.000Z' });
-    const sealedKey = Buffer.alloc(105, 7).toString('base64');
+    const sealedKey = Buffer.concat([Buffer.of(ENCRYPTED_DATA_KEY_LEGACY_TAG), Buffer.alloc(104, 7)]).toString('base64');
     const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: 'account-1',
       encryptionMode: 'e2ee', access: 'owner', dataEncryptionKey: sealedKey, callerDataEncryptionKey: sealedKey,
       recipients: [], visibleTeamId: null, ownerAccountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'b'.repeat(64) } });
@@ -3206,7 +3207,8 @@ describe('createCliActionDeps workflow boundary', () => {
         : body.invocationId === rootId
           ? { index: rootIndex, contentEnvelope: rootContentEnvelope, parentRevision: 2 } : null } };
       if (body.operation === 'invocations.list') return { data: {
-        invocations: [rootIndex, index], parentRevision: 2, keyCensus } };
+        invocations: [rootIndex, index], parentRevision: 2, keyCensus,
+        ...(body.progressEnvelopes ? { progressEnvelopesByInvocationId: { [rootId]: rootContentEnvelope, [recordId]: contentEnvelope } } : {}) } };
       throw new Error(`unexpected_effect:${String(body.operation)}`);
     });
     let replyCustodyUnavailable = false;
