@@ -28,6 +28,17 @@ import { summarizeChanges, summarizeTotals, type StatementView } from './stateme
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const statementKey = (view: StatementView) => view.row.key;
 
+/** What a list row says changed since your last look; a table gives it a column of its own. */
+function statementComparison(view: StatementView, translate: PluginTranslate): string | null {
+  const mean = formatDuration(view.change?.meanTimeMs);
+  if (mean !== null) {
+    return translate('plugins.database.insights.meanSinceLine', 'mean {mean} since your last look', { mean });
+  }
+  return view.isNew
+    ? translate('plugins.database.insights.newLine', 'new since your last look')
+    : null;
+}
+
 /**
  * A list row's quiet second line (a phone, or a list beside an opened statement). It draws no Calls or Mean column, so
  * it says them first, then what changed since your last look (lab dbInsights/statementsp "18,420 calls · 41.2 ms").
@@ -45,24 +56,8 @@ export function statementByline(
   );
   const mean = formatDuration(view.meanMs);
   if (mean !== null) parts.push(mean);
-  if (view.change && view.change.meanTimeMs !== null) {
-    parts.push(
-      translate(
-        'plugins.database.insights.meanSinceLine',
-        'mean {mean} since your last look',
-        {
-          mean: formatDuration(view.change.meanTimeMs) ?? '',
-        },
-      ),
-    );
-  } else if (view.isNew) {
-    parts.push(
-      translate(
-        'plugins.database.insights.newLine',
-        'new since your last look',
-      ),
-    );
-  }
+  const comparison = statementComparison(view, translate);
+  if (comparison !== null) parts.push(comparison);
   return parts.join(' · ');
 }
 
@@ -249,6 +244,8 @@ export function StatementsView(
     openKey,
     onOpenChange: setOpenKey,
   });
+  // A first look has nothing to compare, so the table draws no empty column for it.
+  const compared = props.views.some((view) => view.isNew || view.change !== undefined);
   const anatomy = React.useMemo<CollectionAnatomy<StatementView>>(() => {
     const fields: CollectionField<StatementView>[] = [
       {
@@ -275,6 +272,18 @@ export function StatementsView(
           <Text variant="body" numberOfLines={1} value={formatDuration(view.meanMs) ?? '—'} />
         ),
       },
+      ...(compared ? [{
+        key: 'since',
+        // Beside Mean, which covers the whole time the statistics do: the same figure for the calls since.
+        title: translate('plugins.database.insights.sinceLookTitle', 'Since last look'),
+        minWidth: 100,
+        priority: 1.5,
+        align: 'end' as const,
+        render: (view: StatementView) => (
+          <Text variant="body" numberOfLines={1} value={formatDuration(view.change?.meanTimeMs)
+            ?? (view.isNew ? translate('plugins.database.insights.newTitle', 'New') : '—')} />
+        ),
+      }] : []),
       {
         key: 'rows',
         title: translate('plugins.database.insights.rowsPerCall', 'Rows per call'),
@@ -306,7 +315,7 @@ export function StatementsView(
         title: translate('plugins.database.insights.statement', 'Statement'),
       },
     };
-  }, [translate]);
+  }, [compared, translate]);
   const viewsByKey = React.useMemo(() => {
     const map = new Map<string, StatementView>();
     for (let i = 0; i < props.views.length; i += 1) {
