@@ -12,6 +12,25 @@ import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/s
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 describe('mergeSessionMetadataForStartup', () => {
+    it.each([undefined, 100, 250])('adopts the newest connected account selection when a Session reopens (launch witness %s)', launchedAt => {
+        const serviceId = 'happier.agent.kimi/kimi-code';
+        const switched = { v: 2 as const, bindingsByServiceId: {
+            [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId: 'published-pool' },
+        } };
+        const launch = { v: 2 as const, bindingsByServiceId: {
+            [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId: 'launch-profile' },
+        } };
+        const merged = mergeSessionMetadataForStartup({
+            current: createTestMetadata({ connectedServices: switched, connectedServicesUpdatedAt: 200 }),
+            next: createTestMetadata({ connectedServices: launch, connectedServicesUpdatedAt: launchedAt }),
+            mode: 'attach', nowMs: 300,
+        });
+
+        const launchIsNewer = launchedAt === 250;
+        expect(merged.connectedServices).toEqual(launchIsNewer ? launch : switched);
+        expect(merged.connectedServicesUpdatedAt).toBe(launchIsNewer ? launchedAt : 200);
+    });
+
     it.each(['native', 'account_provider_connection', 'team_resource'] as const)('starts with the exact typed %s model source', source => {
         const modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 100, ref: {
             source, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'selected-model',

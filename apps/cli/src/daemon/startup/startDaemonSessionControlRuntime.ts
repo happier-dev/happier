@@ -6632,6 +6632,7 @@ export async function startDaemonSessionControlRuntime(
           const result =
             await applyConnectedServiceAuthGenerationToTrackedSession({
               getChildren: () => Array.from(params.trackedSessionsByKey.values()),
+              sessionLaunchActivity: spawnRequestCoalescer,
               resolveInactiveSession: async ({ sessionId }) => {
                 await assertSessionAccountCurrent(sessionId, accountContext);
                 return await resolveInactiveConnectedServiceSessionContext({
@@ -16211,6 +16212,7 @@ export async function startDaemonSessionControlRuntime(
             const result = await switchSessionConnectedServiceAuth({
               core: connectedServiceSessionAuthSwitchCore,
               getChildren: () => Array.from(params.trackedSessionsByKey.values()),
+              sessionLaunchActivity: spawnRequestCoalescer,
               resolveInactiveSession: async ({ sessionId }) => {
                 await assertSessionAccountCurrent(sessionId, accountContext);
                 return await resolveInactiveConnectedServiceSessionContext({

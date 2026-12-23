@@ -22,6 +22,7 @@ import { SessionConnectedServiceAuthSwitchReceiptSchema } from '@happier-dev/pro
 import type { AgentConnectedAccountLaunchContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { TrackedSession } from '@/daemon/types';
+import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer } from '@/daemon/spawn/spawnRequestCoalescer';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/requestPlannedRunnerRestart';
@@ -1119,15 +1120,25 @@ describe('switchSessionConnectedServiceAuth', () => {
     const children: TrackedSession[] = [];
     const racingRunner = trackedSession({ happySessionId: 'sess_raced' });
     const restartSession = vi.fn(async () => {});
-    const persistSessionBindings = vi.fn(async () => {});
-    const settleRacingSessionSpawns = vi.fn(async () => { children.push(racingRunner); });
+    const launches = createSpawnRequestCoalescer();
+    const persisted = Promise.withResolvers<void>();
+    const launch = launches.run(
+      computeDaemonSpawnRequestKey({ directory: '/tmp', existingSessionId: 'sess_raced' }),
+      async () => {
+        // The native runner's registration arrives after the metadata write settles.
+        await persisted.promise;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        children.push(racingRunner);
+        return { type: 'success', sessionId: 'sess_raced' };
+      },
+    );
 
     const result = await switchSessionConnectedServiceAuth({
       core: createCore(),
       postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
       getChildren: () => children,
       resolveInactiveSession: async () => ({ agentId: 'claude', connectedServices: bindings('old-profile') }),
-      settleRacingSessionSpawns,
+      sessionLaunchActivity: launches,
       api: {
         listConnectedServiceProfiles: async () => ({
           serviceId: 'happier.agent.claude/anthropic',
@@ -1136,26 +1147,25 @@ describe('switchSessionConnectedServiceAuth', () => {
       },
       resolveContinuity: async () => ({ mode: 'restart_rematerialize' }),
       restartSession,
-      persistSessionBindings,
+      persistSessionBindings: async () => { persisted.resolve(); },
       hotApply: async () => ({ ok: true }),
       registerHotApplyTargets: () => {},
       emitSessionEvent: () => {},
       request: { sessionId: 'sess_raced', agentId: 'claude', bindings: bindings('new-profile') },
     });
 
-    expect(settleRacingSessionSpawns).toHaveBeenCalledWith({ sessionId: 'sess_raced' });
+    await launch;
     expect(restartSession).toHaveBeenCalledWith(racingRunner);
     expect(result).toMatchObject({ ok: true, action: 'restart_requested' });
   });
 
   it('keeps the inactive result when no resume spawn raced the switch', async () => {
-    const settleRacingSessionSpawns = vi.fn(async () => {});
     await expect(switchSessionConnectedServiceAuth({
       core: createCore(),
       postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
       getChildren: () => [],
       resolveInactiveSession: async () => ({ agentId: 'claude', connectedServices: bindings('old-profile') }),
-      settleRacingSessionSpawns,
+      sessionLaunchActivity: createSpawnRequestCoalescer(),
       api: {
         listConnectedServiceProfiles: async () => ({
           serviceId: 'happier.agent.claude/anthropic',
@@ -1170,7 +1180,6 @@ describe('switchSessionConnectedServiceAuth', () => {
       emitSessionEvent: () => {},
       request: { sessionId: 'sess_idle', agentId: 'claude', bindings: bindings('new-profile') },
     })).resolves.toMatchObject({ ok: true, action: 'metadata_updated' });
-    expect(settleRacingSessionSpawns).toHaveBeenCalledWith({ sessionId: 'sess_idle' });
   });
 
   it('preserves a qualified Connected Account service through inactive Session switching', async () => {

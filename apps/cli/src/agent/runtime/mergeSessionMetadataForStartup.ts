@@ -32,6 +32,7 @@ import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTarget
 import { hasSameSessionCheckout } from '@/session/metadata/sessionCheckoutIdentity';
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { SessionModelSelectionV2Schema, type SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
+import { resolveLatestConnectedServiceBindings } from '@/daemon/connectedServices/connectedServiceRuntimeSnapshot';
 
 /** Initial birth precedes Home's native binding allocation. Fill only that
  * missing representation from the exact accepted source; never replace a
@@ -481,6 +482,13 @@ export function mergeSessionMetadataForStartup(opts: {
         }
         for (const key of ['workspaceLocationId', 'workspaceCheckoutId'] as const) {
             delete (merged as Record<string, unknown>)[key];
+        }
+
+        // A later account switch can publish a binding after the launch snapshot was taken.
+        const bindings = resolveLatestConnectedServiceBindings(opts.next, opts.current);
+        if (bindings) {
+            merged.connectedServices = bindings.connectedServices;
+            merged.connectedServicesUpdatedAt = bindings.connectedServicesUpdatedAt;
         }
 
         for (const key of opts.metadataKeysToUnsetOnAttach ?? []) {

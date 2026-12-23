@@ -21,6 +21,10 @@ function normalizeNonEmptyString(raw: unknown): string | null {
   return s.length > 0 ? s : null;
 }
 
+function existingSessionSerializationKey(sessionId: string): string {
+  return `existing:${sessionId}`;
+}
+
 function hashRecordValues(record: Record<string, string> | undefined): Record<string, string> | null {
   if (!record || typeof record !== 'object') return null;
   const keys = Object.keys(record).sort();
@@ -177,7 +181,7 @@ export function computeDaemonSpawnRequestKey(
 ): DaemonSpawnRequestKey {
   const existingSessionId = normalizeNonEmptyString(options.existingSessionId);
   if (existingSessionId) {
-    const serializationKey = `existing:${existingSessionId}`;
+    const serializationKey = existingSessionSerializationKey(existingSessionId);
     const { executionAuthorization, persistedTakeoverAdmission } = options;
     const authorizationKey = executionAuthorization
       ? executionAuthorization.requestedAt === undefined
@@ -260,6 +264,11 @@ export function createSpawnRequestCoalescer() {
 
   return {
     hasInFlightRequests: () => inFlightByKey.size > 0 || requesterSettlements > 0,
+    async settleExistingSessionLaunch(sessionId: string): Promise<void> {
+      const launch = serializationTailByKey.get(existingSessionSerializationKey(sessionId));
+      // The launch reports its own failure. The caller only needs to know whether a runner registered.
+      await launch?.catch(() => undefined);
+    },
     async runWithRequesterSettlement<T>(work: () => Promise<T>): Promise<T> {
       requesterSettlements += 1;
       try {

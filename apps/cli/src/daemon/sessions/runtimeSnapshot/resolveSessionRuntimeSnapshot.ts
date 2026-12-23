@@ -15,7 +15,6 @@ import {
 import { omitLaunchScopedSpawnOptions } from '@/daemon/spawn/omitLaunchScopedSpawnOptions';
 import { hasStoredSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
-import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { readAppliedSessionCapabilitySelectionFromMetadataV1, readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -33,6 +32,7 @@ import {
 } from '@/daemon/connectedServices/materialization/identity';
 import { readPersistedProviderResumeState } from '@/providers/lifecycle/readPersistedResumeSelection';
 import { PortableRuntimeDescriptorV1Schema, readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtimeDescriptorV1';
+import { resolveLatestConnectedServiceBindings } from '@/daemon/connectedServices/connectedServiceRuntimeSnapshot';
 
 export class SessionRuntimeDescriptorSelectionError extends Error {
   readonly code = 'session_runtime_descriptor_agent_mismatch';
@@ -97,14 +97,6 @@ export type ResolveSessionRuntimeSnapshotResult = Readonly<{
 
 type CandidateSource = 'persisted' | 'tracked' | 'incoming';
 type TimestampedCandidate<T> = SnapshotValue<T> & Readonly<{ source: CandidateSource }>;
-type ConnectedServicesCandidate = Readonly<{
-  source: CandidateSource;
-  value: ConnectedServiceBindingsV2;
-  updatedAt: number | null;
-}>;
-type SpawnSessionOptionsWithConnectedServicesTimestamp = SpawnSessionOptions & {
-  connectedServicesUpdatedAt?: unknown;
-};
 
 const SOURCE_PRIORITY: Record<CandidateSource, number> = {
   persisted: 1,
@@ -142,64 +134,10 @@ function readAgentIdFromOptions(options: SpawnSessionOptions | null | undefined)
   return agentId || null;
 }
 
-function parseConnectedServices(value: unknown): ConnectedServiceBindingsV2 | null {
-  const parsed = ConnectedServiceBindingsV2IngressSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
-
 function parseCapabilitySelection(value: unknown): SessionCapabilitySelectionV1 | null {
   if (value === undefined || value === null) return null;
   const parsed = SessionCapabilitySelectionV1Schema.safeParse(value);
   return parsed.success ? parsed.data : null;
-}
-
-function hasBoundConnectedService(value: ConnectedServiceBindingsV2 | null): value is ConnectedServiceBindingsV2 {
-  return Boolean(value && Object.keys(value.bindingsByServiceId).length > 0);
-}
-
-function readConnectedServicesCandidate(
-  value: unknown,
-  updatedAtValue: unknown,
-  source: CandidateSource,
-): ConnectedServicesCandidate | null {
-  if (value === undefined) return null;
-  const parsed = parseConnectedServices(value);
-  if (!parsed) return null;
-  return {
-    source,
-    value: parsed,
-    updatedAt: normalizeFiniteTimestamp(updatedAtValue),
-  };
-}
-
-function readConnectedServicesUpdatedAt(
-  options: SpawnSessionOptions | null | undefined,
-): unknown {
-  if (!options || typeof options !== 'object') return undefined;
-  return (options as SpawnSessionOptionsWithConnectedServicesTimestamp).connectedServicesUpdatedAt;
-}
-
-function chooseConnectedServicesCandidate(
-  candidates: ReadonlyArray<ConnectedServicesCandidate | null>,
-): ConnectedServicesCandidate | null {
-  const valid = candidates.filter((candidate): candidate is ConnectedServicesCandidate => candidate !== null);
-  if (valid.length < 1) return null;
-
-  const timestamped = valid.filter((candidate) => candidate.updatedAt !== null);
-  if (timestamped.length > 0) {
-    return [...timestamped].sort((left, right) => {
-      const timestampDelta = (right.updatedAt ?? 0) - (left.updatedAt ?? 0);
-      if (timestampDelta !== 0) return timestampDelta;
-      return SOURCE_PRIORITY[right.source] - SOURCE_PRIORITY[left.source];
-    })[0];
-  }
-
-  const bound = valid.filter((candidate) => hasBoundConnectedService(candidate.value));
-  if (bound.length > 0) {
-    return [...bound].sort((left, right) => SOURCE_PRIORITY[right.source] - SOURCE_PRIORITY[left.source])[0];
-  }
-
-  return [...valid].sort((left, right) => SOURCE_PRIORITY[right.source] - SOURCE_PRIORITY[left.source])[0];
 }
 
 function chooseTimestamped<T>(
@@ -362,8 +300,7 @@ function applySnapshotToSpawnOptions(
   if (snapshot.connectedServices) {
     next.connectedServices = snapshot.connectedServices;
     if (snapshot.connectedServicesUpdatedAt !== null) {
-      (next as SpawnSessionOptionsWithConnectedServicesTimestamp).connectedServicesUpdatedAt =
-        snapshot.connectedServicesUpdatedAt;
+      next.connectedServicesUpdatedAt = snapshot.connectedServicesUpdatedAt;
     }
   }
 
@@ -437,23 +374,9 @@ export function resolveSessionRuntimeSnapshot(
   // be reinterpreted as native by takeover, respawn, or inactive replay callers.
   const persistedProvider = readPersistedProviderResumeState(params.persistedMetadata ?? null);
 
-  const connectedServices = chooseConnectedServicesCandidate([
-    readConnectedServicesCandidate(
-      params.persistedMetadata?.connectedServices,
-      params.persistedMetadata?.connectedServicesUpdatedAt,
-      'persisted',
-    ),
-    readConnectedServicesCandidate(
-      params.trackedSpawnOptions?.connectedServices,
-      readConnectedServicesUpdatedAt(params.trackedSpawnOptions),
-      'tracked',
-    ),
-    readConnectedServicesCandidate(
-      params.incomingOptions.connectedServices,
-      readConnectedServicesUpdatedAt(params.incomingOptions),
-      'incoming',
-    ),
-  ]);
+  const connectedServices = resolveLatestConnectedServiceBindings(
+    params.incomingOptions, params.trackedSpawnOptions, params.persistedMetadata,
+  );
 
   const modelTargetKey = resolveModelTargetKey(params);
   const explicitResumeId = chooseExplicitVendorResumeId(params);
@@ -487,8 +410,8 @@ export function resolveSessionRuntimeSnapshot(
       modelId: teamModelSelection.ref.modelId } : nativeSelection?.ref ?? null } : null;
   const snapshot: SessionRuntimeSnapshot = {
     sessionId: readSessionId(params.incomingOptions),
-    connectedServices: connectedServices?.value ?? null,
-    connectedServicesUpdatedAt: connectedServices?.updatedAt ?? null,
+    connectedServices: connectedServices?.connectedServices ?? null,
+    connectedServicesUpdatedAt: connectedServices?.connectedServicesUpdatedAt ?? null,
     connectedServiceMaterializationIdentityV1: chooseConnectedServiceMaterializationIdentity(params),
     capabilitySelection:
       (params.persistedMetadata && (params.persistedMetadata.mcpSelectionV1 !== undefined || params.persistedMetadata.skillSelectionV1 !== undefined)

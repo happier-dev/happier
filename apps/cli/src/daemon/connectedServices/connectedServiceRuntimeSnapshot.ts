@@ -48,6 +48,25 @@ export function readConnectedServiceRuntimeSnapshot(value: unknown): ConnectedSe
   };
 }
 
+/** Prefer a newer accepted binding, then the first source in launch precedence order. */
+export function resolveLatestConnectedServiceBindings(...sources: readonly unknown[]): Readonly<{
+  connectedServices: ConnectedServiceBindingsV2;
+  connectedServicesUpdatedAt?: number;
+}> | null {
+  const candidates = sources.map(readConnectedServiceRuntimeSnapshot).filter(
+    (candidate): candidate is ConnectedServiceRuntimeSnapshot & { connectedServices: ConnectedServiceBindingsV2 } =>
+      candidate.connectedServices !== undefined,
+  );
+  const newest = candidates.filter(candidate => candidate.connectedServicesUpdatedAt !== undefined)
+    .sort((left, right) => (right.connectedServicesUpdatedAt ?? 0) - (left.connectedServicesUpdatedAt ?? 0))[0];
+  const selected = newest ?? candidates.find(hasConnectedServiceBindings) ?? candidates[0];
+  if (!selected) return null;
+  return {
+    connectedServices: selected.connectedServices,
+    connectedServicesUpdatedAt: selected.connectedServicesUpdatedAt,
+  };
+}
+
 export function mergeConnectedServiceRuntimeSnapshots(
   primary: ConnectedServiceRuntimeSnapshot,
   fallback: ConnectedServiceRuntimeSnapshot,

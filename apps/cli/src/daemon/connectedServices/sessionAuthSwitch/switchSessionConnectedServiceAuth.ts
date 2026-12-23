@@ -593,7 +593,10 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
    * its binding. Such a spawn may have read the previous binding; once it has registered its runner,
    * the switch re-runs on that tracked runner so it adopts the accepted binding.
    */
-  settleRacingSessionSpawns?(input: Readonly<{ sessionId: string }>): Promise<void>;
+  sessionLaunchActivity?: Pick<
+    ReturnType<typeof import('@/daemon/spawn/spawnRequestCoalescer').createSpawnRequestCoalescer>,
+    'settleExistingSessionLaunch'
+  >;
   resolveInactiveSession?(input: Readonly<{ sessionId: string }>): Promise<Readonly<{
     /** Absent when the Session declares no Agent this daemon has installed. */
     agentId: CatalogAgentId | null;
@@ -1903,7 +1906,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
       return failureResult('metadata_update_failed', { failurePhase: 'metadata', diagnosticSource });
     }
 
-    await input.settleRacingSessionSpawns?.({ sessionId: input.request.sessionId });
+    await input.sessionLaunchActivity?.settleExistingSessionLaunch(input.request.sessionId);
     if (findTrackedSession(input.getChildren(), input.request.sessionId)) {
       return await applyConnectedServiceAuthGenerationToTrackedSession(input);
     }
