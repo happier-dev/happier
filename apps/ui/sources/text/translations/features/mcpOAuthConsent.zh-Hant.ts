@@ -24,7 +24,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     limited: { title: "受限", description: "僅限你選擇的動作、工作階段和模型。" },
     profiles: { notOwnerExclusive: "其他人可以編輯此預設，或已編輯過它。", profileUnavailable: "此連線無法使用此預設。" },
     approveOn: "{app} 可以在你的工作階段中回應它們。",
-    encryptedAccount: "在您允許加密內容之前，此助理不能使用外掛操作。",
+    encryptedAccount: "在你允許加密內容之前，此助理不能使用外掛操作。",
     summaryApprove: "可以回應權限請求",
     summaryChoose: "請選擇動作、工作階段或模型",
     stepTitle: "{app} 可以執行哪些動作？",
