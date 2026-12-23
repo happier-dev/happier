@@ -2485,7 +2485,7 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it('refuses to seal an Account content root to a Machine reached by a Restricted direct grant', async () => {
+    it('seals the sign-in alone to a Machine reached by a direct grant, and nothing to a Restricted one', async () => {
         const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
         const fixture = await createFixture({ qualifiedPat: false });
         const keys = tweetnacl.box.keyPair();
@@ -2500,6 +2500,8 @@ describe("external Action execution authorization", () => {
         const token = await auth.createToken(requester.id, undefined,
             { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
         const { app } = await createApp(fixture.team.id, false);
+        // One request's own key; the Account keys stay with the requester.
+        const transportMaterial = { type: 'dataKey' as const, machineKey: Uint8Array.from(randomBytes(32)) };
         const mint = async () => {
             const response = await app.inject({
                 method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
@@ -2507,7 +2509,7 @@ describe("external Action execution authorization", () => {
                 payload: { v: 1, machineId: fixture.machine.id, envelope: sealExternalActionRequestV2({
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes,
-                    material: { type: 'dataKey', machineKey: keys.secretKey },
+                    material: transportMaterial,
                     binding: { serverIdentityId: homeId, accountId: requester.id,
                         authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch }, actionId,
                         requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: fixture.machine.id } },
@@ -2518,18 +2520,28 @@ describe("external Action execution authorization", () => {
             return ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
         };
         const seal = (authorization: ExternalActionExecutionAuthorizationV1, credentials: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['credentials']) =>
-            sealExternalActionRequesterAccountContextV1({ authorization, credentials, purpose: { kind: 'external_action' },
+            sealExternalActionRequesterAccountContextV1({ authorization, credentials, transportMaterial, purpose: { kind: 'external_action' },
                 installationPublicKey: fixture.keyPair.publicKey, randomBytes });
         try {
+            const accountKeys = [
+                { encryption: { publicKey: encodeBase64(keys.publicKey), machineKey: encodeBase64(keys.secretKey) } },
+                { rotatedContent: { contentRoot: encodeBase64(randomBytes(32)), recoveryLocator: encodeBase64(randomBytes(32)) } },
+            ];
             const full = await mint();
-            expect(seal(full, { token, encryption: { publicKey: encodeBase64(keys.publicKey), machineKey: encodeBase64(keys.secretKey) } })
-                .requesterAccountContext).toBeDefined();
+            expect(seal(full, { token }).requesterAccountContext).toBeDefined();
+            for (const accountKey of accountKeys) {
+                expect(() => seal(full, { token, ...accountKey })).toThrow(expect.objectContaining({ issues: [
+                    expect.objectContaining({ code: 'unrecognized_keys', keys: Object.keys(accountKey), path: ['credentials'] }),
+                ] }));
+            }
             await db.machineGrant.update({ where: { id: grant.id }, data: { accessClass: 'restricted' } });
             const restricted = await mint();
             expect(restricted.binding).toMatchObject({ accountId: requester.id, restrictedTarget: true });
-            expect(() => seal(restricted, { token, rotatedContent: {
-                contentRoot: encodeBase64(randomBytes(32)), recoveryLocator: encodeBase64(randomBytes(32)),
-            } })).toThrow(expect.objectContaining({ errorCode: 'requester_account_material_unavailable', effectAttempted: false }));
+            for (const credentials of [{ token }, ...accountKeys.map(accountKey => ({ token, ...accountKey }))]) {
+                expect(() => seal(restricted, credentials)).toThrow(expect.objectContaining({
+                    errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+                }));
+            }
         } finally { await app.close(); }
     });
 
