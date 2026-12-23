@@ -47,6 +47,14 @@ export function describeUnnamedApprovalSession(
     : t('detailPages.approval.sessionElsewhere');
 }
 
+/** The Session that asked. A request about another Session records that one as its origin's `sessionId`. */
+export function readApprovalAskingSessionId(
+  request: Readonly<{ executionOriginV1?: Readonly<{ caller?: Readonly<{ kind?: string; sessionId?: string }> }> }> | null | undefined,
+): string | null {
+  const caller = request?.executionOriginV1?.caller;
+  return caller?.kind === 'session' ? caller.sessionId ?? null : null;
+}
+
 /**
  * The surface a request arrived through, read once for every approval surface. A signed external
  * MCP request can replay with a UI origin, so its requested surface names the requester. A Workflow

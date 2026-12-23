@@ -163,6 +163,8 @@ const IncludedStepFields = React.memo(function IncludedStepFields(props: Readonl
               : t('approvals.includedStepsDescriptionOnMachine', { machine: places[0]! })}>
             {titles.map((title, index) => {
               const keepsOn = props.steps[index]!.keepsOn;
+              // The same step in the same place reads once (a delete stops its Session in two ways).
+              if (!keepsOn && titles.indexOf(title) < index) return null;
               const testID = `${props.testID}.rows.row:step.${index}`;
               return keepsOn ? <KeepsOnStep key={`step.${index}`} title={title} serverId={props.serverId} {...keepsOn} testID={testID} />
                 : <Item key={`step.${index}`} title={title} mode="info" showChevron={false} testID={testID} />;

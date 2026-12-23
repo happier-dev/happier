@@ -1471,6 +1471,34 @@ describe('ApprovalDetailScreen', () => {
     expect(text).toContain('…ession-1');
   });
 
+  it('names the Session that asked, not the Session it asks to delete, and each included step once', async () => {
+    const artifact = await createBuiltInApprovalArtifact({
+      actionId: 'session.delete', actionArgs: { sessionId: 'session-1' }, summary: 'Delete session', serverId: 'server-cache',
+    });
+    const body = JSON.parse(artifact.body);
+    const request = ApprovalRequestV2Schema.parse({
+      ...body,
+      createdBy: { surface: 'agent', sessionId: 'session-2' }, requestedSurface: 'agent',
+      executionOriginV1: { ...body.executionOriginV1, surface: 'agent', sessionId: 'session-1',
+        caller: { kind: 'session', sessionId: 'session-2', starterDepth: 0, turnDepth: 0 } },
+      preview: { actionId: 'session.delete', actionArgs: { sessionId: 'session-1' }, summary: 'Delete session',
+        hostReviewedChildren: { children: [
+          { action: 'session.stop', role: 'stop', input: { sessionId: 'session-1' } },
+          { action: 'session.stop', role: 'stop', input: { sessionId: 'session-1', stopIntent: 'lifecycle_control' } },
+        ] } },
+    });
+    currentArtifact = { ...artifact, header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) };
+    const named = (id: string, name: string) => createSessionFixture({ id,
+      metadata: { name, host: 'build.test', path: `/workspace/${id}`, machineId: 'machine-delete' } });
+    sessionFixturesByServerId = { 'ui-A': { 'session-1': named('session-1', 'Release cleanup'), 'session-2': named('session-2', 'Weekly tidy') } };
+
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="artifact-1" />);
+    await waitForHomeGovernance(() => expect(readRenderedText(screen)).toContain('Weekly tidy'));
+    const text = readRenderedText(screen);
+    expect(text).toContain('Release cleanup');
+    expect(text.split(t('approvals.includedStepsTitle'))[1]!.split('Stop Session')).toHaveLength(2);
+  });
+
   it('keeps an executed preset refusal visible as failure without completion navigation', async () => {
     currentArtifact = await createBuiltInApprovalArtifact({
       actionId: 'machines.presets.archive',

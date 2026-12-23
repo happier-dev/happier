@@ -56,6 +56,7 @@ import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { readApprovalAskingSessionId } from './approvalRequesterLabels';
 import { MachineGuardCeilingApprovalFields } from './MachineGuardCeilingApprovalFields';
 import { CrewApprovalFields, isCrewWrite } from './CrewApprovalFields';
 import { DiscussionReplyApprovalFields } from './DiscussionReplyApprovalFields';
@@ -76,7 +77,7 @@ import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 /** Presentation needs the carried review, not an Artifact or an approval decision record. */
 export type ApprovalFieldsRequest = Pick<ApprovalRequest, 'actionId' | 'actionArgs' | 'preview'> & Partial<Pick<ApprovalRequest, 'status'>>
     & Readonly<{ createdBy?: Readonly<{ sessionId?: string | null }>;
-        executionOriginV1?: Readonly<{ sessionId?: string | null; serverId?: string | null; serverIdentityId?: string | null }> }>;
+        executionOriginV1?: Readonly<{ caller?: Readonly<{ kind?: string; sessionId?: string }>; sessionId?: string | null; serverId?: string | null; serverIdentityId?: string | null }> }>;
 
 /**
  * The Session that asked is already said where the fields are read (its own transcript, the page's Requested by), so
@@ -158,7 +159,7 @@ function sayMissingRunPermission(presentation: ApprovalFieldsPresentation, reque
 }
 
 function readAskingSessionId(request: ApprovalFieldsRequest | undefined): string | null {
-    return request?.executionOriginV1?.sessionId ?? request?.createdBy?.sessionId ?? null;
+    return readApprovalAskingSessionId(request) ?? request?.executionOriginV1?.sessionId ?? request?.createdBy?.sessionId ?? null;
 }
 
 function readMachineReferenceTechnicalLines(request?: ApprovalFieldsRequest): readonly TechnicalDetailsLine[] {

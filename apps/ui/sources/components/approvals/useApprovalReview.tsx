@@ -39,7 +39,7 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { ApprovalSessionContextCard } from './ApprovalSessionContextCard';
 import { ApprovalRequesterConfirmationSection, useApprovalRequesterViewer } from './ApprovalRequesterConfirmationSection';
 import { readApprovalOperationCredentialUses } from './approvalRequesterThreadState';
-import { describeApprovalAgent, isApprovalAgentRequester, isHappierGuardApproval, readApprovalRequestViewerDecision, readApprovalRequesterSurface, readDirectApprovalRequesterAccountId, resolveApprovalHomeName } from './approvalRequesterLabels';
+import { describeApprovalAgent, isApprovalAgentRequester, isHappierGuardApproval, readApprovalAskingSessionId, readApprovalRequestViewerDecision, readApprovalRequesterSurface, readDirectApprovalRequesterAccountId, resolveApprovalHomeName } from './approvalRequesterLabels';
 import { ApprovalSessionConsentRow, useApprovalSessionConsentChoice } from './ApprovalSessionConsentChoice';
 import { readSessionApprovalConsentActionIdV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1';
 import { ApprovalAcceptedOperationStatusRow, BrowserOpenOperationStatusRow, readApprovalAcceptedOperationId } from './BrowserOpenOperationStatus';
@@ -286,6 +286,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         ?? parsed.request.createdBy.sessionId
         ?? ''
       : '';
+  // An agent can ask about another Session: `sessionId` is then that Session, and this is who asked.
+  const askingSessionId = (parsed?.kind === 'built_in' || parsed?.kind === 'target' ? readApprovalAskingSessionId(parsed.request) : null) ?? sessionId;
   const { replayRoute } = useApprovalHome(
     { id: artifact?.id ?? props.artifactId, header: artifact?.header ?? null },
     parsed?.kind === 'built_in' || parsed?.kind === 'target' ? parsed.request : null,
@@ -395,11 +397,11 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const cannotRun = readApprovalCannotRunReason(approveAdmission);
 
   // Requested by already names an ordinary same-Session target: the fields' one rule keeps only its id in the disclosure.
-  const shownActionFields = React.useMemo(() => actionFields ? demoteAskingSessionTarget(actionFields, sessionId) : actionFields,
-    [actionFields, sessionId]);
-  const { session, name: requesterName, status: requesterStatus, homeObservation } = useApprovalSessionReading(approvalServerId, sessionId, approvalScopeResolution, { exactRead: true, homeUnavailable: approvalRouteUnavailable });
-  const audienceAddresses = React.useMemo(() => approvalServerId && sessionId
-    ? [{ serverId: approvalServerId, sessionId }] : [], [approvalServerId, sessionId]);
+  const shownActionFields = React.useMemo(() => actionFields ? demoteAskingSessionTarget(actionFields, askingSessionId) : actionFields,
+    [actionFields, askingSessionId]);
+  const { session, name: requesterName, status: requesterStatus, homeObservation } = useApprovalSessionReading(approvalServerId, askingSessionId, approvalScopeResolution, { exactRead: true, homeUnavailable: approvalRouteUnavailable });
+  const audienceAddresses = React.useMemo(() => approvalServerId && askingSessionId
+    ? [{ serverId: approvalServerId, sessionId: askingSessionId }] : [], [approvalServerId, askingSessionId]);
   const audience = useSessionAudienceContext(audienceAddresses);
   const audiencePresentation = audienceAddresses[0]
     ? audience.presentationsBySessionKey.get(sessionAddressKey(audienceAddresses[0])) : null;
@@ -409,8 +411,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const consentActionId = React.useMemo(() => (parsed?.kind === 'built_in' || parsed?.kind === 'target')
     && (parsed.request.createdBy.surface === 'agent' || parsed.request.createdBy.surface === 'session_agent')
     ? readSessionApprovalConsentActionIdV1(parsed.request) : null, [parsed]);
-  const consentAddress = React.useMemo(() => approvalServerId && sessionId && session?.access?.role === 'owner'
-    ? { serverId: approvalServerId, sessionId } : null, [approvalServerId, session?.access?.role, sessionId]);
+  const consentAddress = React.useMemo(() => approvalServerId && askingSessionId && session?.access?.role === 'owner'
+    ? { serverId: approvalServerId, sessionId: askingSessionId } : null, [approvalServerId, session?.access?.role, askingSessionId]);
   const sessionConsentChoice = useApprovalSessionConsentChoice({
     requestKey: props.artifactId,
     actionId: consentActionId,
@@ -421,7 +423,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const machineId = readDisplayMachineIdForSession({
     sessionId: null,
     metadata: ownerMetadata,
-  }) || readApprovalOriginMachineId(matchedBody, sessionId);
+  }) || readApprovalOriginMachineId(matchedBody, askingSessionId);
   // The machine is shown by name only; the name holds through a re-read instead of flashing empty.
   const machineLabel = useServerScopedMachineLabel(approvalServerId, approvalServerId ? machineId : '');
   const machineHomeDir = useServerScopedMachine(approvalServerId,
@@ -431,7 +433,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const contextServerProfile = approvalServerId ? getServerProfileById(approvalServerId) : null;
   const sessionContextFacts = React.useMemo(() => approvalServerId && session
     ? buildSessionContextFacts({
-        address: { serverId: approvalServerId, sessionId },
+        address: { serverId: approvalServerId, sessionId: askingSessionId },
         serverProfile: contextServerProfile,
         awareness: projectUiSessionAwareness(session, Date.now()),
         viewer: session.viewer,
@@ -439,7 +441,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         homeDir: requesterHomeDir,
         homeObservation: homeObservation ?? null,
       })
-    : null, [approvalServerId, audiencePresentation, contextServerProfile, homeObservation, requesterHomeDir, session, sessionId]);
+    : null, [approvalServerId, audiencePresentation, contextServerProfile, homeObservation, requesterHomeDir, session, askingSessionId]);
   const sessionContext = React.useMemo(() => sessionContextFacts ? projectSessionContextPresentation(sessionContextFacts) : null, [sessionContextFacts]);
   const computerChoice = useComputerApprovalChoice({
     artifactId: artifact?.id ?? props.artifactId,
@@ -943,7 +945,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       // A Home this device knows but that has no name is "This Home", never its address. A Home it does
       // not know (or can no longer route to) cannot be named, so its exact identity waits in Technical details.
       homeDisplayId={approvalHomeKnown ? t('settingsAccount.thisHomeTitle') : null}
-      requesterSessionId={sessionId}
+      requesterSessionId={askingSessionId}
       requesterStatus={requesterStatus}
       requesterAgentId={parsed.request.createdBy.agentId ?? null}
       requesterAccountId={requesterAccountId}
