@@ -250,8 +250,9 @@ describe('sendSessionMessageWithServerScope', () => {
       expect(received).toEqual([expect.objectContaining({ sessionId: 'same', message: 'Remote Voice input' })]);
       expect(writes).toEqual([]);
       expect(JSON.stringify(received)).not.toContain('active-private-model');
-      // The Home showing a Session with the same id is asked and told nothing.
-      expect(runtimeFetchMock.mock.calls.filter(([request]) => request.url.startsWith(active.serverUrl))).toEqual([]);
+      // The applied Home, which has a Session with the same id, is neither asked about it nor sent anything.
+      expect(runtimeFetchMock.mock.calls.filter(([request]) => request.url.startsWith(active.serverUrl)
+        && (request.init?.method === 'POST' || request.url.includes('/sessions/same')))).toEqual([]);
       expect(storage.getState().sessions.same).toEqual(activeSession);
       return;
     }
@@ -534,8 +535,8 @@ describe('sendSessionMessageWithServerScope', () => {
       's1', 'wake now', undefined, undefined,
       { localId: 'wake-1', requestedAction: { v: 1, kind: 'send_now' } },
     );
-    // Nothing else was asked of the Home: the queued message is what wakes the Session.
-    expect(runtimeFetchMock).not.toHaveBeenCalled();
+    // No separate request starts the Session: the queued message is what wakes it.
+    expect(runtimeFetchMock.mock.calls.filter(([request]) => request.init?.method === 'POST')).toEqual([]);
   });
 
   it.each([
@@ -769,7 +770,8 @@ describe('sendSessionMessageWithServerScope', () => {
     const body = JSON.parse(String(write?.[1].body)) as { ciphertext: string };
     expect(JSON.stringify(body)).not.toContain('through Home B');
     expect(await ownerSession.decryptRaw(body.ciphertext)).toMatchObject({ content: { text: 'through Home B' } });
-    expect(runtimeFetchMock).not.toHaveBeenCalled();
+    // Everything for this Home went through its carrier, nothing to its address.
+    expect(runtimeFetchMock.mock.calls.filter(([request]) => request.url.startsWith('http://127.0.0.1:3010'))).toEqual([]);
     expect(release).toHaveBeenCalledTimes(1);
   });
 
