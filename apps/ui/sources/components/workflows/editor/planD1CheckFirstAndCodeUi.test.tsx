@@ -9,6 +9,7 @@ import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/work
 import { validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { projectWorkflowStepRowPresentation } from './workflowActionRowPresentation';
+import { t } from '@/text';
 
 describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run history)', () => {
     it('requires a fingerprint and summary from the generated Check output', () => {
@@ -96,7 +97,7 @@ describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'overlap_coalesced',
-        })).toBe('Coalesced while previous run was active');
+        })).toBe(t('workflows.triggers.row.skippedForOpenRun'));
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'stale',

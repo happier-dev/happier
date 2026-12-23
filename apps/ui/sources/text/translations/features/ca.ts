@@ -23797,6 +23797,8 @@ const ca: WorkflowTriggersCopy = {
         heldByInterruptedRun: 'Esperant l’execució anterior, que s’ha interromput',
         heldShort: 'Esperant l’execució anterior',
         heldInterruptedShort: 'Execució anterior interrompuda',
+        holdsSchedule: 'No s’iniciarà cap execució programada fins que continuïs o aturis aquesta',
+        skippedForOpenRun: 'Omesa: l’execució anterior encara era oberta',
         steps: ({ count }) => (count === 1 ? `${count} pas` : `${count} passos`),
         off: 'Desactivat',
         running: 'En curs',

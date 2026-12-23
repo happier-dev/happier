@@ -754,6 +754,12 @@ If processing was delayed and later reconnects have erased the Machine's
 presence at the scheduled time, the occurrence is also marked **Missed**, with
 a reason explaining that the due-time presence is unavailable.
 
+A repeating schedule keeps one Run open at a time. If the previous Run is still
+open when the next time comes, that time is skipped and its Run history says so.
+An interrupted Run stays open: the schedule starts nothing new until you continue
+or stop it. The trigger shows which Run it waits for, and that Run's page says
+that it holds the schedule.
+
 In the 0.3 development source, Cloud Learning checks the Account’s plan when
 each occurrence is admitted. If the plan no longer includes Cloud Learning,
 Run history records that occurrence as **Skipped**. A later occurrence can run

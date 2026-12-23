@@ -818,7 +818,7 @@ function ScheduleTrackRows(
     nextRunAt !== null
       ? t('workflows.triggers.popover.nextOccurrence', {
           time: formatNextScheduledRunTime(nextRunAt, true, nowMs,
-            props.savedNextRunAt !== undefined ? presentScheduleHold(props.savedScheduleHold) : null),
+            props.savedNextRunAt !== undefined ? presentScheduleHold(props.savedScheduleHold, nextRunAt, nowMs) : null),
         })
       : proposed?.status === 'invalid_schedule'
         ? t('workflows.triggers.popover.invalidSchedule')

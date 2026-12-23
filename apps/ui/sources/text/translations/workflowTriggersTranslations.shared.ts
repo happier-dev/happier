@@ -203,6 +203,8 @@ export const en = {
         heldByInterruptedRun: 'Waiting for the previous run, which was interrupted',
         heldShort: 'Waiting for previous run',
         heldInterruptedShort: 'Previous run interrupted',
+        holdsSchedule: 'No new run starts on schedule until you continue or stop this one',
+        skippedForOpenRun: 'Skipped: the previous run was still open',
         steps: ({ count }: Count) => (count === 1 ? `${count} step` : `${count} steps`),
         off: 'Off',
         running: 'Running',

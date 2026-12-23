@@ -23719,6 +23719,8 @@ const es: WorkflowTriggersCopy = {
         heldByInterruptedRun: 'Esperando la ejecución anterior, que se interrumpió',
         heldShort: 'Esperando la ejecución anterior',
         heldInterruptedShort: 'Ejecución anterior interrumpida',
+        holdsSchedule: 'No se iniciará ninguna ejecución programada hasta que continúes o detengas esta',
+        skippedForOpenRun: 'Omitida: la ejecución anterior seguía abierta',
         steps: ({ count }) => (count === 1 ? `${count} paso` : `${count} pasos`),
         off: 'Desactivado',
         running: 'En curso',

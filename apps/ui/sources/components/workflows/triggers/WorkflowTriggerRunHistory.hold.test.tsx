@@ -135,7 +135,7 @@ afterEach(async () => {
   publishAppliedActiveServerSnapshot(applied, available);
 });
 
-it('says a due schedule waits for its interrupted previous run and opens that run', async () => {
+it.each([['due', -60_000], ['still ahead', 60 * 60_000]] as const)('says a schedule whose next time is %s waits for its interrupted previous run and opens that run', async (_label, offset) => {
   const hold = {
     triggerId,
     reason: 'open_occurrence' as const,
@@ -146,7 +146,7 @@ it('says a due schedule waits for its interrupted previous run and opens that ru
     <WorkflowTriggerRunHistory
       automationId="hourly"
       triggerId={triggerId}
-      nextRunAt={Date.now() - 60_000}
+      nextRunAt={Date.now() + offset}
       hold={hold}
     />,
   );

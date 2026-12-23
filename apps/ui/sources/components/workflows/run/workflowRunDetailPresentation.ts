@@ -1064,7 +1064,7 @@ export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
     let outcome: string;
     switch (params.skippedReason) {
         case 'unchanged': outcome = 'Unchanged since last run'; break;
-        case 'overlap_coalesced': outcome = 'Coalesced while previous run was active'; break;
+        case 'overlap_coalesced': outcome = t('workflows.triggers.row.skippedForOpenRun'); break;
         case 'stale': outcome = 'Already answered'; break;
         case 'abstain': outcome = 'Abstained · left open for you'; break;
         case 'source_unavailable': outcome = 'Source unavailable · check connection'; break;

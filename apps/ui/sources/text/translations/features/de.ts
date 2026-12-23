@@ -23277,6 +23277,8 @@ const de: WorkflowTriggersCopy = {
         heldByInterruptedRun: 'Wartet auf den vorherigen Lauf, der unterbrochen wurde',
         heldShort: 'Wartet auf vorherigen Lauf',
         heldInterruptedShort: 'Vorheriger Lauf unterbrochen',
+        holdsSchedule: 'Nach Zeitplan startet kein neuer Lauf, bis du diesen fortsetzt oder stoppst',
+        skippedForOpenRun: 'Übersprungen: Der vorherige Lauf war noch offen',
         steps: ({ count }) => (count === 1 ? `${count} Schritt` : `${count} Schritte`),
         off: 'Aus',
         running: 'Läuft',

@@ -530,13 +530,12 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         return matchingDispositions.filter(entry => matchesDispositionFilter(entry, dispositionFilter));
     }, [dispositionFilter, matchingDispositions]);
     const empty = read.rows.length === 0 && matchingDispositions === null && read.status !== 'failed';
-    // An empty History with a future occurrence says both in one sentence (07 S4), so the next run isn't said twice.
-    const emptyWithNext = empty && read.status !== 'loading' && nextRunAt !== null && nextRunAt > nowMs;
     // Use the same admitted Run as the history row when it has loaded since the trigger snapshot.
     const heldRunId = props.hold && 'runId' in props.hold ? props.hold.runId : undefined;
     const holdingRun = heldRunId === undefined ? undefined : runSummariesById.get(heldRunId);
-    const holdPresentation = presentScheduleHold(props.hold, holdingRun);
-    const held = holdPresentation !== null && (nextRunAt === null || nextRunAt <= nowMs) ? holdPresentation : null;
+    const held = presentScheduleHold(props.hold, nextRunAt, nowMs, holdingRun);
+    // An empty History with a future occurrence says both in one sentence (07 S4), so the next run isn't said twice.
+    const emptyWithNext = empty && read.status !== 'loading' && nextRunAt !== null && nextRunAt > nowMs && held === null;
     const router = useRouter();
     const holdingRunId = held?.runId ?? null;
     const openHoldingRun = useEventCallback(() => {

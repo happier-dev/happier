@@ -23808,6 +23808,8 @@ const pl: WorkflowTriggersCopy = {
         heldByInterruptedRun: 'Czeka na poprzednie uruchomienie, które zostało przerwane',
         heldShort: 'Czeka na poprzednie uruchomienie',
         heldInterruptedShort: 'Poprzednie uruchomienie przerwane',
+        holdsSchedule: 'Żadne nowe zaplanowane uruchomienie nie rozpocznie się, dopóki nie wznowisz lub nie zatrzymasz tego',
+        skippedForOpenRun: 'Pominięto: poprzednie uruchomienie było nadal otwarte',
         steps: ({ count }) => (count === 1 ? `${count} krok` : `${count} kroki`),
         off: 'Wyłączony',
         running: 'Trwa',

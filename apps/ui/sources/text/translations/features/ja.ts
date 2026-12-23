@@ -23716,6 +23716,8 @@ const ja: WorkflowTriggersCopy = {
         heldByInterruptedRun: '中断された前回の実行を待っています',
         heldShort: '前回の実行待ち',
         heldInterruptedShort: '前回の実行が中断',
+        holdsSchedule: 'この実行を続行または停止するまで、スケジュールによる新しい実行は開始されません',
+        skippedForOpenRun: 'スキップ：前回の実行がまだ終了していませんでした',
         steps: ({ count }) => (count === 1 ? `${count} ステップ` : `${count} ステップ`),
         off: 'オフ',
         running: '実行中',

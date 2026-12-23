@@ -39,13 +39,20 @@ export function readSetScheduleHold(
   );
 }
 
+/**
+ * The hold a schedule says now, or null. A working run is told only once a time is due; an interrupted
+ * one stays open until the person acts, so the schedule skips every time until then and says so at once.
+ */
 export function presentScheduleHold(
   hold: ScheduleHold | null | undefined,
+  nextRunAt: number | null,
+  nowMs: number,
   holdingRun?: Pick<WorkflowRunSummaryV1, 'id' | 'state'> | null,
 ): ScheduleHoldPresentation | null {
   if (!hold || !('runId' in hold)) return null;
   const state = holdingRun?.id === hold.runId ? holdingRun.state : hold.runState;
   const interrupted = state === 'interrupted';
+  if (!interrupted && nextRunAt !== null && nextRunAt > nowMs) return null;
   return {
     text: t(
       interrupted

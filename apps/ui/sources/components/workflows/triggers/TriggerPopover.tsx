@@ -590,7 +590,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     const subtitle = nextRunAt === null ? preview?.status === 'invalid_schedule' ? t('workflows.triggers.popover.invalidSchedule')
         : preview?.status === 'failed' ? preview.message
             : preview?.status === 'loading' ? t('common.loading') : props.subtitle : t('workflows.triggers.popover.nextOccurrence', {
-        time: formatNextScheduledRunTime(nextRunAt, enabled, nowMs, scheduleUnchanged ? presentScheduleHold(props.savedScheduleHold) : null),
+        time: formatNextScheduledRunTime(nextRunAt, enabled, nowMs, scheduleUnchanged ? presentScheduleHold(props.savedScheduleHold, nextRunAt, nowMs) : null),
     });
     const failureMessage = props.submitRefusal ?? (failure === null ? null : failure.code === 'legacy_conversion_unsupported'
         ? failure.message : `${t('workflows.triggers.section.saveFailed')} ${failure.message}`);

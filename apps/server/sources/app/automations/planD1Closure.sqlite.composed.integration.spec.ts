@@ -7,7 +7,7 @@ import {
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '../../../../cli/scripts/testkit/workflowCoordinator';
-import { reserveWorkflowRunObservation } from '@/app/workflows/workflowRunService';
+import { listWorkflowRuns, reserveWorkflowRunObservation } from '@/app/workflows/workflowRunService';
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
@@ -356,6 +356,12 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
             state,
             errorCode: state === "skipped" ? "overlap_coalesced" : null,
         }]);
+        // The person finds the skipped time where every other time of this schedule is listed.
+        const listed = await listWorkflowRuns({ accountId, triggerId, pageByteLimit: 64_000 });
+        expect(listed.runs.map(run => ({ state: run.state, skippedReason: run.skippedReason }))).toEqual([
+            ...(state === null ? [] : [{ state, skippedReason: state === "skipped" ? "overlap_coalesced" : undefined }]),
+            { state: "queued", skippedReason: undefined },
+        ]);
         await expect(db.automationTrigger.findUniqueOrThrow({
             where: { id: triggerId },
             select: { nextRunAt: true },

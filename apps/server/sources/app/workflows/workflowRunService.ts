@@ -249,7 +249,8 @@ export function projectWorkflowRunSummary(row: WorkflowRunRow, viewerAccountId: 
 
 function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId): WorkflowRunSummaryV1 {
     const machineId = row.assignments[0]?.machineId ?? null;
-    if (!machineId && row.cloudJobKind !== 'workflow_template' && row.cloudJobKind !== 'data_view_run') {
+    // A skipped time ran on no computer.
+    if (!machineId && row.state !== 'skipped' && row.cloudJobKind !== 'workflow_template' && row.cloudJobKind !== 'data_view_run') {
         throw new WorkflowRunServiceError("content_unavailable");
     }
     const state = row.state as WorkflowRunState;

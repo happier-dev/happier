@@ -46,12 +46,13 @@ function scheduledRunTimeUnits(nextRunAt: number, nowMs: number) {
 }
 
 /**
- * Scheduler-owned occurrence time, shared by Automations and upcoming Work rows. A due occurrence held by an
- * earlier open run says why it waits (`presentScheduleHold`) instead of "Pending".
+ * Scheduler-owned occurrence time, shared by Automations and upcoming Work rows. A schedule held by an
+ * earlier open run says why it waits (`presentScheduleHold`) instead of a time or "Pending".
  */
 export function formatNextScheduledRun(nextRunAt: number | null, enabled = true, nowMs = Date.now(), hold?: ScheduleHoldPresentation | null): string {
+    if (enabled && hold) return hold.text;
     if (nextRunAt === null || nextRunAt <= nowMs) {
-        return enabled && hold ? hold.text : t(enabled ? 'automations.list.nextRunPending' : 'automations.list.noNextRun');
+        return t(enabled ? 'automations.list.nextRunPending' : 'automations.list.noNextRun');
     }
     return t('workflows.triggers.row.nextRun', { time: formatNextScheduledRunTime(nextRunAt, enabled, nowMs) });
 }
@@ -62,10 +63,11 @@ export function formatNextScheduledRun(nextRunAt: number | null, enabled = true,
  * sentence form would crowd the title it qualifies), and a disabled one says it has none.
  */
 export function formatNextScheduledRunTime(nextRunAt: number | null, enabled = true, nowMs = Date.now(), hold?: ScheduleHoldPresentation | null): string {
+    if (enabled && hold) return hold.short;
     // A retained occurrence is not a future promise once it is due. Only the scheduler can
     // publish its successor; elapsed-age wording would describe a different fact (a past Run).
     if (nextRunAt === null || nextRunAt <= nowMs) {
-        return enabled && hold ? hold.short : t(enabled ? 'workflows.triggers.row.nextPending' : 'automations.list.noNextRun');
+        return t(enabled ? 'workflows.triggers.row.nextPending' : 'automations.list.noNextRun');
     }
     const { days, minutes } = scheduledRunTimeUnits(nextRunAt, nowMs);
     return days > 0
@@ -103,7 +105,7 @@ export function formatTriggerLastOutcome(age: string, state?: string): string {
 
 /** Exact scheduler time for spoken labels, alongside the compact visible occurrence. */
 export function formatNextScheduledRunAccessibilityLabel(nextRunAt: number | null, enabled = true, nowMs = Date.now(), hold?: ScheduleHoldPresentation | null): string {
-    return nextRunAt === null || nextRunAt <= nowMs ? formatNextScheduledRun(null, enabled, nowMs, hold)
+    return (enabled && hold) || nextRunAt === null || nextRunAt <= nowMs ? formatNextScheduledRun(null, enabled, nowMs, hold)
         : t('workflows.triggers.row.nextRun', { time: formatWithCachedDateTimeFormatter(nextRunAt, getPreferredLanguage(),
             { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', ...HAPPIER_CLOCK_TIME_FORMAT,
                 second: '2-digit', timeZoneName: 'short' }) });

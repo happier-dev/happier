@@ -20,9 +20,11 @@ const interrupted = {
   runState: 'interrupted' as const,
 };
 
+const now = 1_700_000_000_000;
+
 describe('presentScheduleHold', () => {
   it('says a schedule waits for its running previous run and links that run', () => {
-    expect(presentScheduleHold(running)).toEqual({
+    expect(presentScheduleHold(running, now - 1, now)).toEqual({
       text: 'workflows.triggers.row.heldByRun',
       short: 'workflows.triggers.row.heldShort',
       interrupted: false,
@@ -31,7 +33,7 @@ describe('presentScheduleHold', () => {
   });
 
   it('names an interrupted previous run, the case a person must act on', () => {
-    expect(presentScheduleHold(interrupted)).toEqual({
+    expect(presentScheduleHold(interrupted, now - 1, now)).toEqual({
       text: 'workflows.triggers.row.heldByInterruptedRun',
       short: 'workflows.triggers.row.heldInterruptedShort',
       interrupted: true,
@@ -40,7 +42,7 @@ describe('presentScheduleHold', () => {
   });
 
   it('presents nothing without a hold, and only reads the hold of the asked trigger', () => {
-    expect(presentScheduleHold(undefined)).toBeNull();
+    expect(presentScheduleHold(undefined, null, now)).toBeNull();
     expect(
       readTriggerScheduleHold({ scheduleHolds: [running] }, 'other-trigger'),
     ).toBeUndefined();
@@ -52,8 +54,7 @@ describe('presentScheduleHold', () => {
 });
 
 describe('next scheduled run with a hold', () => {
-  const now = 1_700_000_000_000;
-  const hold = presentScheduleHold(interrupted);
+  const hold = presentScheduleHold(interrupted, now - 1, now);
 
   it('replaces Pending with the reason once the occurrence is due', () => {
     expect(formatNextScheduledRun(now - 1, true, now, hold)).toBe(
@@ -67,13 +68,25 @@ describe('next scheduled run with a hold', () => {
     );
   });
 
+  it('says an interrupted run holds the schedule while its next time is still ahead', () => {
+    const next = now + 5 * 60_000;
+    const ahead = presentScheduleHold(interrupted, next, now);
+    expect(formatNextScheduledRun(next, true, now, ahead)).toBe(
+      'workflows.triggers.row.heldByInterruptedRun',
+    );
+    expect(formatNextScheduledRunTime(next, true, now, ahead)).toBe(
+      'workflows.triggers.row.heldInterruptedShort',
+    );
+  });
+
   it('keeps Pending, a future time and Off unchanged otherwise', () => {
     expect(formatNextScheduledRun(now - 1, true, now)).toBe(
       'automations.list.nextRunPending',
     );
     expect(
-      formatNextScheduledRunTime(now + 5 * 60_000, true, now, hold),
-    ).not.toBe('workflows.triggers.row.heldInterruptedShort');
+      formatNextScheduledRunTime(now + 5 * 60_000, true, now,
+        presentScheduleHold(running, now + 5 * 60_000, now)),
+    ).not.toBe('workflows.triggers.row.heldShort');
     expect(formatNextScheduledRun(now - 1, false, now, hold)).toBe(
       'automations.list.noNextRun',
     );

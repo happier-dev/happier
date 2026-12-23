@@ -67,7 +67,7 @@ const ScheduledRow = React.memo(function ScheduledRow(props: Readonly<{
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, row.trigger.nextRunAt !== null);
     const title = describeTriggerTarget(row.set.target, props.resolveWorkflowTitle ?? (() => null));
     const enabled = row.set.enabled && row.trigger.enabled;
-    const hold = presentScheduleHold(readTriggerScheduleHold(row.set, row.trigger.id));
+    const hold = presentScheduleHold(readTriggerScheduleHold(row.set, row.trigger.id), row.trigger.nextRunAt, nowMs);
     const authoredLeaves = row.set.target?.kind === 'inline'
         ? new Map(walkWorkflowBlocks(row.set.target.definition.blocks).map(block => [block.id, block])) : null;
     const steps = row.set.destinations?.leaves.flatMap(leaf => {
@@ -81,8 +81,7 @@ const ScheduledRow = React.memo(function ScheduledRow(props: Readonly<{
         formatNextScheduledRunAccessibilityLabel(row.trigger.nextRunAt, enabled, nowMs, hold)].join('. ');
     // In a Session's section a hold is a state sentence, too wide for the title line's meta: it leads the quiet line
     // beneath instead, so the title keeps its words on a narrow pane (R11 M8). A time stays beside the title.
-    const holdBeneath = hold !== null && enabled
-        && (row.trigger.nextRunAt === null || row.trigger.nextRunAt <= nowMs);
+    const holdBeneath = hold !== null && enabled;
     const quiet = [...(holdBeneath ? [formatNextScheduledRunTime(row.trigger.nextRunAt, enabled, nowMs, hold)] : []),
         ...steps, formatTriggerSummary(row.trigger)].join(' · ');
     return <Item testID={`scheduled-workflow:${row.key}`}

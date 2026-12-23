@@ -38,9 +38,8 @@ export function describeLegacyTriggerSet(set: WorkflowTriggerSetV1, resolveMachi
     const nextRuns = set.triggers.flatMap((trigger) => trigger.kind === 'schedule' && trigger.nextRunAt !== null ? [trigger.nextRunAt] : []);
     const next = nextRuns.length === 0 ? null : Math.min(...nextRuns);
     const prefix = [formatTriggerSetSummary(set.triggers), ...timezones].join(' · ');
-    // A due occurrence held by an earlier open run states that fact; it no longer counts down.
-    const hold = presentScheduleHold(readSetScheduleHold(set));
-    const heldNow = hold !== null && (next === null || next <= Date.now());
+    // A schedule held by an earlier open run states that fact; it no longer counts down.
+    const hold = presentScheduleHold(readSetScheduleHold(set), next, Date.now());
     const suffix = [
         placements === null ? null : `${t('workflows.triggers.editor.runsOn')}: ${placements.length === 1 ? '' : t('workflows.triggers.row.machines', { count: placements.length })}`,
         ...(placements ?? []).map((placement) => `${resolveMachineTitle?.(placement.machineId) ?? placement.machineId} · ${placement.directory}`),
@@ -55,6 +54,6 @@ export function describeLegacyTriggerSet(set: WorkflowTriggerSetV1, resolveMachi
             formatNextScheduledRun(next, set.enabled && set.triggers.some((trigger) => trigger.enabled && trigger.kind === 'schedule'), undefined, hold),
             suffix,
         ].filter(Boolean).join('\n'),
-        ...(next === null || heldNow ? {} : { qualifierTime: { atMs: next, prefix, suffix } }),
+        ...(next === null || hold ? {} : { qualifierTime: { atMs: next, prefix, suffix } }),
     };
 }

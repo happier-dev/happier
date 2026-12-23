@@ -43,6 +43,8 @@ import type { AutomationDefinitionRun } from '@/sync/domains/automations/automat
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { Icon } from '@/components/ui/icons/Icon';
 import { TriggerFromActivityEvent } from '@/components/workflows/triggers/TriggerFromActivityEvent';
+import { readTriggerScheduleHold } from '@/components/workflows/triggers/scheduleHoldPresentation';
+import { useHeldWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSetsById';
 import type { WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { useWorkflowOccurrenceRunDetail } from './useWorkflowOccurrenceRunDetail';
 import { getHostedDataViewRenewalReason, HostedDataViewRunResult } from './HostedDataViewRunResult';
@@ -865,14 +867,20 @@ function WorkflowOccurrenceDeliveryItems({ detail }: Readonly<{ detail: Occurren
     </>;
 }
 
-function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts, accountLifetime, active, conversationTrigger }: Readonly<{
+function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts, accountLifetime, active, conversationTrigger, managedRunState }: Readonly<{
     run: NonNullable<OccurrenceDetail['run']>;
     conversationTrigger: OccurrenceDetail['conversationTrigger'];
     events: AutomationV3RunDetail['events'];
     includeAdmissionFacts?: boolean;
     accountLifetime: ServerAccountScopeLifetime | null;
     active: boolean;
+    managedRunState?: WorkflowRunSummaryV1['state'];
 }>): React.ReactElement {
+    const scheduleTriggerId = managedRunState === 'interrupted' && run.cause.kind === 'trigger' && run.cause.triggerKind === 'schedule'
+        ? run.cause.triggerId : null;
+    const holdSets = useHeldWorkflowTriggerSets(scheduleTriggerId === null ? [] : [run.automationId], accountLifetime, active);
+    const scheduleHold = readTriggerScheduleHold(holdSets.get(run.automationId), scheduleTriggerId);
+    const holdsSchedule = scheduleHold !== undefined && 'runId' in scheduleHold && scheduleHold.runId === run.id;
     const sourceReference = run.cause.kind === 'trigger' && run.cause.triggerKind === 'pluginEvent'
         ? { automationId: run.automationId, cause: run.cause } : null;
     const sourceLabel = useWorkflowPluginEventSourceLabel(sourceReference, accountLifetime, active);
@@ -932,6 +940,8 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
                                 detail={sourceLabel.kind === 'ready' ? sourceLabel.label
                                     : t(sourceLabel.kind === 'loading' ? 'common.loading' : 'automations.form.trigger.sourceUnavailable')}
                                 showChevron={false} mode="info" /> : null}
+                            {holdsSchedule ? <Item testID="automation-run-holds-schedule"
+                                title={t('workflows.triggers.row.holdsSchedule')} titleLines={0} showChevron={false} mode="info" /> : null}
                             {triggerRetired ? (
                                 <Item
                                     testID="automation-run-trigger-retired"
@@ -1017,7 +1027,7 @@ function WorkflowOccurrenceRunFacts({ detail, active, managedRunState }: Readonl
                 <WorkflowOccurrenceDeliveryItems detail={detail} />
             </ItemGroup>}
             <WorkflowOccurrenceCauseAndHistory run={run} events={currentDetail?.detail.events ?? []} includeAdmissionFacts accountLifetime={detail.accountLifetime} active={active}
-                conversationTrigger={detail.conversationTrigger} />
+                conversationTrigger={detail.conversationTrigger} managedRunState={managedRunState} />
             {detail.privateContent?.event ? (
                 <ItemGroup title={t('automations.detail.runDetail.event')}>
                     <WorkflowOccurrenceEventPayload event={detail.privateContent.event} />

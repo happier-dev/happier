@@ -23656,6 +23656,8 @@ const zhHans: WorkflowTriggersCopy = {
         heldByInterruptedRun: '正在等待已中断的上一次运行',
         heldShort: '等待上一次运行',
         heldInterruptedShort: '上一次运行已中断',
+        holdsSchedule: '在你继续或停止此次运行之前，不会按计划开始新的运行',
+        skippedForOpenRun: '已跳过：上一次运行尚未结束',
         steps: ({ count }) => (count === 1 ? `${count} 个步骤` : `${count} 个步骤`),
         off: '已关闭',
         running: '运行中',

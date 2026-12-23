@@ -882,7 +882,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     const cloudLearning = !terminal ? params.admission.cloudLearning : undefined;
     const runId = pinnedRunId ?? (cloudLearning || (!botPaused && request.replyHandoff) ? randomUUID() : null);
     const workflowSource = parseWorkflowDefinitionRefV1(automation.workflowDefinitionId);
-    let workflowCustodyState = !botPaused && workflowDefinitionEnvelope !== null
+    let workflowCustodyState = workflowDefinitionEnvelope !== null
         ? (terminal ? "settled" : "pending")
         : null;
     let cloudWorkflow: ReturnType<typeof preparePlainCloudWorkflowRun> | undefined;

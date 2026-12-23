@@ -23819,6 +23819,8 @@ const ru: WorkflowTriggersCopy = {
         heldByInterruptedRun: 'Ожидает предыдущий запуск, который был прерван',
         heldShort: 'Ждёт предыдущий запуск',
         heldInterruptedShort: 'Предыдущий запуск прерван',
+        holdsSchedule: 'Новые запуски по расписанию не начнутся, пока вы не продолжите или не остановите этот',
+        skippedForOpenRun: 'Пропущено: предыдущий запуск ещё не был закрыт',
         steps: ({ count }) => (count === 1 ? `Шагов: ${count}` : `Шагов: ${count}`),
         off: 'Выкл.',
         running: 'Выполняется',
