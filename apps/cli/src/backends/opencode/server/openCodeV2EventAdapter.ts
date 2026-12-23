@@ -78,7 +78,7 @@ export function normalizeOpenCodeV2PermissionRequest(raw: unknown): unknown {
   };
 }
 
-export function normalizeOpenCodeV2Event(type: string, rawData: unknown, created?: unknown): OpenCodeV2NormalizedEvent {
+export function normalizeOpenCodeV2Event(type: string, rawData: unknown): OpenCodeV2NormalizedEvent {
   const data = asRecord(rawData);
 
   if (type === 'permission.asked') {
@@ -115,7 +115,6 @@ export function normalizeOpenCodeV2Event(type: string, rawData: unknown, created
         sessionID: data.sessionID,
         status: { type: 'busy' },
         executionStarted: true,
-        ...(typeof created === 'number' && Number.isFinite(created) ? { executionStartedAt: created } : {}),
       } };
     case 'session.execution.succeeded':
     case 'session.execution.interrupted':

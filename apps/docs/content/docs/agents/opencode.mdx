@@ -89,6 +89,8 @@ By default, Happier uses a **managed local OpenCode server** on the machine and 
 
 The server-native backend negotiates the installed server's V1 or V2 API over the same authenticated connection. Current development source adapts prompts, permissions, questions, transcript events, session diff, and manual compaction to the selected API. OpenCode 2.0.15 exposes different routes and message shapes from V1; selecting a V2 executable alone is not enough for an older Happier CLI to support it.
 
+In current development builds, the parent tool card shows **Submitted** when OpenCode acknowledges a background subagent request. Open the child transcript to see its work and recorded outcome. If Happier loses the evidence needed to identify an execution across a reconnect, the child’s outcome shows as **Unknown**.
+
 Happier registers its MCP tools with both V1 and released V2 server-native sessions. V2 registration
 uses OpenCode's experimental MCP API; it is not the removed V1 registration route. ACP sessions
 continue to receive MCP servers through ACP.

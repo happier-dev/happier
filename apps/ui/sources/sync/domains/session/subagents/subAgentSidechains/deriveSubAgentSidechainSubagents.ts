@@ -10,7 +10,7 @@ import {
 } from '../toolCallActivityTimestamps';
 import type { SessionSubagent, SessionSubagentNativeRef } from '../types';
 import { resolveSubAgentSidechainProviderLabel } from './resolveSubAgentSidechainProviderLabel';
-import { isGenericSubAgentToolName, isSubAgentLaunchReceipt } from '@happier-dev/protocol/tools/v2';
+import { isGenericSubAgentToolName, isSubAgentLaunchReceipt, isSubAgentRunOutcomeUnknown } from '@happier-dev/protocol/tools/v2';
 import { isClaudeAsyncAgentLaunchToolResult, normalizeClaudeActivityStatusSignal, readClaudeAgentSdkProviderTaskStatus } from '@happier-dev/protocol';
 import { resolvePendingPermissionRouteForSubAgentTool } from './resolvePendingPermissionRouteForSubAgentTool';
 
@@ -136,9 +136,10 @@ function deriveCompletionOnlyNativeRef(nativeSubagent: Record<string, unknown>):
  */
 function deriveSubAgentStatus(
     toolMessage: ToolCallMessage,
-    completionOnlyNativeSubagent: Record<string, unknown> | null,
+    submissionOnly: boolean,
 ): SessionSubagent['status'] {
     if (toolMessage.tool.state === 'completed' || toolMessage.tool.state === 'error') {
+        if (submissionOnly || isSubAgentRunOutcomeUnknown(toolMessage.tool.result)) return 'unknown';
         const status = normalizeClaudeActivityStatusSignal(readClaudeAgentSdkProviderTaskStatus(toolMessage.tool.result));
         if (status === 'cancelled') return 'cancelled';
         if (toolMessage.tool.state === 'completed') {
@@ -187,9 +188,9 @@ function deriveCompletionOnlyTimestamps(
  * stops counting, so a subagent that succeeded an hour ago keeps advancing a clock that claims it
  * is still working. When the call recorded no finish, none is claimed (4.9.3).
  */
-function deriveSidechainTimestamps(toolMessage: ToolCallMessage): SessionSubagent['timestamps'] {
+function deriveSidechainTimestamps(toolMessage: ToolCallMessage, status: SessionSubagent['status']): SessionSubagent['timestamps'] {
     const startedAtMs = readToolCallStartedAtMs(toolMessage);
-    const finishedAtMs = readToolCallFinishedAtMs(toolMessage);
+    const finishedAtMs = status === 'unknown' ? null : readToolCallFinishedAtMs(toolMessage);
     const updatedAtMs = readToolCallObservedAtMs(toolMessage);
     return {
         ...(startedAtMs !== null ? { startedAtMs } : {}),
@@ -214,14 +215,14 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
     flavor?: string | null;
     excludedSidechainIds?: ReadonlySet<string>;
 }>): readonly SessionSubagent[] {
-    const subagents = new Map<string, { message: ToolCallMessage; subagent: SessionSubagent }>();
+    const subagents = new Map<string, { message: ToolCallMessage; subagent: SessionSubagent; submissionOnly: boolean }>();
     const providerLabel = resolveSubAgentSidechainProviderLabel(params.flavor);
 
     for (const message of params.messages) {
         if (!message || message.kind !== 'tool-call') continue;
         const toolMessage = message as ToolCallMessage;
         if (!isGenericSubAgentToolName(toolMessage.tool?.name ?? '')) continue;
-        if (isSubAgentLaunchReceipt(toolMessage.tool.result)) continue;
+        const submissionOnly = toolMessage.tool.state === 'completed' && isSubAgentLaunchReceipt(toolMessage.tool.result);
 
         const completionOnlyNativeSubagent = readCompletionOnlyNativeSubagent(toolMessage);
 
@@ -241,7 +242,9 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
         const correlationId = sidechainId ?? (toolId || toolMessage.id);
         const id = `subagent_sidechain:${correlationId}`;
         const previous = subagents.get(id);
-        if (previous && compareTranscriptMessagesOldestFirst(previous.message, toolMessage) >= 0) continue;
+        if (previous && (previous.submissionOnly === submissionOnly
+            ? compareTranscriptMessagesOldestFirst(previous.message, toolMessage) >= 0
+            : submissionOnly)) continue;
 
         const defaultToolMessageRouteId = completionOnlyNativeSubagent
             ? buildCompletionOnlyToolRouteId(toolMessage)
@@ -256,10 +259,11 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
         const nativeSubtitle = completionOnlyNativeSubagent
             ? readCompletionOnlySubtitle(completionOnlyNativeSubagent)
             : readSidechainResultModel(toolMessage);
-        subagents.set(id, { message: toolMessage, subagent: {
+        const status = deriveSubAgentStatus(toolMessage, submissionOnly);
+        subagents.set(id, { message: toolMessage, submissionOnly, subagent: {
             id,
             kind: 'subagent_sidechain',
-            status: deriveSubAgentStatus(toolMessage, completionOnlyNativeSubagent),
+            status,
             display: {
                 title: readSubAgentDisplayTitle(toolMessage, completionOnlyNativeSubagent !== null),
                 ...(nativeSubtitle ? { subtitle: nativeSubtitle } : {}),
@@ -284,7 +288,7 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
             },
             timestamps: completionOnlyNativeSubagent
                 ? deriveCompletionOnlyTimestamps(toolMessage, completionOnlyNativeSubagent)
-                : deriveSidechainTimestamps(toolMessage),
+                : deriveSidechainTimestamps(toolMessage, status),
         } });
     }
 

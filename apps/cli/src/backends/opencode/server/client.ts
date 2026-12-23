@@ -1740,7 +1740,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
                 const wireEventType = typeof rawEvent.type === 'string' ? rawEvent.type : '';
                 if (!wireEventType) return;
                 const normalizedEvent = api.kind === 'v2'
-                  ? normalizeOpenCodeV2Event(wireEventType, rawEvent.data, rawEvent.created)
+                  ? normalizeOpenCodeV2Event(wireEventType, rawEvent.data)
                   : { type: wireEventType, properties: rawEvent.properties };
                 const eventType = normalizedEvent.type;
                 const eventLocation = rawEvent.location && typeof rawEvent.location === 'object' && !Array.isArray(rawEvent.location)

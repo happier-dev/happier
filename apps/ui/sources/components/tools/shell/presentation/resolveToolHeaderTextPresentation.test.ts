@@ -82,6 +82,15 @@ describe('resolveToolHeaderTextPresentation', () => {
         });
     });
 
+    it('shows an unknown outcome when the child is no longer observed', async () => {
+        const { resolveToolHeaderTextPresentation } = await import('./resolveToolHeaderTextPresentation');
+        inferred = { normalizedToolName: 'SubAgent', source: 'original' };
+        const tool = makeToolCall({ name: 'SubAgent', result: { status: 'unknown', sidechainId: 'native-child' } });
+        const { resolveToolStatusIndicatorKind } = await import('./resolveToolStatusIndicatorKind');
+        expect(resolveToolHeaderTextPresentation({ tool, metadata: null }).statusText).toBe('Unknown');
+        expect(resolveToolStatusIndicatorKind(tool)).toBe('none');
+    });
+
     it('uses MCP title and subtitle for mcp__ tools', async () => {
         const { resolveToolHeaderTextPresentation } = await import('./resolveToolHeaderTextPresentation');
         const tool = makeToolCall({ name: 'mcp__foo', input: { x: 1 } });

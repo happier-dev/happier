@@ -29,9 +29,17 @@ export function createSubAgentLaunchReceipt(sidechainId: string): Readonly<{
     return { status: SUBAGENT_LAUNCH_RECEIPT_STATUS, sidechainId };
 }
 
+function readLinkedSubAgentResultStatus(value: unknown): unknown {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const result = value as Record<string, unknown>;
+    return readNonBlankOpaqueIdentifier(result.sidechainId) ? result.status : null;
+}
+
 /** A child link with an acknowledged submission. Child execution is recorded separately. */
 export function isSubAgentLaunchReceipt(value: unknown): boolean {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-    const receipt = value as Record<string, unknown>;
-    return receipt.status === SUBAGENT_LAUNCH_RECEIPT_STATUS && readNonBlankOpaqueIdentifier(receipt.sidechainId) !== null;
+    return readLinkedSubAgentResultStatus(value) === SUBAGENT_LAUNCH_RECEIPT_STATUS;
+}
+
+export function isSubAgentRunOutcomeUnknown(value: unknown): boolean {
+    return readLinkedSubAgentResultStatus(value) === 'unknown';
 }

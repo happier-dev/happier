@@ -53,11 +53,22 @@ it('uses the child outcome when the parent submission was recorded later', () =>
     const receipt = createSubAgentMessage({ state: 'completed', toolId: 'parent-launch', createdAt: REQUESTED_AT + 2_000 });
     receipt.tool.result = { status: 'async_launched', sidechainId: 'child-1' };
 
-    expect(deriveSubAgentSidechainSubagents({ messages: [receipt], flavor: 'opencode' })).toEqual([]);
+    expect(deriveSingle([receipt])).toMatchObject({
+        status: 'unknown',
+        transcript: { sidechainId: 'child-1', toolId: 'parent-launch' },
+    });
+    expect(deriveSingle([receipt]).timestamps).not.toHaveProperty('finishedAtMs');
     expect(deriveSingle([run, receipt])).toMatchObject({
         status: 'failed',
         transcript: { sidechainId: 'child-1', toolId: 'native-run' },
     });
+});
+
+it('keeps the transcript link when the runtime loses observation of the child execution', () => {
+    const run = createSubAgentMessage({ state: 'completed', input: { sidechainId: 'child-1' } });
+    run.tool.result = { status: 'unknown', sidechainId: 'child-1' };
+    expect(deriveSingle([run])).toMatchObject({ status: 'unknown', transcript: { sidechainId: 'child-1' } });
+    expect(deriveSingle([run]).timestamps).not.toHaveProperty('finishedAtMs');
 });
 
 describe('deriveSubAgentSidechainSubagents — elapsed time is never fabricated (D-8)', () => {

@@ -36,6 +36,7 @@ export {
   canonicalizeGenericSubAgentToolName,
   createSubAgentLaunchReceipt,
   isSubAgentLaunchReceipt,
+  isSubAgentRunOutcomeUnknown,
   isGenericSubAgentToolName,
   isSubAgentTranscriptToolName,
   type LegacySubAgentToolNameAlias,

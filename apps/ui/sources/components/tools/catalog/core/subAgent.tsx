@@ -3,7 +3,7 @@ import type { ToolCall, Message } from '@/sync/domains/messages/messageTypes';
 import { ICON_TASK } from '../icons';
 import type { KnownToolDefinition } from '../_types';
 import { SubAgentInputV2Schema, TaskInputV2Schema } from '@happier-dev/protocol';
-import { isSubAgentLaunchReceipt } from '@happier-dev/protocol/tools/v2';
+import { isSubAgentLaunchReceipt, isSubAgentRunOutcomeUnknown } from '@happier-dev/protocol/tools/v2';
 import { t } from '@/text';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { resolveSubagentToolPresentation } from './subAgentPresentation';
@@ -15,9 +15,12 @@ const subAgentToolDefinition = {
             return agentId ? <AgentIcon agentId={agentId} size={size} /> : ICON_TASK(size, color);
         },
         isMutable: true,
-        extractStatus: ({ tool }: { tool: ToolCall }) => isSubAgentLaunchReceipt(tool.result)
-            ? t('tools.taskLikeSummary.submitted')
-            : null,
+        extractStatus: ({ tool }: { tool: ToolCall }) => {
+            if (tool.state !== 'completed') return null;
+            if (isSubAgentLaunchReceipt(tool.result)) return t('tools.taskLikeSummary.submitted');
+            if (isSubAgentRunOutcomeUnknown(tool.result)) return t('session.agentActivity.status.unknown');
+            return null;
+        },
         extractSubtitle: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
             const raw = (opts.tool.input as any)?.description;
             const description = typeof raw === 'string' ? raw.trim() : '';

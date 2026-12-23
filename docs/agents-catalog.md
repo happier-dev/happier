@@ -577,7 +577,10 @@ normal assistant continuation.
 For a native background subagent, a successful OpenCode tool acknowledgement closes
 the parent card as **Submitted**. The child execution owns its outcome and streams
 into the same child transcript when the parent sends a follow-up. One child execution
-can process more than one submission.
+can process more than one submission. On V2, Happier records an outcome only when the
+accepted stream witnesses the start and terminal state of the same execution. A reconnect
+invalidates that evidence for still-active runs. An acknowledgement without a witnessed run
+leaves the child outcome unknown.
 
 The same catalog is also refreshed after a real prompt is accepted. V2 catalog reads await the
 same read-only activation barrier before the first prompt and after refresh.

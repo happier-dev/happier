@@ -802,7 +802,7 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
     // live delta never depends on the `*.started` frame having arrived first.
     expect(received[3]!.properties).toEqual({ sessionID: 'ses_1', messageID: 'msg_a1', partID: 'msg_a1:text:0', delta: 'hel', partType: 'text' });
     expect(received[4]!.properties).toEqual({ sessionID: 'ses_1', messageID: 'msg_a1', partID: 'msg_a1:reasoning:1', delta: 'thinking', partType: 'reasoning' });
-    expect(received[1]!.properties).toEqual({ sessionID: 'ses_1', status: { type: 'busy' }, executionStarted: true, executionStartedAt: 12 });
+    expect(received[1]!.properties).toEqual({ sessionID: 'ses_1', status: { type: 'busy' }, executionStarted: true });
     expect(received[5]!.properties).toMatchObject({ id: 'call_1', assistantMessageID: 'msg_a1' });
     expect(received[6]!.properties).toMatchObject({ id: 'per_1', permission: 'bash', patterns: ['git status'] });
     expect(received[7]!.properties).toMatchObject({ id: 'frm_1', sessionID: 'ses_1' });
