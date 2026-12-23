@@ -22468,7 +22468,7 @@ const widgetAddTranslations = { ca: {
         builtIn: 'Integrat',
         sessionDetails: 'Detalls de la sessió',
         prompts: { project: 'Quin projecte?', projects: 'Quins projectes?', session: 'Quina sessió?', workspace: 'Quin espai de treball?', checkout: 'Quin espai de treball?', machine: 'Quina màquina?' },
-        inputLabels: { session: 'Sessió', metric: 'Mètrica', breakdown: 'Desglossament', groupBy: 'Agrupa per', apiEquivalent: 'Equivalent d’API', agent: 'Agent', model: 'Model', project: 'Projecte', workspace: 'Espai de treball', backendMode: 'Mode de backend', source: 'Font', machine: 'Màquina' },
+        inputLabels: { startMicrophoneOff: 'Comença amb el micròfon apagat', session: 'Sessió', metric: 'Mètrica', breakdown: 'Desglossament', groupBy: 'Agrupa per', apiEquivalent: 'Equivalent d’API', agent: 'Agent', model: 'Model', project: 'Projecte', workspace: 'Espai de treball', backendMode: 'Mode de backend', source: 'Font', machine: 'Màquina' },
         nativeDescriptions: {
             session_summary: 'Activitat i propers passos de la sessió que triïs.',
             agent_plan: 'Segueix el pla de l’agent per a la sessió que triïs.',

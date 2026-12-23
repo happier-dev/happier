@@ -22391,7 +22391,7 @@ const widgetAddTranslations = { ja: {
         builtIn: '組み込み',
         sessionDetails: 'セッションの詳細',
         prompts: { project: 'どのプロジェクトですか？', projects: 'どのプロジェクトですか？', session: 'どのセッションですか？', workspace: 'どのワークスペースですか？', checkout: 'どのワークスペースですか？', machine: 'どのマシンですか？' },
-        inputLabels: { session: 'セッション', metric: '指標', breakdown: '内訳', groupBy: 'グループ化', apiEquivalent: 'API換算', agent: 'エージェント', model: 'モデル', project: 'プロジェクト', workspace: 'ワークスペース', backendMode: 'バックエンドモード', source: 'ソース', machine: 'マシン' },
+        inputLabels: { startMicrophoneOff: 'マイクをオフにして開始', session: 'セッション', metric: '指標', breakdown: '内訳', groupBy: 'グループ化', apiEquivalent: 'API換算', agent: 'エージェント', model: 'モデル', project: 'プロジェクト', workspace: 'ワークスペース', backendMode: 'バックエンドモード', source: 'ソース', machine: 'マシン' },
         nativeDescriptions: {
             session_summary: '選んだセッションの活動と次のステップを確認します。',
             agent_plan: '選んだセッションのエージェントの計画を確認します。',

@@ -25,7 +25,7 @@ export type WidgetAddTranslation = Readonly<{
     builtIn: string;
     sessionDetails: string;
     prompts: Readonly<{ project: string; projects: string; session: string; workspace: string; checkout: string; machine: string }>;
-    inputLabels: Readonly<Record<'session' | 'metric' | 'breakdown' | 'groupBy' | 'apiEquivalent' | 'agent' | 'model' | 'project' | 'workspace' | 'backendMode' | 'source' | 'machine', string>>;
+    inputLabels: Readonly<Record<'startMicrophoneOff' | 'session' | 'metric' | 'breakdown' | 'groupBy' | 'apiEquivalent' | 'agent' | 'model' | 'project' | 'workspace' | 'backendMode' | 'source' | 'machine', string>>;
     nativeDescriptions: Readonly<Record<SessionBuiltinWidgetIdV1, string>>;
     noMatch: (params: Readonly<{ query: string }>) => string;
     pickTitle: string;
@@ -169,7 +169,7 @@ export const widgetAddTranslationsEnglish = { en: {
         builtIn: 'Built in',
         sessionDetails: 'Session details',
         prompts: { project: 'Which project?', projects: 'Which projects?', session: 'Which session?', workspace: 'Which workspace?', checkout: 'Which checkout?', machine: 'Which machine?' },
-        inputLabels: { session: 'Session', metric: 'Metric', breakdown: 'Breakdown', groupBy: 'Group by', apiEquivalent: 'API equivalent', agent: 'Agent', model: 'Model', project: 'Project', workspace: 'Workspace', backendMode: 'Backend mode', source: 'Source', machine: 'Machine' },
+        inputLabels: { startMicrophoneOff: 'Start with the microphone off', session: 'Session', metric: 'Metric', breakdown: 'Breakdown', groupBy: 'Group by', apiEquivalent: 'API equivalent', agent: 'Agent', model: 'Model', project: 'Project', workspace: 'Workspace', backendMode: 'Backend mode', source: 'Source', machine: 'Machine' },
         nativeDescriptions: {
             session_summary: 'Activity and next steps for the session you choose.',
             agent_plan: 'Follow the agent’s plan for the session you choose.',

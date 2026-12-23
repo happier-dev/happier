@@ -22459,7 +22459,7 @@ const widgetAddTranslations = { pt: {
         addsAtSize: ({ size }) => `Adiciona no tamanho ${size}. Você pode mudar depois.`,
         backToWidgets: 'Widgets',
         prompts: { project: 'Qual projeto?', projects: 'Quais projetos?', session: 'Qual sessão?', workspace: 'Qual espaço de trabalho?', checkout: 'Qual espaço de trabalho?', machine: 'Qual máquina?' },
-        inputLabels: { session: 'Sessão', metric: 'Métrica', breakdown: 'Detalhamento', groupBy: 'Agrupar por', apiEquivalent: 'Equivalente de API', agent: 'Agente', model: 'Modelo', project: 'Projeto', workspace: 'Espaço de trabalho', backendMode: 'Modo de backend', source: 'Fonte', machine: 'Máquina' },
+        inputLabels: { startMicrophoneOff: 'Começar com o microfone desligado', session: 'Sessão', metric: 'Métrica', breakdown: 'Detalhamento', groupBy: 'Agrupar por', apiEquivalent: 'Equivalente de API', agent: 'Agente', model: 'Modelo', project: 'Projeto', workspace: 'Espaço de trabalho', backendMode: 'Modo de backend', source: 'Fonte', machine: 'Máquina' },
         nativeDescriptions: {
             session_summary: 'Atividade e próximos passos da sessão escolhida.',
             agent_plan: 'Acompanhe o plano do agente para a sessão escolhida.',

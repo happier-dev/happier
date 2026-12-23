@@ -81,6 +81,7 @@ const BUILTIN_LABEL_KEYS = {
   Reported: 'usage.board.page.costBasisReported',
   Estimated: 'usage.board.page.costBasisEstimated',
   Session: 'widgetAdd.inputLabels.session',
+  'Start with the microphone off': 'widgetAdd.inputLabels.startMicrophoneOff',
   Workflow: 'sessionsList.sectionIcons.workflow',
   Step: 'approvals.failureTechnicalLabels.step',
   Code: 'markdown.codeLabel',

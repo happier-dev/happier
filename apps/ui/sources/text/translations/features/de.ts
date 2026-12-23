@@ -21952,7 +21952,7 @@ const widgetAddTranslations = { de: {
         builtIn: 'Integriert',
         sessionDetails: 'Session-Details',
         prompts: { project: 'Welches Projekt?', projects: 'Welche Projekte?', session: 'Welche Session?', workspace: 'Welcher Arbeitsbereich?', checkout: 'Welcher Arbeitsbereich?', machine: 'Welcher Rechner?' },
-        inputLabels: { session: 'Session', metric: 'Kennzahl', breakdown: 'Aufschlüsselung', groupBy: 'Gruppieren nach', apiEquivalent: 'API-Äquivalent', agent: 'Agent', model: 'Modell', project: 'Projekt', workspace: 'Arbeitsbereich', backendMode: 'Backend-Modus', source: 'Quelle', machine: 'Rechner' },
+        inputLabels: { startMicrophoneOff: 'Mit ausgeschaltetem Mikrofon starten', session: 'Session', metric: 'Kennzahl', breakdown: 'Aufschlüsselung', groupBy: 'Gruppieren nach', apiEquivalent: 'API-Äquivalent', agent: 'Agent', model: 'Modell', project: 'Projekt', workspace: 'Arbeitsbereich', backendMode: 'Backend-Modus', source: 'Quelle', machine: 'Rechner' },
         nativeDescriptions: {
             session_summary: 'Aktivität und nächste Schritte der gewählten Session.',
             agent_plan: 'Verfolge den Plan des Agenten für die gewählte Session.',
