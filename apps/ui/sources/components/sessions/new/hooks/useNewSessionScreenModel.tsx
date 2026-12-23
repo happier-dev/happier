@@ -2686,7 +2686,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         initialTriggersDraftKey: `${draftScope?.serverId ?? ''}:${draftScope?.accountId ?? ''}:${draftId ?? ''}`,
         exactTurnRetargetRequest: input?.automationExactTurnRetarget ?? null,
         readExactTurn,
-        handOffLegacyAutomation: automationFeatureEnabled ? handOffLegacyAutomation : null,
+        handOffLegacyAutomation: automationFeatureEnabled && temporaryComputerTargetBinding ? handOffLegacyAutomation : null,
     });
     const temporaryComputerAvailability = useTemporaryComputerAvailability({
         serverId: targetServerId,
