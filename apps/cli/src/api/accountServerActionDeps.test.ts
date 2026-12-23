@@ -2088,6 +2088,14 @@ describe('Account API token HTTP adapter', () => {
 
 describe('Session access HTTP adapter', () => {
   let app = fastify();
+  function acceptEncryptedSessionShareStatement() {
+    app.get('/v1/account/encryption/currentness', async () => ({
+      mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+    }));
+    app.patch('/v2/sessions/session-e2ee', async () => ({
+      success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 1 }, agentState: { version: 0 },
+    }));
+  }
   let restore = () => {};
   beforeEach(() => {
     app = fastify();
@@ -2156,7 +2164,7 @@ describe('Session access HTTP adapter', () => {
     expect(sessionQueries).toEqual([{ accessProjectionVersion: '1' }]);
   });
 
-  it('seals the Team share statement before a Team context change reaches the Home', async () => {
+  it.each(['add', 'refused-add', 'failed-withdrawal'] as const)('reports the Session access effect and share statement for %s', async scenario => {
     const { encrypt, decrypt, encodeBase64: encode, decodeBase64: decode, getRandomBytes } = await import('./encryption');
     const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
     const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
@@ -2169,26 +2177,48 @@ describe('Session access HTTP adapter', () => {
     let sealedShared = '';
     app.get('/v2/sessions/session-team', async () => ({ session: { id: 'session-team', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
       encryptionMode: 'e2ee', metadataLayoutVersion: 1, metadataVersion: 1, share: null, agentState: null, agentStateVersion: 0,
-      metadata: encode(encrypt(sessionKey, 'dataKey', { v: 1 })),
+      metadata: encode(encrypt(sessionKey, 'dataKey', { v: 1,
+        ...(scenario === 'failed-withdrawal' ? { teamShareStatementV1: { v: 1, teamIds: ['team-1'], accountIds: ['recipient'] } } : {}) })),
       ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: holder.secretKey }, ownerMetadata: opened.ownerMetadata, randomBytes: getRandomBytes }),
       dataEncryptionKey: encode(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes })) } }));
     app.get('/v1/account/encryption/currentness', async () => ({
       mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
-    app.patch('/v2/sessions/session-team', async (request) => {
+    app.patch('/v2/sessions/session-team', async (request, reply) => {
       effects.push('statement');
       sealedShared = (request.body as Readonly<{ sharedMetadata: Readonly<{ ciphertext: string }> }>).sharedMetadata.ciphertext;
+      if (scenario !== 'add') return reply.code(400).send({ error: 'Invalid parameters' });
       return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 0 } };
     });
     app.post('/v2/sessions/access-context/set', async () => {
       effects.push('context');
       return { changed: true, primaryTeamId: 'team-1' };
     });
+    app.post('/v2/sessions/access-grants/list', async () => ({ ...ownerSessionAccessGrants(), primaryTeamId: 'team-1' }));
+    const subject = { kind: 'account' as const, accountId: 'recipient' };
+    app.post('/v2/sessions/access-grants/remove', async () => {
+      effects.push('remove');
+      return { changed: true, subject };
+    });
     const deps = createAccountServerActionDeps({ token: 'bound-home-token', serverId: 'home', serverHttpBaseUrl: 'http://access.test',
       credentials: { token: 'bound-home-token', encryption: { type: 'dataKey', publicKey: holder.publicKey, machineKey: holder.secretKey } } });
-    await expect(deps.sessionAccessAction!({
-      actionId: 'session.access.context.set', input: { sessionId: 'session-team', primaryTeamId: 'team-1' },
+    const result = await deps.sessionAccessAction!({
+      ...(scenario === 'failed-withdrawal'
+        ? { actionId: 'session.access.grant.remove' as const, input: { sessionId: 'session-team', subject } }
+        : { actionId: 'session.access.context.set' as const, input: { sessionId: 'session-team', primaryTeamId: 'team-1' } }),
       context: { surface: 'cli', serverId: 'home' },
-    })).resolves.toMatchObject({ changed: true });
+    });
+    if (scenario === 'refused-add') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'metadata_privacy_upgrade_required' });
+      expect(effects).toEqual(['statement']);
+      return;
+    }
+    if (scenario === 'failed-withdrawal') {
+      expect(result).toMatchObject({ changed: true, subject,
+        postWriteFailure: { ok: false, errorCode: 'metadata_privacy_upgrade_required' } });
+      expect(effects).toEqual(['remove', 'statement']);
+      return;
+    }
+    expect(result).toEqual({ changed: true, primaryTeamId: 'team-1' });
     expect(effects).toEqual(['statement', 'context']);
     expect(decrypt(sessionKey, 'dataKey', decode(sealedShared))).toMatchObject({ teamShareStatementV1: { v: 1, teamIds: ['team-1'] } });
   });
@@ -2328,6 +2358,7 @@ describe('Session access HTTP adapter', () => {
   });
 
   it('materializes a key-free direct E2EE grant through the bound credential before the physical mutation', async () => {
+    acceptEncryptedSessionShareStatement();
     const callerMachineKey = new Uint8Array(32).fill(7);
     const callerPublicKey = deriveBoxPublicKeyFromSeed(callerMachineKey);
     const sessionDataKey = new Uint8Array(32).fill(9);
@@ -2349,7 +2380,10 @@ describe('Session access HTTP adapter', () => {
     // An existing direct grant is not proof that its canonical recipient tuple
     // exists. The trusted host must still prepare current material; only the
     // physical transaction may decide that an existing tuple can be reused.
-    app.post('/v2/sessions/access-grants/list', async () => ownerSessionAccessGrants([{
+    app.post('/v2/sessions/access-grants/list', async request => (request.body as { prepareRecipientEnvelope?: boolean }).prepareRecipientEnvelope ? {
+      kind: 'legacy', recipientAccountId: 'recipient-account', recipientEd25519Pk: encodeBase64(recipientSigningKey.publicKey, 'base64url'),
+      contentPublicKey: encodeBase64(recipientContentKey.publicKey), contentPublicKeySig: encodeBase64(recipientContentKeySignature),
+    } : ownerSessionAccessGrants([{
       grant: {
         subject: { kind: 'account', accountId: 'recipient-account' },
         accessLevel: 'view',
@@ -2372,22 +2406,6 @@ describe('Session access HTTP adapter', () => {
         metadataVersion: 0,
         agentStateVersion: 0,
       }),
-    }));
-    app.get('/v1/user/recipient-account', async () => ({
-      user: {
-        id: 'recipient-account',
-        firstName: 'Recipient',
-        lastName: null,
-        avatar: null,
-        username: 'recipient',
-        bio: null,
-        badges: [],
-        status: 'none',
-        recipientEnvelopeReadiness: { status: 'available' },
-        publicKey: Buffer.from(recipientSigningKey.publicKey).toString('hex'),
-        contentPublicKey: encodeBase64(recipientContentKey.publicKey),
-        contentPublicKeySig: encodeBase64(recipientContentKeySignature),
-      },
     }));
     app.post('/v2/sessions/access-grants/set', async (request) => {
       physicalBodies.push(request.body);
@@ -2645,6 +2663,7 @@ describe('Session access HTTP adapter', () => {
   });
 
   it('does not submit a sealed direct-recipient envelope after the credential is replaced', async () => {
+    acceptEncryptedSessionShareStatement();
     const managerKey = tweetnacl.box.keyPair();
     const recipientContentKey = tweetnacl.box.keyPair();
     const recipientSigningKey = tweetnacl.sign.keyPair();
@@ -2664,7 +2683,7 @@ describe('Session access HTTP adapter', () => {
         machineKey: managerKey.secretKey,
       },
     };
-    let currentnessReads = 0;
+    let credentialCurrent = true;
     let mutationCalls = 0;
     app.get('/v2/sessions/session-e2ee', async () => ({
       session: createSessionRecordFixture({
@@ -2676,19 +2695,17 @@ describe('Session access HTTP adapter', () => {
         agentStateVersion: 0,
       }),
     }));
-    app.get('/v1/user/recipient-account', async () => ({
-      user: {
-        id: 'recipient-account', firstName: 'Recipient', lastName: null, avatar: null,
-        username: 'recipient', bio: null, badges: [], status: 'none',
-        recipientEnvelopeReadiness: { status: 'available' },
-        publicKey: Buffer.from(recipientSigningKey.publicKey).toString('hex'),
+    app.post('/v2/sessions/access-grants/list', async () => {
+      credentialCurrent = false;
+      return {
+        kind: 'legacy', recipientAccountId: 'recipient-account', recipientEd25519Pk: encodeBase64(recipientSigningKey.publicKey, 'base64url'),
         contentPublicKey: encodeBase64(recipientContentKey.publicKey),
         contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
           accountSigningSecretKey: recipientSigningKey.secretKey,
           contentPublicKey: recipientContentKey.publicKey,
         })),
-      },
-    }));
+      };
+    });
     app.post('/v2/sessions/access-grants/set', async () => {
       mutationCalls += 1;
       return { changed: true };
@@ -2696,10 +2713,7 @@ describe('Session access HTTP adapter', () => {
     const deps = createAccountServerActionDeps({
       token: credentials.token,
       credentials,
-      isCredentialCurrent: async () => {
-        currentnessReads += 1;
-        return currentnessReads < 6;
-      },
+      isCredentialCurrent: async () => credentialCurrent,
       serverId: 'home',
       serverHttpBaseUrl: 'http://access.test',
     });
@@ -2718,7 +2732,6 @@ describe('Session access HTTP adapter', () => {
       errorCode: 'session_access_stale_scope',
       error: 'session_access_stale_scope',
     });
-    expect(currentnessReads).toBeGreaterThanOrEqual(3);
     expect(mutationCalls).toBe(0);
   });
 
@@ -2816,6 +2829,7 @@ describe('Session access HTTP adapter', () => {
   });
 
   it('leaves recipient repair key-free for the canonical physical grant admission', async () => {
+    acceptEncryptedSessionShareStatement();
     const physicalBodies: unknown[] = [];
     const callerMachineKey = new Uint8Array(32).fill(19);
     const callerPublicKey = deriveBoxPublicKeyFromSeed(callerMachineKey);
@@ -2827,8 +2841,13 @@ describe('Session access HTTP adapter', () => {
       recipientPublicKey: callerPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(7),
     }));
-    let readiness: unknown = { status: 'unavailable', reason: 'encryption_inconsistent' };
-    app.post('/v2/sessions/access-grants/list', async () => ownerSessionAccessGrants());
+    let preparationStatus = 200;
+    app.post('/v2/sessions/access-grants/list', async (_request, reply) => {
+      if (preparationStatus !== 200) return reply.code(preparationStatus).send({
+        error: preparationStatus === 409 ? 'recipient_key_unavailable' : 'unsupported_action',
+      });
+      return { kind: 'unavailable', recipientAccountId: 'recipient-account', reason: 'encryption_inconsistent' };
+    });
     app.get('/v2/sessions/session-e2ee', async () => ({
       session: createSessionRecordFixture({
         id: 'session-e2ee',
@@ -2838,22 +2857,6 @@ describe('Session access HTTP adapter', () => {
         metadataVersion: 0,
         agentStateVersion: 0,
       }),
-    }));
-    app.get('/v1/user/recipient-account', async () => ({
-      user: {
-        id: 'recipient-account',
-        firstName: 'Recipient',
-        lastName: null,
-        avatar: null,
-        username: 'recipient',
-        bio: null,
-        badges: [],
-        status: 'none',
-        recipientEnvelopeReadiness: readiness,
-        publicKey: '00'.repeat(32),
-        contentPublicKey: null,
-        contentPublicKeySig: null,
-      },
     }));
     app.post('/v2/sessions/access-grants/set', async (request) => {
       physicalBodies.push(request.body);
@@ -2886,13 +2889,13 @@ describe('Session access HTTP adapter', () => {
       },
       context: { surface: 'cli', serverId: 'home' },
     })).resolves.toMatchObject({ changed: true });
-    // With a usable Session key, unavailable readiness must remain distinct from
-    // malformed projections and advertised-ready Accounts missing their binding.
-    for (const [nextReadiness, errorCode] of [
-      [undefined, 'unsupported_action'],
-      [{ status: 'available' }, 'recipient_key_unavailable'],
+    // A successful unavailable result can still commit the grant. Prepared
+    // recipient refusals stop before the physical mutation.
+    for (const [status, errorCode] of [
+      [501, 'unsupported_action'],
+      [409, 'recipient_key_unavailable'],
     ] as const) {
-      readiness = nextReadiness;
+      preparationStatus = status;
       await expect(deps.sessionAccessAction!({
         actionId: 'session.access.grant.set',
         input: {

@@ -198,9 +198,9 @@ describe('materializeSessionAccessGrantEnvelope Team share statement', () => {
     expect(patch).not.toHaveBeenCalled();
   });
 
-  it('keeps the share working when the statement cannot be written', async () => {
-    serveSession({ patchStatus: 403 });
-    await expect(materializeTeamGrant()).resolves.toMatchObject({ input: teamGrant, retainedEnvelopeFallback: false });
+  it.each([materializeTeamGrant, materializeDirectGrant])('refuses to materialize an add when the share statement cannot be written', async materialize => {
+    serveSession({ patchStatus: 400 });
+    await expect(materialize()).rejects.toMatchObject({ code: 'metadata_privacy_upgrade_required' });
   });
 });
 
@@ -211,7 +211,7 @@ describe('removed direct access', () => {
     const patch = serveSession({ metadata: encodeBase64(encrypt(sessionKey, 'dataKey', { v: 1,
       teamShareStatementV1: { v: 1, teamIds: ['team-1'], accountIds: ['recipient'] } })) });
     await updateSessionShareStatement({ token: 'token', credentials, serverHttpBaseUrl: homeUrl,
-      sessionId: 'shared-session', change: 'remove', subject: { kind: 'account', accountId: 'recipient' } });
+      sessionId: 'shared-session', change: { kind: 'withdrawAccount', accountId: 'recipient' } });
     expect(openedStatement(patch)).toEqual({ v: 1, teamIds: ['team-1'] });
   });
 });

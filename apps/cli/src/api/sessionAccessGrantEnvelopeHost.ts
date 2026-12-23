@@ -6,7 +6,7 @@ import {
   SessionAccessErrorCodeV1Schema,
   SessionAccessGrantsListResponseV1Schema,
 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
-import { readSessionMetadataMutationFailureCodeV1, updateSessionShareStatementV1, SESSION_METADATA_LAYOUT_VERSION_V1, type SessionShareStatementChangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionMetadataMutationFailureCodeV1, updateSessionShareStatementV1, SESSION_METADATA_LAYOUT_VERSION_V1, type SessionMetadataMutationFailureCodeV1, type SessionShareStatementChangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionAccessErrorCodeV1, SetSessionAccessGrantRequestV1 } from '@happier-dev/protocol';
 
 import { getRandomBytes } from '@/api/encryption';
@@ -23,6 +23,7 @@ import { runSessionRecipientEnvelopePass } from '@/api/session/sessionCreationIn
 export class SessionAccessGrantEnvelopeHostError extends Error {
   constructor(
     readonly code: SessionAccessErrorCodeV1
+      | SessionMetadataMutationFailureCodeV1
       | 'session_data_key_unavailable'
       | 'session_access_request_failed'
       | 'session_access_stale_scope'
@@ -68,8 +69,8 @@ function throwReadFailure(params: Readonly<{
 
 /**
  * Updates the share statement on a device holding the key. A new name lands before the grant, so
- * the recipient's wake finds it; a withdrawn person is removed after the grant is gone. Failing it
- * never fails the grant: that recipient waits until someone shares with them again.
+ * the recipient's wake finds it. Withdrawals run after the grant is gone, so the caller
+ * reports a statement failure alongside the acknowledged access change.
  */
 export async function updateSessionShareStatement(params: Readonly<{
   token: string;
@@ -116,12 +117,8 @@ export async function updateSessionShareStatement(params: Readonly<{
       ...(params.signal ? { currentness: { signal: params.signal } } : {}),
     }));
   } catch (error) {
-    if (params.signal?.aborted) throw error;
-    logger.warn('[SESSION ACCESS] Share statement not updated', {
-      sessionId: params.sessionId,
-      code: error instanceof SessionAccessGrantEnvelopeHostError ? error.code
-        : readSessionMetadataMutationFailureCodeV1(error),
-    });
+    if (params.signal?.aborted || axios.isCancel(error) || error instanceof SessionAccessGrantEnvelopeHostError) throw error;
+    throw new SessionAccessGrantEnvelopeHostError(readSessionMetadataMutationFailureCodeV1(error));
   }
 }
 

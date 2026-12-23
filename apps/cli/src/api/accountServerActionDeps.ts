@@ -2289,20 +2289,15 @@ export function createAccountServerActionDeps(input: Readonly<{
           }
         }
       }
-      if (actionId === 'session.access.context.set' && input.credentials?.token === input.token) {
-        const { sessionId, primaryTeamId } = SetSessionAccessContextRequestV1Schema.parse(actionInput);
-        if (primaryTeamId !== null) {
-          try {
+      try {
+        if (actionId === 'session.access.context.set' && input.credentials?.token === input.token) {
+          const { sessionId, primaryTeamId } = SetSessionAccessContextRequestV1Schema.parse(actionInput);
+          if (primaryTeamId !== null) {
             await updateSessionShareStatement({ token: input.token, credentials: input.credentials,
               serverHttpBaseUrl, sessionId, change: { kind: 'add', subject: { kind: 'team', teamId: primaryTeamId } }, ...(signal ? { signal } : {}) });
-          } catch {
-            // The statement never fails a share, so only cancellation reaches here.
-            return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
           }
         }
-      }
-      if (actionId === 'session.access.grant.set') {
-        try {
+        if (actionId === 'session.access.grant.set') {
           let serverFeaturesSnapshot: CliServerFeaturesSnapshot | undefined;
           try {
             serverFeaturesSnapshot = await input.resolveServerFeaturesSnapshot?.();
@@ -2339,19 +2334,11 @@ export function createAccountServerActionDeps(input: Readonly<{
                 },
               }
             : publicRequest;
-        } catch (error) {
-          if (signal?.aborted || axios.isCancel(error)) {
-            return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-          }
-          if (error instanceof SessionAccessGrantEnvelopeHostError) {
-            return { ok: false, errorCode: error.code, error: error.code };
-          }
-          return {
-            ok: false,
-            errorCode: 'session_access_request_failed',
-            error: 'session_access_request_failed',
-          };
         }
+      } catch (error) {
+        const code = signal?.aborted || axios.isCancel(error) ? 'cancelled'
+          : error instanceof SessionAccessGrantEnvelopeHostError ? error.code : 'session_access_request_failed';
+        return { ok: false, errorCode: code, error: code };
       }
       if (actionId === 'session.access.grant.set' && input.isCredentialCurrent) {
         let credentialCurrent = false;
@@ -2452,8 +2439,14 @@ export function createAccountServerActionDeps(input: Readonly<{
           const change = removal?.subject.kind === 'account'
             ? { kind: 'withdrawAccount' as const, accountId: removal.subject.accountId } : 'retainTeams';
           // The access change is acknowledged. A failed statement update cannot undo it.
-          await updateSessionShareStatement({ token: input.token, credentials: input.credentials,
-            serverHttpBaseUrl, sessionId, change, ...(signal ? { signal } : {}) }).catch(() => undefined);
+          try {
+            await updateSessionShareStatement({ token: input.token, credentials: input.credentials,
+              serverHttpBaseUrl, sessionId, change, ...(signal ? { signal } : {}) });
+          } catch (error) {
+            const errorCode = signal?.aborted || axios.isCancel(error) ? 'cancelled'
+              : error instanceof SessionAccessGrantEnvelopeHostError ? error.code : 'session_metadata_update_failed';
+            return { ...result as object, postWriteFailure: { ok: false, errorCode, error: 'The sealed Session share record could not be updated.' } };
+          }
         }
         return result;
       } catch (error) {

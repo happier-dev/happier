@@ -1970,7 +1970,9 @@ A client seals a Session key to someone else only when a key holder chose them. 
 share reaches the Home, or at creation, the key-holding device names the Team or person in
 `teamShareStatementV1` in the Session's shared metadata. Removing a person's direct access
 withdraws their name. The statement is sealed with the same Session key it lets out, so the
-two always belong together.
+two always belong together. If the key holder's statement write fails, the App and CLI
+stop an add before dispatch. If the statement write fails after an acknowledged access
+removal, the client reports the warning alongside the completed access change.
 
 `teams/shareStatementV1.ts` owns the statement's shape and its one check. It knows nothing
 about Sessions; a Session is its first user. What each path asks:
