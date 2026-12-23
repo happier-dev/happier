@@ -192,6 +192,7 @@ it.each(providers.flatMap(provider => (['session', 'run'] as const).map(scope =>
         return { status: 'complete', requestedProfileCount: profileIds.length, completedProfileCount: profileIds.length };
       },
       applyGeneration: async ({ activeProfileId }) => {
+        if (!activeProfileId) throw new Error('Pool recovery must select an account');
         const binding = (profileId: string) => ({ source: 'connected', selection: 'group', serviceId, profileId, groupId } as const);
         const accountSettings = accountSettingsParse({ connectedServicesProviderStateSharingSettingsV1: {
           v: 1, defaults: { configMode: 'isolated', stateMode: 'shared' },
@@ -199,7 +200,7 @@ it.each(providers.flatMap(provider => (['session', 'run'] as const).map(scope =>
         const continuity = await resolveSessionConnectedServiceSwitchContinuity({
           sessionId, agentId, serviceId, previousBinding: binding('primary'), nextBinding: binding(activeProfileId),
           fromBindingsRaw: { v: 2, bindingsByServiceId: {} }, toBindings: { v: 2, bindingsByServiceId: {} },
-          vendorResumeId: nativeSession, connectedServiceMaterializationIdentityV1: { v: 1, id: 'csm_pool' },
+          vendorResumeId: nativeSession, connectedServiceMaterializationIdentityV1: { v: 1, id: 'csm_pool', createdAt: nowMs() },
           cwd, targetMaterializedRoot: cwd, targetMaterializedEnv: environment(), accountSettings,
         });
         expect(continuity).toMatchObject({ mode: 'restart_rematerialize' });
@@ -302,6 +303,9 @@ it.each(providers.flatMap(provider => (['session', 'run'] as const).map(scope =>
               }).bindCurrentSession,
               mcpServers: {}, getPermissionMode: () => 'default', permissionHandler,
               memoryRecallGuidanceEnabled: false, strictNativeResumeIdentity: resume !== undefined,
+              runnerProcessIdentity: null, startupModelSelection: null,
+              runWithTerminalModelSelection: async effect => ({ status: 'completed', value: await effect(null,
+                async localEffect => ({ status: 'completed', value: await localEffect() })) }),
             });
             try {
               if (!nativeRuntime) throw new Error('Missing native Session hooks');
