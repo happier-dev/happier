@@ -285,6 +285,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             try {
                 const result = await execute(action.id as Parameters<VoiceVisualBrowserActionDispatch<unknown>>[0], request, {
                     surface: 'voice', authority: 'account_automation', voiceActionTransport: 'mounted_client',
+                    ...(selection.access === 'use' ? { shareConsentGranted: true as const } : {}),
                     serverId: selection.accountScope.serverId, expectedAccountId: selection.accountScope.accountId,
                     externalActionTarget: { kind: 'machine', machineId: selection.machineId },
                     defaultSessionId: null, actionRequestId, signal: merged.signal,

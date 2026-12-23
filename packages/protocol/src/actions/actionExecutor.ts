@@ -479,7 +479,7 @@ import {
   resolveActionSurfaceAvailability,
   type ActionSurfaceAvailability,
 } from './actionSurfaceAvailability.js';
-import { isPluginDevLoopActionIdV1, isRuntimeActionIdV1, isSessionAccessActionId, isSessionListActionId, SESSION_SPAWN_NEW_ACTION_ID_V1, ActionIdSchema, type ActionId, WorkflowActionIdV1Schema } from './actionIds.js';
+import { isComputerVoiceShareActionId, isPluginDevLoopActionIdV1, isRuntimeActionIdV1, isSessionAccessActionId, isSessionListActionId, SESSION_SPAWN_NEW_ACTION_ID_V1, ActionIdSchema, type ActionId, WorkflowActionIdV1Schema } from './actionIds.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDefinitionGetResultV1Schema } from '../workflows/actionsV1.js';
 import { executeWorkflowDiscussionRoundProjectV1 } from './executor/workflowDiscussionRound.js';
 import { ArtifactAccessActionIdV1Schema, ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1, canDeleteArtifactV1 } from '../artifacts/artifactAccessV1.js';
@@ -4723,7 +4723,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
     }
     let computerSelection: ReturnType<typeof ComputerSelectedTargetResponseV1Schema.parse> | undefined;
-    if (actionId === 'computer.target.select' || spec.approvalPolicy?.computerConsent === true) {
+    if (actionId === 'computer.target.select' || spec.approvalPolicy?.shareConsent === true && isComputerVoiceShareActionId(actionId)) {
       const selection = await resolveComputerActionSelection(readComputerSelection, admittedInput, ctx);
       if (!selection.ok) return selection;
       computerSelection = selection.selection;
@@ -5246,7 +5246,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // Internal children consume the same admitted parent review.
     let childReviewRequired = childrenPreparation.reviewRequired;
     const inputRequired = isNativeSecretFillAction(actionId)
-      || spec.approvalPolicy?.computerConsent === true && computerSelection?.approvalDisplay.requiresTargetSelection === true
+      || spec.approvalPolicy?.shareConsent === true && computerSelection?.approvalDisplay.requiresTargetSelection === true
       || actionId === 'deployments.bindings.set' && hasPendingDeploymentBindingSelectionV1(admittedInput);
     const typedArtifactWrite = await prepareTypedArtifactWriteV1({ actionId, input: admittedInput, context: ctx,
       artifactAction: deps.artifactAction, roleActionExecute: deps.roleActionExecute, reviewAdmitted: reviewAdmitted || existingAdmission !== undefined });
@@ -5304,7 +5304,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(sharedRequesterEffect || paidReviewDefault ? { defaultConfirmation: true } : {}),
         ...(retainHostOperationApproval ? { retainHostOperationApproval: true } : {}),
         hasSessionActionConfirmation: !!deps.sessionActionConfirmation,
-        ...(computerSelection ? { computerConsentGranted: computerSelection.consentGranted } : {}),
+        shareConsentGranted: computerSelection ? computerSelection.consentGranted : ctx.shareConsentGranted === true,
         ...(contextualSafety === undefined ? {} : { defaultSafety: contextualSafety }),
         ...(widgetNetworkChange ? { defaultUiConfirmation: contextualSafety === 'danger' }
           : contextualUiConfirmation === undefined ? {} : { defaultUiConfirmation: contextualUiConfirmation }),

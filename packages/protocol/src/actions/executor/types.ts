@@ -749,6 +749,9 @@ export type ActionExecutorContext = Readonly<{
     context: ActionExecutorContext) => Promise<ActionExecuteResult>;
   /** Whether this Voice execution surface has a mounted client to answer current-UI Actions. */
   voiceActionTransport?: import('../actionSpecs.js').VoiceActionTransport;
+  /** Stamped by the App's Voice share on a step in exactly the Browser tab the person shares with "See and use", so an
+   * Action with `shareConsent` isn't asked again. Not Action/RPC input. */
+  shareConsentGranted?: true;
   /** Host-stamped native Realtime input: ordinary Actions only, never approval decisions. Not Action/RPC input. */
   nativeRealtimeInput?: true;
   /** Host-stamped when a document an agent wrote chose this Action and its input, even if a person clicked inside it.

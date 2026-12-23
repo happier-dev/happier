@@ -156,8 +156,8 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       if (standaloneVoice && !privateSelectionRead && !isComputerVoiceShareActionId(actionId)) return failure('present_user_required');
       const clipboard = actionId === 'computer.clipboard.read' || actionId === 'computer.clipboard.write';
       const list = actionId === 'computer.targets.list';
-      const computerApprovalPolicy = (COMPUTER_RUNTIME_ACTION_SPEC_FAMILY.approvalPolicies as Partial<Record<string, Readonly<{ computerConsent?: boolean }>>>)[actionId];
-      const requiresConsent = computerApprovalPolicy?.computerConsent === true || clipboard;
+      const computerApprovalPolicy = (COMPUTER_RUNTIME_ACTION_SPEC_FAMILY.approvalPolicies as Partial<Record<string, Readonly<{ shareConsent?: boolean }>>>)[actionId];
+      const requiresConsent = computerApprovalPolicy?.shareConsent === true || clipboard;
       const parsed = COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId as keyof typeof COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS].safeParse(rawInput);
       if (!parsed.success) return failure('invalid_parameters');
       if (parsed.data.machineId !== input.machineId) return failure('computer_machine_mismatch');

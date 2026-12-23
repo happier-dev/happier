@@ -753,6 +753,12 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     'browser.bridge.captureToTarget': { agentDefault: 'egress' },
     'browser.profile.logins.import': { agentDefault: 'authority' },
     'browser.view.openDevtools': { agentDefault: 'authority' },
+    // Steps that stay in the page's draft. A click or key can send, so those keep their review.
+    'browser.automation.setValue': { shareConsent: true },
+    'browser.automation.select': { shareConsent: true },
+    'browser.automation.focus': { shareConsent: true },
+    'browser.automation.hover': { shareConsent: true },
+    'browser.automation.scroll': { shareConsent: true },
     'browser.workspace.open': { uiConfirmation: 'direct' },
     'browser.view.open': { uiConfirmation: 'direct' },
     'browser.view.setViewport': { uiConfirmation: 'direct', agentDefault: 'authority' },

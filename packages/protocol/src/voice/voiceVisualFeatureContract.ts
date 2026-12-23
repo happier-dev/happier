@@ -105,6 +105,8 @@ export type VoiceVisualBrowserActionDispatch<Result> = (
         surface: 'voice';
         authority: 'account_automation';
         voiceActionTransport: 'mounted_client';
+        /** The tab is still shared with "See and use", checked when the step starts. */
+        shareConsentGranted?: true;
         serverId: string;
         expectedAccountId: string;
         externalActionTarget: Readonly<{ kind: 'machine'; machineId: string }>;

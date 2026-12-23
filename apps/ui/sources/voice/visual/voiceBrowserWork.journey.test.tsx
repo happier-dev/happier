@@ -199,8 +199,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
     beforeEach(async () => {
         await home.reset();
         draft = await shareDraft();
-        // Filling follows the person's ordinary Action choice; Send keeps its default Ask, which the review answers.
-        await home.setActionPolicy(draft.serverId, 'browser.automation.setValue', 'voice', 'allowed');
+        // The tab is shared with "See and use", which covers filling. Send keeps its default Ask, which the review answers.
     });
     afterEach(async () => {
         draft.endVoice();
@@ -433,7 +432,6 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
     });
 
     it.each(['confirmed', 'unknown'] as const)('stops the next Browser step on spoken Stop with a %s in-flight result', async (outcome) => {
-        await home.setActionPolicy(draft.serverId, 'browser.automation.setValue', 'voice', 'allowed');
         const original = machineEffect.getMockImplementation()!;
         const entered = createDeferred<void>();
         const release = createDeferred<void>();

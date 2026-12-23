@@ -152,6 +152,7 @@ it('binds automation to the disclosed tab and requester with a null coding Sessi
         surface: 'voice', authority: 'account_automation', expectedAccountId: 'requester', serverId: 'home',
         externalActionTarget: { kind: 'machine', machineId: 'shared-machine' }, defaultSessionId: null,
     }));
+    expect(execute).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.not.objectContaining({ shareConsentGranted: true }));
     const write = { ...call, actionId: 'browser.automation.setValue', actionRequestId: 'write',
         operands: { timeoutMs: 1000, locator: 'input', value: 'Notes' } };
     await expect(feature.executeBrowserAction(write, execute)).resolves.toMatchObject({ errorCode: 'access_denied' });
@@ -164,7 +165,7 @@ it('binds automation to the disclosed tab and requester with a null coding Sessi
     await expect(feature.executeBrowserAction({ ...write, selection: readSelection() }, execute)).resolves.toEqual({ ok: true });
     expect(execute).toHaveBeenLastCalledWith(write.actionId, expect.objectContaining({
         viewId: 'second', actionKind: 'setValue', payload: { locator: 'input', value: 'Notes' },
-    }), expect.objectContaining({ authority: 'account_automation' }));
+    }), expect.objectContaining({ authority: 'account_automation', shareConsentGranted: true }));
 });
 
 it('stays on the shared tab after Voice itself opened its next page, and not after another page change', async () => {

@@ -36,7 +36,7 @@ export function createRecordingActionSpecFamily<const I extends Record<Operation
       attachToComposer: `Attach ${input.subject} recording to composer`,
     }),
     approvalPolicies: byId(input.ids, {
-      start: input.subject === 'computer' ? { agentDefault: 'egress' as const, computerConsent: true as const } : {},
+      start: input.subject === 'computer' ? { agentDefault: 'egress' as const, shareConsent: true as const } : {},
       attachToComposer: { agentDefault: 'egress' as const },
       stop: {}, cancel: {}, status: {}, list: {}, discard: {}, cleanupExpired: {},
     }),

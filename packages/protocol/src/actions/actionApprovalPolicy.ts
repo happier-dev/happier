@@ -166,8 +166,8 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   defaultConfirmation?: boolean;
   /** Current access class of the person's terminal sign-in, resolved by its Home. */
   tokenCreateMachineAccess?: MachineAccessClassV1;
-  /** Fresh computer-owner consent, never a caller-authored grant. */
-  computerConsentGranted?: boolean;
+  /** The owner of the shared Computer or Browser tab reports it as allowed; never a caller-authored grant. */
+  shareConsentGranted?: boolean;
   /** Private evidence retained by the exact Home-signed Prepare delivery. */
   unattendedPresetPreparation?: UnattendedPresetPreparationEvidenceV1;
   /** Exact live host operation proved by the executor's private factory port. */
@@ -659,11 +659,8 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
         ?? (policy?.uiConfirmation === 'policy'
           || policy?.uiConfirmation !== 'direct' && args.spec.irreversible === true
           || args.defaultSafety === 'danger' || args.defaultConfirmation === true))));
-  const computerAction = args.spec.approvalPolicy?.computerConsent === true;
-  const computerConsent = computerAction && args.computerConsentGranted === true
+  const shareConsent = policy?.shareConsent === true && args.shareConsentGranted === true
     && args.context?.authority !== 'present_user' && args.context?.bypassApprovals !== true;
-  const explicitComputerApproval = computerConsent && settings?.actions[policyActionId]?.approvalRequiredSurfaces
-    .some(surface => surface === args.context?.surface) === true;
   const readSettingsApproval = (currentSettings: ActionsSettingsV1 | null | undefined) => {
     if (args.tokenCreateMachineAccess === 'full') {
       return currentSettings != null
@@ -687,7 +684,8 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     ? false
     : args.requiredByPolicy === true || (credentialRequiresApproval && args.approvalOwner !== 'receiver') ? true
     : admittedVerificationSuggestion ? false
-    : computerConsent ? explicitComputerApproval
+    : shareConsent ? !!settings
+      && readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === true
     : args.defaultConfirmation === true
     ? readSettingsApproval(settings)
     : args.externalRequesterPolicy?.approvalRequired === true ? true
@@ -807,7 +805,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     ? args.spec.projectSessionConfirmation?.(args.input, { sessionId }) : null;
   const profileCausedHold = required && approvalProfileSource && workflowCaller && profile?.status === 'available'
     && !deciderRequirement && !args.inputRequired && !preparedReviewRequired && !profileControlRequired
-    && !computerConsent && args.requiredByPolicy === undefined && args.externalRequesterPolicy?.approvalRequired !== true
+    && !shareConsent && args.requiredByPolicy === undefined && args.externalRequesterPolicy?.approvalRequired !== true
     && !args.targetApproval && !args.context?.sessionApprovalConsents?.rows.length
     && workflowCaller.discussionModelReservation === undefined
     && requiredByPolicy && settings !== args.settings && !readSettingsApproval(args.settings);
