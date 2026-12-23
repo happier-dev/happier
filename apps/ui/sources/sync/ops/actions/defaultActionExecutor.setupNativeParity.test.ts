@@ -1,3 +1,5 @@
+import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
+import { createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -56,6 +58,10 @@ describe('ordinary native setup parity through the UI Action executor', () => {
             expect(url.origin).toBe(target.serverUrl);
             if (url.pathname === '/v1/auth/ping' || url.pathname === '/health') return Response.json({});
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const currentness = createPlainAccountEncryptionCurrentnessHttpResponse(url.pathname);
+            if (currentness) return currentness;
+            const automationIndex = createEmptyActionAutomationIndexHttpResponse(url.pathname);
+            if (automationIndex) return automationIndex;
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: { actionsSettingsV1 } }, version: 1 });
             if (url.pathname === '/v1/machines') return Response.json([createPlainMachineRowFixture({ id: 'controller', accountId: 'setup-owner' })]);
             if (url.pathname === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
@@ -75,7 +81,8 @@ describe('ordinary native setup parity through the UI Action executor', () => {
         try {
             expect(await (account
                 ? executeDefaultActionInCapturedAccount(account, actionId, input, context)
-                : createDefaultActionExecutor().execute(actionId, input, context))).toEqual({ ok: true, result });
+                : createDefaultActionExecutor().execute(actionId, input, context)))
+                .toEqual({ ok: true, result, ...(surface === 'voice' ? { voiceApprovalGuidance: 'tap_required' } : {}) });
         } finally { account?.dispose(); }
         expect(effects).toEqual([expect.objectContaining({ input, target: { kind: 'machine', machineId: 'controller' } })]);
     });

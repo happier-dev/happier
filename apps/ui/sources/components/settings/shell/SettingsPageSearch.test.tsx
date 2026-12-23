@@ -127,6 +127,18 @@ describe('SettingsPageSearch', () => {
         await screen.pressByTestIdAsync('settings-page-search-toggle');
     }
 
+    /** Types a query and waits for its answer: the pages' own words load with the first search. */
+    async function typeQuery(screen: Awaited<ReturnType<typeof renderSearch>>, query: string) {
+        await act(async () => { screen.changeTextByTestId('settings-page-search', query); });
+        if (query.trim().length === 0) return;
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.findAll((node) => typeof node.props.testID === 'string'
+                && (node.props.testID.startsWith('settings-page-search.result') || node.props.testID === 'settings-page-search.empty')).length)
+                .toBeGreaterThan(0);
+        });
+    }
+
     it('places the phone Side Chat launcher beside search in the Settings title row', async () => {
         const { SettingsPageSearch } = await import('./SettingsPageSearch');
         const { SettingsShell } = await import('./SettingsShell');
@@ -209,9 +221,7 @@ describe('SettingsPageSearch', () => {
         expect(screen.findByTestId('settings-overview-content')).toBeTruthy();
 
         await openSearchField(screen);
-        await act(async () => {
-            screen.changeTextByTestId('settings-page-search', 'notif');
-        });
+        await typeQuery(screen, 'notif');
         expect(screen.findByTestId('settings-page-search.result.notifications')).toBeTruthy();
 
         await openSearchField(screen);
@@ -224,13 +234,15 @@ describe('SettingsPageSearch', () => {
         await openSearchField(screen);
         expect(screen.findByTestId('settings-overview-content')).toBeTruthy();
 
-        await act(async () => {
-            screen.changeTextByTestId('settings-page-search', 'notif');
-        });
+        await typeQuery(screen, 'notif');
 
         expect(screen.findByTestId('settings-overview-content')).toBeNull();
         expect(screen.findByTestId('settings-page-search.result.notifications')).toBeTruthy();
-        expect(screen.findByTestId('settings-page-search.result.group.settings')).toBeTruthy();
+        // Settings stand under the section they live in, once their own words have loaded.
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.findByTestId('settings-page-search.result.group.section.0')).toBeTruthy();
+        });
 
         await screen.pressByTestIdAsync('settings-page-search.result.notifications');
         expect(routerNavigateSpy).toHaveBeenCalledWith('/settings/notifications?settingsSearch=1');
@@ -241,9 +253,7 @@ describe('SettingsPageSearch', () => {
         const { SettingsShell } = await import('./SettingsShell');
         const screen = await renderSearch();
         await openSearchField(screen);
-        await act(async () => {
-            screen.changeTextByTestId('settings-page-search', 'itemDensity');
-        });
+        await typeQuery(screen, 'itemDensity');
 
         await screen.pressByTestIdAsync('settings-page-search.result.setting.appearance.density');
         expect(routerNavigateSpy).toHaveBeenCalledWith('/settings/appearance?setting=appearance.density&settingsSearch=1');
@@ -279,9 +289,7 @@ describe('SettingsPageSearch', () => {
     it('says so when nothing matches', async () => {
         const screen = await renderSearch();
         await openSearchField(screen);
-        await act(async () => {
-            screen.changeTextByTestId('settings-page-search', 'zzqxv-no-such-setting');
-        });
+        await typeQuery(screen, 'zzqxv-no-such-setting');
         expect(screen.findByTestId('settings-page-search.empty')).toBeTruthy();
     });
 });

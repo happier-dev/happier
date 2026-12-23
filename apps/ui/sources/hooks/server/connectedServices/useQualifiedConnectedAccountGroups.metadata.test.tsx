@@ -1,3 +1,4 @@
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -18,7 +19,6 @@ import { AccountSettingsV2HistoryListResponseSchema } from '@happier-dev/protoco
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 // Load the real cross-program executor during collection, not inside a timed interaction.
@@ -112,7 +112,6 @@ describe('pool deletion through its shared Action owner', () => {
         const restoreMountedHome = await publishMountedHomeFixture(home);
         const { ConnectedServicesAgentSignInView } = await import('@/components/settings/connectedServices/collection/ConnectedServicesAgentSignInView');
         const { ConnectedServicesDefaultAuthRow } = await import('@/components/settings/connectedServices/ConnectedServicesDefaultAuthRow');
-        const { ActionApprovalPendingNotice } = await import('@/components/approvals/ActionApprovalPendingNotice');
         const screen = await renderScreen(<ConnectedServicesAgentSignInView />);
         try {
             const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -125,17 +124,20 @@ describe('pool deletion through its shared Action owner', () => {
             const dismiss = row!.props.onDismissPoolAdoptionSuggestion as NonNullable<React.ComponentProps<typeof ConnectedServicesDefaultAuthRow>['onDismissPoolAdoptionSuggestion']>;
             let settled = false;
             let dismissal: Promise<boolean> | undefined;
+            const confirmation = holdNativeConfirmation();
             await act(async () => {
                 dismissal = dismiss({ kind: 'adoption', agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent',
                     identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }),
                     service, groupId: 'work' }).then(result => { settled = true; return result; });
             });
-            await waitForHomeGovernance(() => expect(screen.findAllByType(ActionApprovalPendingNotice).length).toBeGreaterThan(0));
+            await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
             expect(settled).toBe(false);
             expect(home.requestsFor(CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1).filter(request => request.input !== null)).toEqual([]);
-            expect(home.requestsFor('/v1/artifacts').some(request => request.input !== null)).toBe(true);
-            await screen.unmount();
+            // The person's own control asks in place; it leaves no Inbox item behind.
+            expect(home.requestsFor('/v1/artifacts').filter(request => request.input !== null)).toEqual([]);
+            await act(async () => { confirmation.settle(false); });
             expect(await dismissal).toBe(false);
+            expect(home.requestsFor(CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1).filter(request => request.input !== null)).toEqual([]);
         } finally { await screen.unmount(); await restoreMountedHome(); await home.reset(); }
     });
     it('offers Show guidance again only for dismissed guidance and resets it through the acknowledgement Action', async () => {
@@ -157,14 +159,16 @@ describe('pool deletion through its shared Action owner', () => {
         await home.requireUiApproval(serverId, 'connectedServices.acknowledgements.reset');
         const restoreMountedHome = await publishMountedHomeFixture(home);
         const { ConnectedServicesAgentSignInView } = await import('@/components/settings/connectedServices/collection/ConnectedServicesAgentSignInView');
-        const { ActionApprovalPendingNotice } = await import('@/components/approvals/ActionApprovalPendingNotice');
         const screen = await renderScreen(<ConnectedServicesAgentSignInView />);
         try {
             await waitForHomeGovernance(() => expect(screen.findByTestId('connected-services-agent-sign-in:show-guidance-again')).not.toBeNull());
+            const confirmation = holdNativeConfirmation();
             await act(async () => { screen.pressByTestId('connected-services-agent-sign-in:show-guidance-again'); });
-            // The reset is the canonical acknowledgement Action: held at its approval, nothing written yet.
-            await waitForHomeGovernance(() => expect(screen.findAllByType(ActionApprovalPendingNotice).length).toBeGreaterThan(0));
+            // The reset is the canonical acknowledgement Action: held at its confirmation, nothing written yet.
+            await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
             expect(home.requestsFor(CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1).filter(request => request.input !== null)).toEqual([]);
+            await act(async () => { confirmation.settle(true); });
+            await waitForHomeGovernance(() => expect(home.requestsFor(CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1).filter(request => request.input !== null)).toHaveLength(1));
         } finally { await screen.unmount(); await restoreMountedHome(); await home.reset(); }
     });
     it('admits a mounted Agent own-login default with a cold presentation catalog and holds the write at Action approval', async () => {
@@ -200,20 +204,20 @@ describe('pool deletion through its shared Action owner', () => {
             let settled = false;
             let mutationFailure: unknown;
             let mutation: Promise<boolean> | undefined;
+            const confirmation = holdNativeConfirmation();
             await act(async () => {
                 mutation = hook.getCurrent().mutateDefaults({ kind: 'service', input: { agentId: 'codex',
                     service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, selection: { source: 'native' } } })
                     .then(result => { settled = true; return result; }, error => { settled = true; mutationFailure = error; return false; });
             });
             expect(mutationFailure).toBeUndefined();
-            await waitForHomeGovernance(() => expect(hook.getCurrent().execution.approval.approvalPending).toBe(true));
+            await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
             expect(settled).toBe(false);
             expect(home.requestsFor(path).filter(request => request.input !== null)).toEqual([]);
             expect(hook.getCurrent().catalog.value).toBeNull();
-            expect(home.requestsFor('/v1/artifacts').some(request => request.input !== null)).toBe(true);
-            const artifactId = hook.getCurrent().execution.approval.approvalId!;
-            const approvalResult = await decideApprovalAsInbox(serverId, artifactId, 'approve');
-            expect(approvalResult, JSON.stringify(approvalResult)).toMatchObject({ ok: true, result: { status: 'executed' } });
+            // The person's own control asks in place; it leaves no Inbox item behind.
+            expect(home.requestsFor('/v1/artifacts').filter(request => request.input !== null)).toEqual([]);
+            await act(async () => { confirmation.settle(true); });
             await waitForHomeGovernance(() => expect(settled).toBe(true));
             expect(mutationFailure).toBeUndefined();
             expect(await mutation).toBe(true);
@@ -288,10 +292,14 @@ describe('pool deletion through its shared Action owner', () => {
         const hook = await renderHook(() => useConnectedAccountIdentityPrivacy({ mutation: true }));
         try {
             await waitForHomeGovernance(() => expect(hook.getCurrent().execution.ready).toBe(true));
+            const confirmation = holdNativeConfirmation();
             await act(async () => { void hook.getCurrent().setHidden(true); });
-            await waitForHomeGovernance(() => expect(hook.getCurrent().execution.approval.approvalPending).toBe(true));
+            await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
             expect(hook.getCurrent().hidden).toBe(false);
-            expect(home.requestsFor('/v1/artifacts').some(request => request.input !== null)).toBe(true);
+            // The person's own control asks in place; it leaves no Inbox item behind.
+            expect(home.requestsFor('/v1/artifacts').filter(request => request.input !== null)).toEqual([]);
+            await act(async () => { confirmation.settle(true); });
+            await waitForHomeGovernance(() => expect(hook.getCurrent().hidden).toBe(true));
         } finally {
             await hook.unmount();
             storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: previous }, { source: 'ui' });
@@ -372,6 +380,7 @@ describe('pool deletion through its shared Action owner', () => {
             let settled = false;
             let mutationFailure: unknown;
             let result: Promise<unknown> | undefined;
+            const confirmation = holdNativeConfirmation();
             await act(async () => {
                 const current = hook.getCurrent();
                 result = (operation === 'create' ? current.create({ groupId: 'new-pool', displayName: 'New pool' })
@@ -379,14 +388,14 @@ describe('pool deletion through its shared Action owner', () => {
                     : current.setActiveAccount({ group: current.groups[0]!, account: { service, accountId: 'work' } }))
                     .then(receipt => { settled = true; return receipt; }, error => { settled = true; mutationFailure = error; return null; });
             });
-            await waitForHomeGovernance(() => expect(hook.getCurrent().execution?.approval.approvalPending).toBe(true));
+            await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
             expect(settled).toBe(false);
             expect(home.requests.filter(request => request.path.startsWith('/v4/connect/qualified/group') && request.input !== null)).toEqual([]);
             expect(hook.getCurrent().groups[0]?.displayName).toBe('Work');
-            expect(home.requestsFor('/v1/artifacts').some(request => request.input !== null)).toBe(true);
+            // The person's own control asks in place; it leaves no Inbox item behind.
+            expect(home.requestsFor('/v1/artifacts').filter(request => request.input !== null)).toEqual([]);
             if (operation === 'patch') {
-                const artifactId = hook.getCurrent().execution?.approval.approvalId!;
-                expect(await decideApprovalAsInbox(serverId, artifactId, 'approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
+                await act(async () => { confirmation.settle(true); });
                 await waitForHomeGovernance(() => expect(settled).toBe(true));
                 expect(mutationFailure).toBeUndefined();
                 expect(currentGroup).toMatchObject({ displayName: 'Renamed', generation: 3 });
@@ -398,10 +407,11 @@ describe('pool deletion through its shared Action owner', () => {
                 expect(await result).toMatchObject({ displayName: 'Renamed' });
                 expect(hook.getCurrent().groups[0]?.displayName).toBe('Renamed');
             } else {
-                await hook.unmount();
+                await act(async () => { confirmation.settle(false); });
                 expect(await result).toBeNull();
-                if (operation === 'switchNow') expect(mutationFailure).toMatchObject({ code: 'action_account_scope_changed' });
-                else expect(mutationFailure).toBeUndefined();
+                // Declining your own change is quiet: nothing failed and nothing was written.
+                expect(mutationFailure).toBeUndefined();
+                expect(home.requests.filter(request => request.path.startsWith('/v4/connect/qualified/group') && request.input !== null)).toEqual([]);
             }
         } finally {
             await hook.unmount();
@@ -523,10 +533,13 @@ describe('pool deletion through its shared Action owner', () => {
             unmount = rendered.unmount;
             await flushHookEffects();
             expect(rendered.getCurrent().groups).toHaveLength(1);
+            const confirmation = holdNativeConfirmation();
             await act(async () => {
                 if (screen) screen.pressByTestId('connected-services-pool-detail:delete');
                 else pending = rendered.getCurrent().delete(rendered.getCurrent().groups[0]!);
             });
+            await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+            await act(async () => { confirmation.settle(true); });
             expect(rendered.getCurrent().groups).toHaveLength(1);
             expect(home.requestsFor(presentationPath).filter(record => record.input !== null)).toEqual([]);
             let result: Awaited<ReturnType<UseQualifiedConnectedAccountGroupsResult['delete']>> = false;

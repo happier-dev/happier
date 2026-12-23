@@ -1,3 +1,4 @@
+import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
@@ -104,6 +105,8 @@ export function createLayoutArtifactHttpBoundary<T>(accountId: string, definitio
         if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
         if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        const automationIndex = createEmptyActionAutomationIndexHttpResponse(path);
+        if (automationIndex) return automationIndex;
         if (path === '/v2/account/settings') {
             // Account settings are a versioned compare-and-set document: a setting Action's write is
             // acknowledged and read back, as the Home would.

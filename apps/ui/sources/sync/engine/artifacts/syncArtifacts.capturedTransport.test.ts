@@ -1,10 +1,11 @@
+import { createPlainAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { Artifact, ArtifactCreateRequest, ArtifactUpdateRequest, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createArtifactReadBatchHttpResponse, projectArtifactBoundaryReadRow, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { Encryption } from '@/sync/encryption/encryption';
-import { createArtifactViaApi, createArtifactWithHeaderViaApi, fetchArtifactWithBodyFromApi, updateArtifactWithHeaderViaApi, type ArtifactDataKeyCache } from './syncArtifacts';
+import { createArtifactWithHeaderViaApi, fetchArtifactWithBodyFromApi, updateArtifactWithHeaderViaApi, type ArtifactDataKeyCache } from './syncArtifacts';
 
 // HTTP is the only substituted boundary; API, mode, compatibility, and crypto stay real.
 const runtimeFetch = vi.hoisted(() => vi.fn());
@@ -24,6 +25,7 @@ afterEach(() => { runtimeFetch.mockReset(); });
 
 describe('artifact captured Home transport', () => {
     it('uses the caller artifact id and exact revision even when recovering an uncached key', async () => {
+        const homeId = `srv_${'c'.repeat(32)}`;
         const encryption = await Encryption.create(new Uint8Array(32).fill(23));
         const artifactDataKeys: ArtifactDataKeyCache = new Map();
         let stored: Artifact | undefined;
@@ -31,8 +33,10 @@ describe('artifact captured Home transport', () => {
         const updates: ArtifactUpdateRequest[] = [];
         const request = vi.fn(async (path: string, init?: RequestInit) => {
             if (path === '/v1/account/encryption') return json({ mode: 'e2ee', updatedAt: 0 });
+            if (path.startsWith('/v1/account/encryption/currentness')) return json(await createSealingLegacyAccountEncryptionCurrentnessFixture({
+                secret: new Uint8Array(32).fill(23), homeId, accountId: 'owner' }));
             if (path === '/v1/artifacts') {
-                const payload = JSON.parse(String(init?.body)) as ArtifactCreateRequest;
+                const { expectedOwnerContentPublicKeyFingerprint: _expected, ...payload } = JSON.parse(String(init?.body)) as ArtifactCreateRequest;
                 stored ??= { ...payload, ...projectArtifactStoredKind(payload.kind), ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
                 return json(stored);
             }
@@ -50,7 +54,8 @@ describe('artifact captured Home transport', () => {
             }
             return json(stored);
         });
-        const common = { credentials: { token: 'captured-account-token' }, encryption, artifactDataKeys, request };
+        const common = { credentials: { token: 'captured-account-token' }, encryption, artifactDataKeys, request,
+            accountId: 'owner', homeId, isCurrent: () => true };
         expect(await createArtifactWithHeaderViaApi({ ...common, artifactId: 'caller-id', header: { title: 'Original' }, body: 'same body',
             addArtifact: (artifact) => { projected = artifact; } })).toBe('caller-id');
         expect(stored?.id).toBe('caller-id');
@@ -72,6 +77,7 @@ describe('artifact captured Home transport', () => {
         expect(projected?.title).toBe('Changed');
     });
     it.each(['plain', 'e2ee'] as const)('creates, fetches and updates %s artifacts on B while A is focused', async (mode) => {
+        const homeId = `srv_${'b'.repeat(32)}`;
         const homeB = await upsertAndActivateServer({ serverUrl: `https://artifact-b-${mode}.test`, scope: 'tab' });
         await upsertAndActivateServer({ serverUrl: `https://artifact-a-${mode}.test`, scope: 'tab' });
         let stored: Artifact | undefined;
@@ -84,8 +90,10 @@ describe('artifact captured Home transport', () => {
             if (target.origin !== homeB.serverUrl) return json({ error: 'wrong-home' }, 403);
             expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer token-b');
             if (target.pathname === '/v1/account/encryption') return json({ mode, updatedAt: 0 });
+            if (target.pathname === '/v1/account/encryption/currentness') return json(mode === 'plain' ? createPlainAccountEncryptionCurrentnessFixture()
+                : await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(22), homeId, accountId: 'owner' }));
             if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
-                const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                const { expectedOwnerContentPublicKeyFingerprint: _expected, ...body } = JSON.parse(String(init.body)) as ArtifactCreateRequest;
                 stored = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'owner', access: 'owner', encryptionMode: mode, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
                 return json(stored);
             }
@@ -114,10 +122,11 @@ describe('artifact captured Home transport', () => {
         const request = (path: string, init?: RequestInit) => runtimeFetch(`${homeB.serverUrl}${path}`, init) as Promise<Response>;
         const encryption = mode === 'plain' ? null : await Encryption.create(new Uint8Array(32).fill(22));
         const artifactDataKeys: ArtifactDataKeyCache = new Map();
-        const context = { credentials: { token: 'token-b' }, encryption, artifactDataKeys, request, serverId: homeB.id };
+        const context = { credentials: { token: 'token-b' }, encryption, artifactDataKeys, request, serverId: homeB.id,
+            accountId: 'owner', homeId, isCurrent: () => true };
         let projected: DecryptedArtifact | undefined;
         // Optional header fields are deliberately omitted, as with an ordinary new artifact.
-        const id = await createArtifactViaApi({ ...context, title: 'B title', body: 'B body', addArtifact: (value) => { projected = value; } });
+        const id = await createArtifactWithHeaderViaApi({ ...context, header: { title: 'B title' }, body: 'B body', addArtifact: (value) => { projected = value; } });
         expect(projected).toMatchObject({ id, title: 'B title', body: 'B body', storageMode: mode });
         expect(stored?.dataEncryptionKey === ARTIFACT_PLAIN_DATA_KEY_MARKER).toBe(mode === 'plain');
         context.artifactDataKeys.clear();

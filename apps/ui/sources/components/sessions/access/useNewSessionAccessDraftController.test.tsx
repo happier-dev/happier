@@ -5,6 +5,9 @@ import { SessionAccessCreationRefusalV1Schema, type SessionAccessCreationRefusal
 import type { SessionInitialAccessDraftV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { standardCleanup } from '@/dev/testkit';
+import { resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
+import { resetTeamsDirectoryEngineForTests } from '@/sync/engine/teams/teamsDirectoryEngine';
 import { teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { t } from '@/text';
 import { reconcileSessionAccessDraftForHome } from '@/sync/domains/session/access/sessionAccessDraftReconciliation';
@@ -30,6 +33,10 @@ vi.mock('expo-router', async (importOriginal) => {
 });
 
 afterEach(() => {
+    standardCleanup();
+    // The Teams directory keeps its rows for the Account across screens.
+    resetTeamsDirectoryEngineForTests();
+    resetTeamsSnapshotsForTests();
     creationDecisionNetworkMode.enabled = false;
     shareCandidateAvailability.value = false;
     resetRuntimeFetch();

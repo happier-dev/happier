@@ -1,3 +1,4 @@
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Sync imports persistence, which instantiates MMKV. Mock it for deterministic tests.
@@ -111,9 +112,12 @@ async function createResumableSync(
     storage.setState((state) => ({
         ...state,
         profile: { ...(state.profile ?? {}), id: 'account-a' },
+        // A held Machine row is what can go stale while the socket is down.
+        machineListByServerId: { [String(getActiveServerSnapshot().serverId ?? '')]: [createMachineFixture({ id: 'machine-a' })] },
     }), true);
 
     const { sync } = await import('./syncEngine');
+    Reflect.set(sync, 'appliedServerTarget', getActiveServerSnapshot());
 
     // Register the socket status listener that owns the offline-duration bookkeeping.
     (sync as unknown as { subscribeToUpdates: () => void }).subscribeToUpdates();
