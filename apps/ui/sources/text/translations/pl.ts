@@ -18723,6 +18723,7 @@ settingsSession: {
     confirmRemove: "Usuń przyjaciela",
     confirmRemoveMessage: "Czy na pewno chcesz usunąć tego przyjaciela?",
     cannotAddYourself: "Nie możesz wysłać zaproszenia do siebie",
+    bothNeedUsername: "Aby zostać przyjaciółmi, oboje potrzebujecie nazwy użytkownika. Jeśli jeszcze jej nie masz, wybierz ją w ustawieniach konta.",
     bothMustHaveGithub:
       "Obaj użytkownicy muszą mieć połączonego wymaganego dostawcę, aby zostać przyjaciółmi",
     status: {

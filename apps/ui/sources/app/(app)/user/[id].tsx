@@ -109,7 +109,7 @@ export default function UserProfileScreen() {
                 return;
             }
             if (e instanceof HappyError && e.message === 'username-required') {
-                await Modal.alert(t('friends.username.required'));
+                await Modal.alert(t('friends.bothNeedUsername'));
                 return;
             }
             if (e instanceof HappyError && e.message === 'friends-disabled') {

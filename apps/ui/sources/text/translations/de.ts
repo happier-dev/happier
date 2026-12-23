@@ -19057,6 +19057,7 @@ settingsSession: {
         confirmRemove: 'Freundschaft beenden',
         confirmRemoveMessage: 'Willst du diese Freundschaft wirklich beenden?',
         cannotAddYourself: 'Du kannst dir selbst keine Freundschaftsanfrage schicken',
+        bothNeedUsername: 'Ihr braucht beide einen Benutzernamen, um Freunde zu werden. Wenn du noch keinen hast, wähl ihn in deinen Kontoeinstellungen.',
         bothMustHaveGithub: 'Beide Seiten müssen den nötigen Provider verbunden haben, um Freunde zu werden',
         status: {
             none: 'Nicht verbunden',

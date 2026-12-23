@@ -18754,6 +18754,7 @@ settingsSession: {
     confirmRemove: "Retirer cet ami",
     confirmRemoveMessage: "Veux-tu vraiment retirer cet ami ?",
     cannotAddYourself: "Tu ne peux pas t’envoyer une demande d’ami à toi-même",
+    bothNeedUsername: "Vous avez tous les deux besoin d’un nom d’utilisateur pour devenir amis. Si tu n’en as pas encore, choisis-le dans les réglages de ton compte.",
     bothMustHaveGithub:
       "Les deux utilisateurs doivent avoir connecté le provider requis pour devenir amis",
     status: {

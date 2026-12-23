@@ -21682,6 +21682,7 @@ const enFriends = {
   confirmRemove: 'Remove friend',
   confirmRemoveMessage: 'Are you sure you want to remove this friend?',
   cannotAddYourself: 'You cannot send a friend request to yourself',
+  bothNeedUsername: 'You both need a username to become friends. If you don’t have one yet, choose it in your Account settings.',
   bothMustHaveGithub:
     'Both users must have the required provider connected to become friends',
   status: {

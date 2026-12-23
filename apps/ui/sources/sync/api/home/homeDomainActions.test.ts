@@ -244,10 +244,20 @@ describe('createHomeDomainActionExecutorForScope', () => {
         runtimeFetchMock.mockResolvedValue(jsonResponse(body, status));
         const result = await createHomeDomainActionExecutorForScope(scope)({ actionId: 'friends.add', input: { uid: 'friend-1' },
             context: { surface: 'ui', authority: 'present_user' } });
-        expect(result).toMatchObject({ ok: false, errorCode: code });
+        // The Home answered no, so nothing was changed; a settled approval may say so.
+        expect(result).toMatchObject({ ok: false, errorCode: code, effectAttempted: false });
         const failure = ActionExecuteFailureSchema.parse(result);
         if (status === 404) expect(readFriendMutationProfile(failure)).toBeNull();
         else expect(() => readFriendMutationProfile(failure)).toThrow(code);
+    });
+
+    it('does not call an Account removal the Home already started untouched', async () => {
+        const { scope } = await scopeForNewHome('https://unfinished-removal.example');
+        runtimeFetchMock.mockResolvedValue(jsonResponse({ error: 'account_erasure_incomplete' }, 409));
+        const result = await createHomeDomainActionExecutorForScope(scope)({ actionId: 'home.accounts.delete',
+            input: { accountId: 'account-to-delete' }, context: { surface: 'ui', authority: 'present_user' } });
+        expect(result).toMatchObject({ ok: false, errorCode: 'account_erasure_incomplete' });
+        expect(result).not.toHaveProperty('effectAttempted');
     });
 
     it.each([
@@ -326,7 +336,9 @@ describe('createHomeDomainActionExecutorForScope', () => {
         runtimeFetchMock.mockResolvedValue(jsonResponse({ error }, status));
         const result = await createHomeDomainActionExecutorForScope(scope)({ actionId: 'session.delete',
             input: { sessionId: 'session' }, context: { surface: 'ui', authority: 'present_user' } });
-        expect(result).toEqual({ ok: false, errorCode: code, error: code, details: { error, httpStatus: status } });
+        expect(result).toEqual({ ok: false, errorCode: code, error: code, details: { error, httpStatus: status },
+            // A conflict can also mean started work, so it makes no claim.
+            ...(status === 409 ? {} : { effectAttempted: false }) });
     });
 
     it('settles a confirmed transaction rollback as a typed failure instead of an unknown mutation outcome', async () => {
@@ -343,6 +355,9 @@ describe('createHomeDomainActionExecutorForScope', () => {
             errorCode: 'database_transaction_conflict_exhausted',
             error: 'database_transaction_conflict_exhausted',
             details: { error: 'database_transaction_conflict_exhausted', statusCode: 503, httpStatus: 503 },
+            effectAttempted: false,
+            failureCause: { phase: 'home.database.transaction', errorClass: 'HttpStatusError',
+                errorCode: 'database_transaction_conflict_exhausted', httpStatus: 503 },
         });
     });
     it('carries a family intent to the path its Action row declares', async () => {
@@ -444,6 +459,7 @@ describe('createHomeDomainActionExecutorForScope', () => {
             errorCode: 'home_governance_forbidden',
             error: 'home_governance_forbidden',
             details: { error: 'home_governance_forbidden', httpStatus: 403 },
+            effectAttempted: false,
         });
     });
 
@@ -507,6 +523,7 @@ describe('createHomeDomainActionExecutorForScope', () => {
             errorCode: 'unsupported_action',
             error: 'unsupported_action:teams.archive',
             details: { httpStatus: 404 },
+            effectAttempted: false,
         });
     });
 

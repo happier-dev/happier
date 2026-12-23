@@ -85,7 +85,7 @@ export function SearchFriendsScreen() {
                 return;
             }
             if (error instanceof HappyError && error.message === 'username-required') {
-                await Modal.alert(t('friends.username.required'));
+                await Modal.alert(t('friends.bothNeedUsername'));
                 return;
             }
             if (error instanceof HappyError && error.message === 'friends-disabled') {

@@ -397,6 +397,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'secret_save_client_required') return t('errors.secretSaveClientRequired');
     if (code === 'secret_use_client_required') return t('errors.secretUseClientRequired');
     if (code === 'resource_in_use') return t('secrets.catalog.inUseTitle');
+    // The Home names neither person, so the sentence holds for whichever of the two has no username.
+    if (code === 'username-required') return t('friends.bothNeedUsername');
+    if (code === 'friends-disabled') return t('friends.disabled');
     if (code === 'role_policy_unenforceable') return t('errors.rolePolicyUnenforceable');
     if (code === 'compose_docker_tool_unavailable') return t('errors.machineComposeDockerToolUnavailable');
     if (code === 'systemd_tool_unavailable') return t('errors.machineSystemdToolUnavailable');

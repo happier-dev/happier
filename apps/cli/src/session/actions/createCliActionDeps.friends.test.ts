@@ -39,4 +39,10 @@ describe('Friends Actions through requester CLI composition', () => {
             { path: 'https://home.test/v1/friends/remove', body: { uid: user.id } },
         ]);
     });
+
+    it('reports a refused friend request as not attempted', async () => {
+        vi.spyOn(axios, 'request').mockResolvedValue({ status: 400, data: { error: 'username-required' } });
+        expect(await createAccountServerActionDeps(params).homeDomainAction!({ actionId: 'friends.add', input: { uid: 'friend' }, context: {} }))
+            .toMatchObject({ ok: false, errorCode: 'username-required', effectAttempted: false });
+    });
 });

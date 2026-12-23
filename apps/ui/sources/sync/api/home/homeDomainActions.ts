@@ -7,6 +7,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointActionIdsV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
+import { projectConfirmedHomeActionRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ManagedControllerRequestFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
@@ -290,6 +291,9 @@ export function createHomeDomainActionExecutorForScope(
                 }
             } } : {}),
         });
-        return result.ok ? result.value : homeDomainActionFailureFromDomainFailure(actionId, result.failure);
+        if (result.ok) return result.value;
+        const failure = homeDomainActionFailureFromDomainFailure(actionId, result.failure);
+        return spec.sideEffectClass === 'read' || result.failure.httpStatus === undefined ? failure
+            : projectConfirmedHomeActionRefusal(failure, result.failure.httpStatus);
     };
 }

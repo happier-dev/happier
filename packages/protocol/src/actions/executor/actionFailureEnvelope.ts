@@ -44,6 +44,14 @@ export function projectConfirmedActionHttpRefusal<T>(result: T, status: number, 
 }
 
 /**
+ * The same no-effect fact for a Home Action's received refusal. A Home conflict is left as it is:
+ * it also reports work that already started, such as an Account removal that has to be finished.
+ */
+export function projectConfirmedHomeActionRefusal<T>(result: T, status: number): T {
+  return status === 409 ? result : projectConfirmedActionHttpRefusal(result, status);
+}
+
+/**
  * Admit the RpcHandlerManager's serialized exception before an Action adapter
  * parses its success payload. Explicit domain results (ok/success/status, etc.)
  * remain the domain owner's, including their strict success/failure schemas.

@@ -18528,6 +18528,7 @@ settingsSession: {
     confirmRemove: "删除好友",
     confirmRemoveMessage: "确定要删除这位好友吗？",
     cannotAddYourself: "您不能向自己发送好友请求",
+    bothNeedUsername: "双方都需要用户名才能成为好友。如果你还没有用户名，请在账户设置中选择一个。",
     bothMustHaveGithub: "双方都必须连接所需的提供方才能成为好友",
     status: {
       none: "未连接",

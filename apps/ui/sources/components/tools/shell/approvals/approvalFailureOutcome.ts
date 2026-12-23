@@ -389,6 +389,8 @@ export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure
                 serviceName: serviceStartFailure.serviceName ?? undefined }).body
                     : approval.actionId === 'doc.edit.propose' && approval.status === 'outcome_unknown'
                 ? t('artifacts.browser.proposal.publicationUnknown')
+                // Sign-in rules share this code, so only the friend request says what it means here.
+                : approval.actionId === 'friends.add' && failure.errorCode === 'provider-required' ? t('friends.bothMustHaveGithub')
                 // The Home refused the signed request before any effect: its cause, said once.
                 : presented.reason ?? readUnwordedFailureReason(failure, presented.message),
         message: presented.message,

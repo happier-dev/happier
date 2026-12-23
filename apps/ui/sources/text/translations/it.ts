@@ -19257,6 +19257,7 @@ settingsSession: {
     confirmRemove: "Rimuovi amico",
     confirmRemoveMessage: "Sei sicuro di voler rimuovere questo amico?",
     cannotAddYourself: "Non puoi inviare una richiesta di amicizia a te stesso",
+    bothNeedUsername: "Per diventare amici serve un nome utente a entrambi. Se non ne hai ancora uno, sceglilo nelle impostazioni del tuo account.",
     bothMustHaveGithub:
       "Entrambi gli utenti devono avere collegato il provider richiesto per diventare amici",
     status: {

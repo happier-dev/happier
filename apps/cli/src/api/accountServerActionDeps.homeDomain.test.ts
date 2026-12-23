@@ -684,6 +684,7 @@ describe('Home family CLI adapter', () => {
       ok: false,
       errorCode: 'home_governance_forbidden',
       error: 'home_governance_forbidden',
+      effectAttempted: false,
       details: { error: 'home_governance_forbidden' },
     });
   });
@@ -701,6 +702,7 @@ describe('Home family CLI adapter', () => {
       ok: false,
       errorCode: 'team_not_found',
       error: 'team_not_found',
+      effectAttempted: false,
       details: { error: 'team_not_found' },
     });
   });

@@ -72,6 +72,7 @@ import type { executeCliManagedAccountPower } from '@/machines/managed/accountPo
 import { openCliMachinePresetsForRequester } from '@/machines/managed/presetRequesterOpening';
 import { isManagedControlAdmissionActionIdV1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1, type ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
+import { projectConfirmedHomeActionRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
@@ -2004,7 +2005,8 @@ export function createAccountServerActionDeps(input: Readonly<{
           // rather than a broken credential.
           const named = readHomeDomainActionErrorV1(response.data);
           if (named) {
-            return { ok: false, errorCode: named.code, error: named.code, details: named.actionDetails ?? named.details };
+            const refusal = { ok: false, errorCode: named.code, error: named.code, details: named.actionDetails ?? named.details };
+            return sideEffectClass === 'read' ? refusal : projectConfirmedHomeActionRefusal(refusal, response.status);
           }
           if (isAuthenticationStatus(response.status)) {
             throw createAuthenticationHttpStatusError(

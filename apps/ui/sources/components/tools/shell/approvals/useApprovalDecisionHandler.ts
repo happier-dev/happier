@@ -101,7 +101,7 @@ export function presentApprovalFailure(
         typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined);
     if (refusal) return { reason: refusal.message ?? t('common.requestFailed'), code: typeof code === 'string' ? code : null };
     const diagnosticCode = typeof code === 'string'
-        && (/^[a-z][a-z0-9_]*$/.test(code) || Object.values(RPC_ERROR_CODES).some(rpcCode => rpcCode === code))
+        && (/^[a-z][a-z0-9_-]*$/.test(code) || Object.values(RPC_ERROR_CODES).some(rpcCode => rpcCode === code))
         ? code : null;
     const providerCode = ProviderErrorCodeV1Schema.safeParse(code);
     if (providerCode.success && providerCode.data.startsWith('provider_')) {
@@ -146,7 +146,7 @@ export function presentApprovalFailure(
     // Detail pages may pass the stored executor diagnostic as their fallback.
     // Keep machine codes as diagnostics after readable copy on every Action.
     const reason = error instanceof ApprovalExecutionError ? t('approvals.failureGeneric')
-        : /^[a-z][a-z0-9_]*(?::[a-z0-9_]+)*$/.test(fallbackMessage.trim())
+        : /^[a-z][a-z0-9_-]*(?::[a-z0-9_-]+)*$/.test(fallbackMessage.trim())
             ? neutralReason : fallbackMessage;
     // A stored public failure can supply the readable reason already selected
     // above. Keep it with the cause; raw thrown transport prose stays excluded.

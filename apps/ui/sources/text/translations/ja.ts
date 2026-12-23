@@ -19160,6 +19160,7 @@ settingsSession: {
     confirmRemove: "友達を削除",
     confirmRemoveMessage: "この友達を削除してもよろしいですか？",
     cannotAddYourself: "自分自身に友達リクエストを送信することはできません",
+    bothNeedUsername: "友達になるには、双方にユーザー名が必要です。まだ設定していない場合は、アカウント設定で選んでください。",
     bothMustHaveGithub:
       "友達になるには、両方のユーザーが必要なプロバイダを接続している必要があります",
     status: {
