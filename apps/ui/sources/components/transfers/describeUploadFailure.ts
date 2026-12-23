@@ -10,6 +10,7 @@ export function describeUploadFailureReason(reason: TransferFailureReason, machi
         case 'accessRefused': return t('files.transfers.failureReasons.accessRefused');
         case 'teamSignIn': return t('files.transfers.failureReasons.teamSignIn');
         case 'updateRequired': return t('files.transfers.failureReasons.updateRequired', { machine: machineName });
+        case 'withoutSignIn': return t('errors.sessionOnOthersMachineUnavailable');
         case 'executionUnavailable': return t('errors.agentIsolationUnavailable');
         case 'permission': return t('errors.permissionDenied');
         case 'tooLarge': return t('files.transfers.failureReasons.tooLarge');
