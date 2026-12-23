@@ -40,6 +40,7 @@ import { USE_CASES } from './r11/useCases';
 import { TOOLS, toolFor } from './r11/tools/catalog';
 import { LlmsTxtPage, SchemaGeneratorPage, SeoGeoChecklistPage, SerpPreviewPage, ToolsIndexPage } from './r11/tools/ToolPages';
 import { SecurityPage } from './pages/SecurityPage';
+import { StatusPage } from './pages/StatusPage';
 import { StorePage } from './pages/StorePage';
 import { SupportersPage } from './pages/SupportersPage';
 import { ThanksPage } from './pages/ThanksPage';
@@ -733,6 +734,21 @@ const SUPPORTERS: Route = {
     render: () => <SupportersPage />,
 };
 
+/** Happier Cloud status from its monitor. English only, like the other simple service pages (/supporters, /badges). */
+const STATUS: Route = {
+    path: '/status',
+    locales: ['en'],
+    title: 'Happier Cloud status',
+    description:
+        'Live status of Happier Cloud, the server Happier runs for sign-in, sync and the relay, with past incidents and where to report a problem.',
+    ogTitle: 'Happier Cloud status',
+    ogDescription: 'Is Happier Cloud up? The live state from its monitor, past incidents, and where to report a problem.',
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [webPage('/status', 'webpage', 'Happier Cloud status')],
+    render: () => <StatusPage />,
+};
+
 /** Polar's success URL after a website checkout: noindex, English only, no analytics (src/entries/thanks.tsx). */
 const THANKS: Route = {
     path: '/thanks',
@@ -936,6 +952,7 @@ export const ROUTES: ReadonlyArray<Route> = [
     THANKS,
     CONTRIBUTORS,
     BADGES,
+    STATUS,
     ...R11_FEATURE_ROUTES,
     USE_CASES_INDEX,
     ...USE_CASE_ROUTES,

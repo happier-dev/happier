@@ -1,0 +1,88 @@
+/* /status: Happier Cloud status. The /open hero's framed sunrise with the monitor's answer in front of it, then what the
+   page covers and where to go when something is wrong. Shared type, sections and sheets come from support.css. */
+.eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--fg-2); }
+.eyebrow i { width: 6px; height: 6px; border-radius: 9px; background: var(--sun); transition: background-color .5s; }
+.nw { white-space: nowrap; }
+
+/* ── The hero ─────────────────────────────────────────────────────────────────────────────────────────────── */
+.sthero { position: relative; padding: var(--frame-top) var(--frame-inset) 0; }
+.stframe { position: relative; min-height: min(calc(100svh - var(--frame-top) - var(--frame-inset)), 940px); border-radius: var(--r-4); overflow: hidden; isolation: isolate; background: var(--frame-fill);
+  border: 1px solid var(--edge); border-top-color: var(--edge-top); border-bottom-color: var(--edge-bottom); box-shadow: var(--shadow-float); display: flex; flex-direction: column; align-items: center; }
+.stframe .stage { z-index: 0; pointer-events: none; }
+.stframe__copy { position: relative; z-index: 2; width: 100%; display: flex; flex-direction: column; align-items: center; text-align: center; padding: clamp(40px, 8svh, 96px) var(--gut) 0; }
+.stframe__copy h1 { margin-top: 20px; max-width: min(100%, 880px); }
+.stframe__copy .lede { margin-inline: auto; max-width: 46ch; }
+@media (max-width: 620px) { .stframe { border-radius: 20px; min-height: 92svh; } .sthero { padding-inline: 8px; } }
+
+/* The answer: one glass card, the state at reading-title size, when it was asked and where it came from. */
+.stcard { --c: var(--fg-3); width: min(100%, 520px); margin-top: clamp(28px, 4svh, 40px); text-align: left; border-radius: var(--r-4);
+  background: radial-gradient(60% 80% at 0 0, var(--sheen), transparent 70%), var(--glass-fill-strong); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter);
+  border: 1px solid var(--edge); border-top-color: var(--edge-top); border-bottom-color: var(--edge-bottom); box-shadow: var(--shadow-float); }
+.stcard[data-state="up"] { --c: var(--live); }
+.stcard[data-state="down"] { --c: var(--ember); }
+.stcard[data-state="unavailable"] { --c: var(--attention); }
+.stframe__copy:has(.stcard[data-state="up"]) .eyebrow i { background: var(--live); }
+.stframe__copy:has(.stcard[data-state="down"]) .eyebrow i { background: var(--ember); }
+.stframe__copy:has(.stcard[data-state="unavailable"]) .eyebrow i { background: var(--attention); }
+.stframe__copy:has(.stcard[data-state="checking"]) .eyebrow i { background: var(--fg-4); }
+
+.stcard__state { display: flex; align-items: center; gap: 18px; padding: 22px 24px; }
+.stcard__words { min-width: 0; }
+.stcard__words b { display: block; font-family: var(--display); font-size: var(--fs-card); font-weight: 400; line-height: 1.15; letter-spacing: -.024em; color: var(--fg); }
+.stcard__words span { display: block; margin-top: 6px; font-size: 15px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
+.stcard__words .ul { color: inherit; }
+.stcard__badge { flex: none; display: block; height: 20px; width: auto; }
+.stcard[data-state="static"] .stcard__words b { font-family: var(--sans); font-size: 16px; font-weight: 500; letter-spacing: -.01em; }
+
+/* The orb: the state's colour with a soft halo; a slow ring leaves it while the service is up, it breathes while asking. */
+.orb { position: relative; flex: none; width: 14px; height: 14px; margin: 0 4px; }
+.orb i, .orb::after { position: absolute; inset: 0; border-radius: 50%; }
+.orb i { background: var(--c); box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 16%, transparent), 0 0 22px 2px color-mix(in srgb, var(--c) 45%, transparent); transition: background-color .5s, box-shadow .5s; }
+.orb::after { content: ""; box-shadow: 0 0 0 1.5px var(--c); opacity: 0; }
+.stcard[data-state="unavailable"] .orb i { background: transparent; box-shadow: 0 0 0 2px var(--c) inset, 0 0 0 5px color-mix(in srgb, var(--c) 12%, transparent); }
+@media (prefers-reduced-motion: no-preference) {
+  .stcard[data-state="up"] .orb::after { animation: st-ring 2.8s var(--ease-out, cubic-bezier(.2, .8, .2, 1)) infinite; }
+  .stcard[data-state="down"] .orb::after { animation: st-ring 1.6s var(--ease-out, cubic-bezier(.2, .8, .2, 1)) infinite; }
+  .stcard[data-state="checking"] .orb i, .stcard[data-busy] .orb i { animation: st-breathe 1.4s ease-in-out infinite; }
+  .st-in { animation: st-in .5s var(--ease-out, cubic-bezier(.2, .8, .2, 1)) both; }
+}
+@keyframes st-ring { 0% { transform: scale(1); opacity: .7; } 100% { transform: scale(2.8); opacity: 0; } }
+@keyframes st-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+@keyframes st-in { from { opacity: 0; transform: translateY(6px); filter: blur(4px); } to { opacity: 1; transform: none; filter: none; } }
+
+.stcard__meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px 12px 24px; border-top: 1px solid var(--line); font-size: 13.5px; color: var(--fg-3); }
+/* The two parts wrap as units. Each separator sits in the gap before its part, and the box starts one gap further left and clips
+   that strip, so a part that opens a line never shows a leading "·". */
+.stcard__when { --sep: 1.3em; display: flex; flex-wrap: wrap; min-width: 0; min-height: 1.4em; margin-left: calc(-1 * var(--sep)); clip-path: inset(0 0 0 var(--sep)); font-variant-numeric: tabular-nums; }
+.stcard__when > span { position: relative; margin-left: var(--sep); }
+.stcard__when > span + span::before { content: "·"; content: "·" / ""; position: absolute; left: calc(-1 * var(--sep)); width: var(--sep); text-align: center; }
+.stcard__when time { color: var(--fg-2); }
+.stcard__check { position: relative; flex: none; white-space: nowrap; height: 32px; padding: 0 12px; border: 0; border-radius: var(--r-2); background: transparent; color: var(--fg); font: inherit; font-weight: 500; letter-spacing: -.005em; cursor: pointer; box-shadow: 0 0 0 1px var(--line-2) inset; transition: background-color .15s; }
+.stcard__check::before { content: ""; position: absolute; inset: -6px; }
+.stcard__check:hover:not(:disabled) { background: var(--fill); }
+.stcard__check:disabled { color: var(--fg-3); cursor: default; }
+.stcard__source { display: flex; align-items: center; gap: 8px; margin: 0; padding: 0 24px 16px; font-size: 12.5px; color: var(--fg-3); }
+.stcard__source img { display: block; height: 18px; width: auto; opacity: .92; }
+/* While the monitor cannot be read, the page says so in words; a badge it may still show would read as an answer. */
+.stcard[data-state="unavailable"] .stcard__source { display: none; }
+@media (max-width: 620px) {
+  .stcard__state { gap: 14px; padding: 18px 18px 18px 16px; }
+  .stcard__meta { padding: 10px 12px 10px 18px; }
+  .stcard__source { padding: 0 18px 14px; }
+}
+
+/* ── What this page covers: three label-over-value facts on one sheet ───────────────────────────────────── */
+.stfacts { margin: 0; }
+.stfacts > div { display: grid; grid-template-columns: minmax(0, 150px) minmax(0, 1fr); gap: 4px 24px; padding: 20px 24px; }
+.stfacts > div + div { border-top: 1px solid var(--line); }
+.stfacts dt { font-size: 14.5px; line-height: 1.6; color: var(--fg-3); }
+.stfacts dd { margin: 0; font-size: 17px; line-height: 1.5; letter-spacing: -.012em; color: var(--fg); text-wrap: pretty; }
+@media (max-width: 620px) { .stfacts > div { grid-template-columns: minmax(0, 1fr); padding: 16px 18px; } }
+
+/* ── When something goes wrong: the record and the way to tell us, side by side ─────────────────────────── */
+.sthelp { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
+.sthelp > li { display: flex; flex-direction: column; gap: 12px; padding: clamp(22px, 2.4vw, 32px); min-width: 0; scroll-margin-top: 112px; }
+.sthelp h3 { font-size: clamp(20px, 1.7vw, 24px); font-weight: 400; letter-spacing: -.022em; }
+.sthelp p { margin: 0; color: var(--fg-2); font-size: 16px; line-height: 1.58; text-wrap: pretty; max-width: 52ch; }
+.sthelp .actions { margin-top: auto; padding-top: 10px; }
+@media (max-width: 900px) { .sthelp { grid-template-columns: minmax(0, 1fr); } }

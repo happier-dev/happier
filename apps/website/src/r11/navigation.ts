@@ -276,6 +276,7 @@ export const R11_FOOTER_COLUMNS = [
         title: 'Resources',
         links: [
             { label: 'Changelog', href: '/changelog' },
+            { label: 'Status', href: '/status' },
             { label: 'Documentation', href: 'https://docs.happier.dev', external: true },
             { label: 'Guides', href: 'https://guides.happier.dev', external: true },
             { label: 'Free SEO & GEO tools', href: '/tools' },

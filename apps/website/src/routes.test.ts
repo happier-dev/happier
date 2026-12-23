@@ -61,6 +61,12 @@ describe('route table', () => {
         }
     });
 
+    it('publishes /status in English only, indexable, like the other simple service pages', () => {
+        const entries = routeManifest().filter((entry) => entry.routePath === '/status');
+        expect(entries.map((entry) => entry.path)).toEqual(['/status']);
+        expect(entries[0]?.noindex).toBeUndefined();
+    });
+
     it('gives every route a unique path', () => {
         const paths = ROUTES.map((route) => route.path);
         expect(new Set(paths).size).toBe(paths.length);
