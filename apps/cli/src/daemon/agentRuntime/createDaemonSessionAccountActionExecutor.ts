@@ -431,7 +431,10 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       !turnId || turnId === witness.turnId ? witness.workDepth : undefined;
     // The caller supplies no placement fact. Read the same current descriptor
     // under the actual captured requester Home before granting Machine effects.
-    if (operation.actionId === 'action.invoke') {
+    // A plugin's child already names its Machine: the host's transport found the Action
+    // there, and an agent's own list omits it. Only this host passes both values; the
+    // Session's operation carries neither, so an agent's own call is always looked up.
+    if (operation.actionId === 'action.invoke' && !(pluginInvocation && targetMachineId)) {
       const reader = params.createExecutor(getCurrentTurnWorkDepth, isCallerCurrent);
       const actual = await readContributedActionExecutionPlacement(operation.input,
         request => reader.execute('action.spec.get', request, context));

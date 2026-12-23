@@ -4,6 +4,7 @@ import { createConnectedServiceCredentialApi } from '@/api/client/connectedServi
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { createCliActionAutomationPortV1 } from '@/api/actionAutomations';
 import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readHeldSessionApprovalConsents } from '@/settings/profiles/sessionApprovalConsentsCatalog';
 import { loadSessionApprovalConsentsV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { readSessionActionConsentOnce } from './approvals/sessionActionConsentRead';
@@ -1510,7 +1511,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
         ] } : {}),
       } : {};
     },
-    readActionApprovalProfileId: async context => {
+    readActionApprovalProfileId: async actionContext => {
+      // Home bound this plugin child to the Session that started it: that Session's profile governs it.
+      const context = actionContext.externalActionExecutionAuthorization?.binding.sessionPluginChild
+        ? { ...actionContext, actionCaller: readInitiatingActionCallerV1(actionContext.actionCaller) } : actionContext;
       const callerSessionId = context.actionCaller?.kind === 'session'
         ? context.actionCaller.sessionId : context.defaultSessionId;
       const applies = context.actionCaller?.kind === 'session'

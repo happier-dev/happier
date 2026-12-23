@@ -400,7 +400,11 @@ resolveServerFeaturesSnapshot?: () =>
               input: projectNativeJsonValueForTransport(input) },
           };
         }
-        if (binding.machineId !== params.machineId && !archiveAdmission && !admittedMoveChild) {
+        // Only the external ingress reads the plugin caller Home bound into a Session's plugin child,
+        // so the Session's own host delivers that child there for every Machine, this one included.
+        // The ingress then executes it as the plugin.
+        const deliversSessionPluginChild = binding.sessionPluginChild !== undefined && context.actionCaller?.kind === 'session';
+        if ((binding.machineId !== params.machineId || deliversSessionPluginChild) && !archiveAdmission && !admittedMoveChild) {
           const installation = readInstallationIdentityIfExistsSync();
           const target = context.externalActionTarget;
           if (!installation || !binding.sessionActionOrigin || !binding.sessionActionSource
@@ -437,7 +441,7 @@ resolveServerFeaturesSnapshot?: () =>
                 admittedSessionCollector: installation, isCurrent: isSessionActionCallerCurrent,
                 ...(actionSignal ? { signal: actionSignal } : {}),
               });
-            } else if (!rpcMethod || binding.telemetryCollectorCodec) {
+            } else if (!rpcMethod || binding.telemetryCollectorCodec || deliversSessionPluginChild) {
               if (!envelope) {
                 return actionStartTargetUnavailableV1(context, 'credentialed_factory', 'target_binding_mismatch');
               }

@@ -20,7 +20,6 @@ import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encrypti
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { WorkflowActionApprovalContext } from '@/daemon/workflows/actionApproval';
 import type { StoredCredentials } from '@/persistence';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { projectContributedActionExecuteResult, type InvokeContributedAction } from '../services/actions';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import type { PluginSourceCustody } from '../../sourceAuthority';
@@ -65,15 +64,6 @@ export async function resolveAccountMachineSourceActionMachine(input: Omit<Accou
     return { status: 'available', machineId };
 }
 
-/** Home names the custodian. An unread row keeps the requester's own transport, which reports its typed cause. */
-async function isAnotherPersonsMachine(input: AccountMachineTransport & Readonly<{ signal?: AbortSignal }>): Promise<boolean> {
-    const { readExternalActionInstalledMachineResult } = await import('@/api/externalActionExecutionAuthorization');
-    const installed = await readExternalActionInstalledMachineResult({ serverHttpBaseUrl: input.serverUrl, machineId: input.machineId,
-        headers: { Authorization: `Bearer ${input.credentials.token}` }, ...(input.signal ? { signal: input.signal } : {}) }).catch(() => null);
-    const custodianAccountId = installed?.ok ? installed.machine.access?.custodian.accountId : undefined;
-    return custodianAccountId !== undefined && custodianAccountId !== readAccountIdFromToken(input.credentials.token);
-}
-
 /** Transports to the incumbent final Action owner; it never evaluates Machine code locally. */
 export async function invokeAccountMachineSourceAction(input: AccountMachineTransport & Readonly<{
     request: Parameters<InvokeContributedAction>[0];
@@ -107,18 +97,16 @@ export async function invokeAccountMachineSourceAction(input: AccountMachineTran
             contributionLocalId, occurrenceId: caller.occurrenceId, sourceCustody: input.callerSourceCustody,
         } },
     });
-    // A Session's child reaches another person's Machine through its own Session executor: Home mints
-    // the child with the Session witness and binds this immediate plugin caller, then relays the signed root.
+    // A Session's child reaches every Machine, the requester's own included, through its own Session
+    // executor: Home mints the child with the Session witness and binds this immediate plugin caller, then
+    // relays the signed root. The Session's approval profile, permission mode and sender travel with it.
     // The SDK stamps the calling plugin as the immediate caller, so read the Session that started it.
-    // The requester's own Machines take the child under the requester's sign-in. A child already
-    // admitted under its own signed root stays on that root's transport.
+    // A child already admitted under its own signed root stays on that root's transport.
     const approvalContext = input.request.approvalContext;
     const sessionChild = readInitiatingActionCallerV1(approvalContext?.actionCaller)?.kind === 'session'
         && !approvalContext?.externalActionExecutionAuthorization
         ? approvalContext?.executeOrdinaryChildAction : undefined;
-    if (sessionChild && !input.request.readObservation && request.invocation?.kind === 'clientPluginAction'
-        && await isAnotherPersonsMachine({ credentials: input.credentials, serverUrl: input.serverUrl, machineId: input.machineId,
-            ...(input.request.signal ? { signal: input.request.signal } : {}) })) {
+    if (sessionChild && !input.request.readObservation && request.invocation?.kind === 'clientPluginAction') {
         return projectContributedActionExecuteResult(await sessionChild('action.invoke', {
             action: input.request.action, ...(input.request.input === undefined ? {} : { input: input.request.input }),
             expectedContributorOccurrenceId: input.source.occurrenceId,

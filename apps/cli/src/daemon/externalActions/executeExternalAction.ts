@@ -1213,6 +1213,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const pluginCaller = mountedCaller.status === 'available' ? resolvePluginActionCaller({
     plugin: { id: mountedCaller.caller.pluginId }, contribution: mountedCaller.caller.contribution,
     occurrenceId: mountedCaller.caller.occurrenceId, sourceCustody: mountedCaller.caller.sourceCustody,
+    // Home bound this plugin child to the Session that started it.
+    ...(sessionActionOrigin ? { initiatingActionCaller: sessionActionOrigin.caller } : {}),
     resolveCurrentPluginMaterializationRef: () => mountedCaller.status === 'available'
       ? mountedCaller.caller.materialization ?? null : null,
   }) : null;

@@ -23,7 +23,7 @@ import {
   FeaturesResponseSchema, type ActionsSettingsV1,
 } from '@happier-dev/protocol';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions';
-import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionActionIdV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionActionIdV1Schema, ExternalActionRequestEnvelopeSchema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { UiActionDispatchRequestV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { createClientActionReverseDispatcher, type ClientActionMachineRpc } from '@/session/actions/clientActionReverseDispatch';
@@ -35,7 +35,8 @@ import { ConnectedPresentationRowReadResponseV1Schema, ConnectedAcknowledgements
   ConnectedPresentationRowMutationV1Schema, ConnectedMetadataRowMutationResponseV1Schema,
   CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1,
 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
-import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readExternalActionSessionSpawnAdmission, verifyExternalActionMachineRpcExecution } from '../../../../server/sources/app/auth/externalActionExecutionAuthorization';
 import { parseSessionListQueryActionResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -160,7 +161,6 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { DaemonPluginUiTargetedContributionsReadResponseSchema, DaemonPluginTargetedSourceDeclarationV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { DaemonPluginStructuredMessageActionExecuteRequestSchema } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -389,7 +389,10 @@ function installEmptyActionAutomationIndex(app: Fastify) {
 async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Promise<void>, bypassActionInterception = false,
   accountRelease = false, accountCurrentProcess = true,
   clientAction?: Awaited<ReturnType<typeof admittedClientActionFixture>>,
-  accountMachine?: Readonly<{ sessionMachineId: string; executionRunTargetMachineId?: string }>,
+  accountMachine?: Readonly<{ sessionMachineId: string; executionRunTargetMachineId?: string;
+    /** Stands in for Home's mint of a plugin child and its delivery to the Machine that mint names. */
+    child: Readonly<{ prepare: NonNullable<Parameters<typeof createDaemonSessionAccountActionExecutor>[0]['prepareExternalActionAuthorization']>;
+      deliver(input: unknown, context: ActionExecutorContext | undefined): ReturnType<ReturnType<typeof createCliActionExecutor>['execute']> }> }>,
   clientActionExecute?: ActionExecutorDeps['clientActionExecute'], registerArtifacts?: (app: Fastify) => void,
   readAuthority?: Readonly<{ requesterAccountId?: string; sessionListAccess?: 'current_session'; checkSessionAccess?: true }>) {
   const requesterAccountId = readAuthority?.requesterAccountId ?? storage.account.id;
@@ -608,7 +611,7 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
   let sessionActionRpcTransport: SessionActionRpcTransport | undefined;
   let resolveServerFeaturesSnapshot: Parameters<typeof createCliActionExecutor>[0]['resolveServerFeaturesSnapshot'];
   const execute = createDaemonSessionAccountActionExecutor({ serverId, serverHttpBaseUrl, token, credentials,
-    ...(accountMachine ? { machineId: accountMachine.sessionMachineId } : {}),
+    ...(accountMachine ? { machineId: accountMachine.sessionMachineId, prepareExternalActionAuthorization: accountMachine.child.prepare } : {}),
     ...(accountRelease ? {} : { machineId: storage.state.machineId,
       prepareExternalActionAuthorization: async ({ operation, sessionActionOrigin, authority }: Parameters<NonNullable<Parameters<typeof createDaemonSessionAccountActionExecutor>[0]['prepareExternalActionAuthorization']>>[0]) => {
         // The production preparer leaves private client Actions on their existing Session channel.
@@ -647,7 +650,9 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
         ...(offersAccountPluginRealm(actionId, placement) ? { accountPluginActions: true as const } : {}),
       });
       return executor; };
-      return { execute: (actionId, input, context) => build(actionId).execute(actionId, input,
+      return { prepare: (actionId, input, context, options) => build(actionId).prepare(actionId, input, context, options),
+        execute: (actionId, input, context) => accountMachine && context?.externalActionExecutionAuthorization
+          ? accountMachine.child.deliver(input, context) : build(actionId).execute(actionId, input,
         { ...context, ...(bypassActionInterception ? { bypassActionInterception: true } : {}),
           ...(readAuthority?.sessionListAccess ? { sessionListAccess: readAuthority.sessionListAccess } : {}),
           ...(accountMachine?.executionRunTargetMachineId ? { executionRunTargetMachineId: accountMachine.executionRunTargetMachineId } : {}) }) };
@@ -1765,8 +1770,30 @@ it.each([
   { executionRunTargetMachineId: undefined, expectedMachineId: 'session-source-machine' },
   { executionRunTargetMachineId: 'run-source-machine', expectedMachineId: 'run-source-machine' },
 ])('retains the host-selected Machine for a Session Account aggregate source ($expectedMachineId)', async ({ executionRunTargetMachineId, expectedMachineId }) => {
-  const f = await fixture(1, undefined, false, true, true, undefined,
-    { sessionMachineId: 'session-source-machine', ...(executionRunTargetMachineId ? { executionRunTargetMachineId } : {}) });
+  const admitted: Array<Readonly<{ targetMachineId?: string; pluginInvocation?: unknown; requesterCaller: unknown }>> = [];
+  const delivered: Array<Readonly<{ input: unknown; machineId?: string }>> = [];
+  const f = await fixture(1, undefined, false, true, true, undefined, { sessionMachineId: 'session-source-machine',
+    ...(executionRunTargetMachineId ? { executionRunTargetMachineId } : {}), child: {
+      prepare: async ({ operation, sessionActionOrigin, targetMachineId, pluginInvocation }) => {
+        admitted.push({ targetMachineId, pluginInvocation, requesterCaller: sessionActionOrigin.caller });
+        if (!targetMachineId || pluginInvocation?.kind !== 'clientPluginAction') return null;
+        const target = { kind: 'machine' as const, machineId: targetMachineId };
+        const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: operation.requestId, target,
+          input: operation.input, pluginInvocation });
+        return { target, authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'child-root', binding: {
+          accountId: storage.account.id, custodianAccountId: storage.account.id, serverIdentityId: storage.state.homeId,
+          authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', machineId: targetMachineId,
+          installationId: storage.state.installationId, admittedMachineRole: 'manage', actionId: 'action.invoke',
+          requestId: operation.requestId, target, contributedActionId: 'acme.account-source-provider/actions/read',
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), sessionActionOrigin,
+          sessionActionSource: { machineId: 'session-source-machine', installationId: storage.state.installationId },
+          sessionPluginChild: pluginInvocation.clientActionBinding } }) };
+      },
+      deliver: async (input, context) => {
+        delivered.push({ input, machineId: context?.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : undefined });
+        return { ok: true, result: { key: 'pr-status', machine: true } };
+      },
+    } });
   const inputSchema = defineProtocolObject({ key: defineProtocolString() }, { policy: 'closed' });
   const resultSchema = defineProtocolObject({ key: defineProtocolString(), machine: defineProtocolLiteral(true) }, { policy: 'closed' });
   const protocol = defineContributionProtocol({ id: 'session-account-machine-read', version: 1, operations: {
@@ -1786,7 +1813,6 @@ it.each([
   } }, occurrenceId: 'session-provider-occurrence', sourceCustody: {
     kind: 'managed', immutableGenerationId: 'session-provider-generation', installSource: 'archive',
   } });
-  let sourceReads = 0;
   const selectedMachines: string[] = [];
   // Machine RPC is the external boundary. The authored Account handler,
   // source declarations, placement, caller admission and strict wire stay real.
@@ -1797,15 +1823,7 @@ it.each([
       return DaemonPluginUiTargetedContributionsReadResponseSchema.parse({ status: 'sourceDeclarations',
         pluginId: f.authoredAccount!.pluginId, sourceDeclarations: [source] });
     }
-    expect(request.method).toBe(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE);
-    expect(DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(request.request)).toMatchObject({
-      machineId: expectedMachineId, qualifiedActionId: `${manifest.id}/read`,
-      input: { key: 'pr-status' }, expectedContributorOccurrenceId: source.occurrenceId,
-      invocation: { kind: 'clientPluginAction', clientActionBinding: { pluginId: f.authoredAccount!.pluginId,
-        contributionLocalId: 'source', sourceCustody: { kind: 'account_release' } } },
-    });
-    sourceReads++;
-    return { ok: true, result: { key: 'pr-status', machine: true } };
+    throw new Error(`The child left its admitted route: ${request.method}`);
   });
   vi.stubGlobal('fetch', async () => Response.json(FeaturesResponseSchema.parse({ features: { sessions: { enabled: true } },
     capabilities: { serverIdentity: { serverIdentityId: storage.state.homeId } } })));
@@ -1816,8 +1834,12 @@ it.each([
     expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, result: { key: 'pr-status', machine: true } });
     expect(selectedMachines.length).toBeGreaterThan(0);
     expect(selectedMachines.every(machineId => machineId === expectedMachineId)).toBe(true);
-    expect(sourceReads).toBe(1);
-    expect(f.observations.some(observation => observation.path.includes('action.invoke/execution-authorization'))).toBe(false);
+    // The Session's own executor admits the child once, for that Machine and as this plugin's child.
+    expect(admitted).toEqual([{ targetMachineId: expectedMachineId, requesterCaller: expect.objectContaining({ kind: 'session', sessionId }),
+      pluginInvocation: { kind: 'clientPluginAction', clientActionBinding: expect.objectContaining({ pluginId: f.authoredAccount!.pluginId,
+        contributionLocalId: 'source', sourceCustody: expect.objectContaining({ kind: 'account_release' }) }) } }]);
+    expect(delivered).toEqual([{ machineId: expectedMachineId, input: { action: { pluginId: manifest.id, localId: 'read' },
+      input: { key: 'pr-status' }, expectedContributorOccurrenceId: source.occurrenceId } }]);
   } finally { await f.close(); }
 });
 
