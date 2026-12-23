@@ -12160,7 +12160,7 @@ class Sync {
         await new Promise<void>((resolve, reject) => {
             const leave = () => { fireAndForget(sent, { tag: 'Sync.settings.leftAccount' }); resolve(); };
             signal.addEventListener('abort', leave, { once: true });
-            void sent.then(resolve, reject).finally(() => signal.removeEventListener('abort', leave));
+            void sent.then(() => resolve(), reject).finally(() => signal.removeEventListener('abort', leave));
         });
     }
 
