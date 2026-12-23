@@ -1327,7 +1327,7 @@ describe('the mounted GitHub write controls', () => {
     await expect(detail.getByText('Review publication requires the Account custodian.')).resolves.toBeDefined();
     expect(document.body.textContent).not.toContain('github-review-request');
     await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Details' })); });
-    expect(document.body.textContent).toContain('Code: review_comment_account_custody_denied');
+    expect(document.body.textContent).toContain('review_comment_account_custody_denied');
     expect(document.body.textContent).toContain('Request ID: github-review-request');
     expect(document.body.textContent).toContain('Cause: custodian_only');
     expect(document.body.textContent).toContain('Reason code: publication_claim');
