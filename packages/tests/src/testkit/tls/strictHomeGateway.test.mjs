@@ -1,18 +1,39 @@
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { request } from 'node:https';
 import { X509Certificate } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { io } from 'socket.io-client';
 import { expect, test } from 'vitest';
 
 import { waitFor } from '../timing';
 import { createStrictHomeGatewayFixture } from './strictHomeGateway';
+import { createStrictHomeGatewayPki } from './strictHomeGatewayPki';
 
 // The reference Socket.IO server uses the same server dependency as the real Home.
 const { Server } = createRequire(new URL('../../../../../apps/server/package.json', import.meta.url))('socket.io');
+
+test('client certificates from two fixtures can be stored on one device', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'home-gateway-pki-'));
+  try {
+    const identities = await Promise.all(['first', 'second'].map(async (name) => {
+      await mkdir(join(directory, name));
+      return (await createStrictHomeGatewayPki(join(directory, name), 'localhost')).identities;
+    }));
+    // A keychain holds one certificate per issuer and serial number, and every fixture has the same issuer name.
+    const keys = await Promise.all(identities.flatMap(({ A, B, expired }) => [A, B, expired]).map(async ({ chainPath }) => {
+      const { issuer, serialNumber } = new X509Certificate(await readFile(chainPath));
+      return `${issuer} ${serialNumber}`;
+    }));
+    expect(new Set(keys).size).toBe(6);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 60_000);
 
 test.each(['nginx', 'caddy', 'traefik', 'nginx-legacy'])(
   '%s verifies the client chain, forwards its real format and carries a polling-to-WebSocket round trip',

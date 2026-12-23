@@ -16,3 +16,5 @@ export declare function createEphemeralTlsServerFixture(
     usage?: 'server' | 'client';
   }>,
 ): Promise<EphemeralTlsServerFixture>;
+
+export declare function certificateSerialNumber(): string;

@@ -5,7 +5,7 @@ import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
-import { createEphemeralTlsServerFixture } from './ephemeralTlsServerFixture.mjs';
+import { certificateSerialNumber, createEphemeralTlsServerFixture } from './ephemeralTlsServerFixture.mjs';
 
 const openssl = promisify(execFile);
 type Label = 'A' | 'B' | 'rejected' | 'expired' | 'mappingCollision';
@@ -65,10 +65,10 @@ export async function createStrictHomeGatewayPki(directory: string, host: string
   await run('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-noenc',
     '-subj', '/CN=Happier QA client issuing CA', '-keyout', 'issuer.key', '-out', 'issuer.csr');
   await run('x509', '-req', '-in', 'issuer.csr', '-CA', 'client-root.pem', '-CAkey', 'client-root.key',
-    '-set_serial', '1', '-days', '7', '-extfile', 'issuer.ext', '-out', 'issuer.pem');
+    '-set_serial', `0x${certificateSerialNumber()}`, '-days', '7', '-extfile', 'issuer.ext', '-out', 'issuer.pem');
   await copyFile(join(identitiesDirectory, 'client-root.pem'), join(gatewayDirectory, 'client-ca.pem'));
 
-  async function issueIdentity(label: Label, serial: number): Promise<FixtureIdentity> {
+  async function issueIdentity(label: Label): Promise<FixtureIdentity> {
     const issuer = label === 'rejected' ? 'untrusted-root' : 'issuer';
     const keyArgs = label === 'B'
       ? ['-newkey', 'rsa:2048']
@@ -97,13 +97,13 @@ export async function createStrictHomeGatewayPki(directory: string, host: string
       await Promise.all([
         writeFile(join(identitiesDirectory, 'expired.cnf'), caConfig.join('\n'), { mode: 0o600 }),
         writeFile(join(identitiesDirectory, 'expired.index'), '', { mode: 0o600 }),
-        writeFile(join(identitiesDirectory, 'expired.serial'), 'FF\n', { mode: 0o600 }),
+        writeFile(join(identitiesDirectory, 'expired.serial'), `${certificateSerialNumber()}\n`, { mode: 0o600 }),
       ]);
       await run('ca', '-batch', '-notext', '-config', 'expired.cnf', '-in', 'expired.csr', '-out', 'expired.pem',
         '-startdate', '20200101000000Z', '-enddate', '20200102000000Z');
     } else {
       await run('x509', '-req', '-in', `${label}.csr`, '-CA', `${issuer}.pem`, '-CAkey', `${issuer}.key`,
-        '-set_serial', String(serial), '-days', '7', '-extfile', `${label}.ext`, '-out', `${label}.pem`);
+        '-set_serial', `0x${certificateSerialNumber()}`, '-days', '7', '-extfile', `${label}.ext`, '-out', `${label}.pem`);
     }
 
     const chainPath = join(identitiesDirectory, `${label}-chain.pem`);
@@ -120,8 +120,8 @@ export async function createStrictHomeGatewayPki(directory: string, host: string
   }
 
   const [A, B, rejected, expired, mappingCollision] = await Promise.all([
-    issueIdentity('A', 2), issueIdentity('B', 3), issueIdentity('rejected', 4), issueIdentity('expired', 5),
-    includeMappingCollisionIdentity ? issueIdentity('mappingCollision', 6) : undefined,
+    issueIdentity('A'), issueIdentity('B'), issueIdentity('rejected'), issueIdentity('expired'),
+    includeMappingCollisionIdentity ? issueIdentity('mappingCollision') : undefined,
   ]);
   return {
     gatewayDirectory,
