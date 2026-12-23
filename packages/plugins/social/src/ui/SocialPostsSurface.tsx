@@ -9,6 +9,7 @@ import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
 import { draftInput, findUnboundMedia, resolveDraft } from '../postDraft.js';
 import { exactComposeAccount, nextSlotResult, publishComposeInput, publishComposeResult, scheduleComposeResult, type PublishComposeInput } from '../composePublication.js';
 import { accountKey, projectSocialPublished, type SocialInboxEntry, type SocialQueuedPost } from './model.js';
+import { CampaignSiteVisits } from './posts/CampaignSiteVisits.js';
 import { PublishedMetrics } from './posts/PublishedMetrics.js';
 import { renderNetworkMark } from './posts/postWords.js';
 import {
@@ -433,6 +434,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     }}
     campaignIntents={{
       draftForCampaign: campaign => openAgent(`Draft a social post for my review in campaign ${JSON.stringify(campaign.tag)}${campaign.keywordListIds.length ? `, using Keyword Lists ${JSON.stringify(campaign.keywordListIds)} from Happier SEO` : ''}.`),
+      renderMeasured: (campaign, render) => <CampaignSiteVisits key={campaign.tag} host={hostApi} campaign={campaign}>{render}</CampaignSiteVisits>,
     }}
     feedback={<>
       {!accountsRead && historyReady ? <LoadingState layout="line" title={t('plugins.social.loadingAccounts', 'Reading connected accounts')} /> : null}

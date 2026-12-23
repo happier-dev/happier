@@ -116,6 +116,7 @@
   "plugins.social.calendar.hint": "点按帖子即可打开并重新安排时间。",
   "plugins.social.campaign.posts.ended": "{count} 条帖子",
   "plugins.social.campaign.posts": "{count} 条帖子 · {scheduled} 条已定时",
+  "plugins.social.campaign.site.error": "无法读取此活动的网站数据",
   "plugins.social.campaign.site.partial": "已统计 {measured} / {count} 条帖子",
   "plugins.social.campaign.site.tagged": "带标记的访问",
   "plugins.social.campaign.fact.posts": "帖子",

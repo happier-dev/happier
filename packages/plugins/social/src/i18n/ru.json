@@ -116,6 +116,7 @@
   "plugins.social.calendar.hint": "Нажмите на публикацию, чтобы открыть её и изменить время.",
   "plugins.social.campaign.posts.ended": "Публикаций: {count}",
   "plugins.social.campaign.posts": "Публикаций: {count} · запланировано: {scheduled}",
+  "plugins.social.campaign.site.error": "Не удалось прочитать данные сайта для этой кампании",
   "plugins.social.campaign.site.partial": "Измерено {measured} из {count} публикаций",
   "plugins.social.campaign.site.tagged": "Переходы с метками",
   "plugins.social.campaign.fact.posts": "Публикации",

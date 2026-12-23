@@ -116,6 +116,7 @@
   "plugins.social.calendar.hint": "Pulsa una publicación para abrirla y reprogramarla.",
   "plugins.social.campaign.posts.ended": "{count} publicaciones",
   "plugins.social.campaign.posts": "{count} publicaciones · {scheduled} programadas",
+  "plugins.social.campaign.site.error": "No se pudieron leer los datos del sitio de esta campaña",
   "plugins.social.campaign.site.partial": "{measured} de {count} publicaciones medidas",
   "plugins.social.campaign.site.tagged": "Visitas etiquetadas",
   "plugins.social.campaign.fact.posts": "Publicaciones",

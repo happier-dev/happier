@@ -116,6 +116,7 @@
   "plugins.social.calendar.hint": "Tippe auf einen Post, um ihn zu öffnen und neu zu planen.",
   "plugins.social.campaign.posts.ended": "{count} Posts",
   "plugins.social.campaign.posts": "{count} Posts · {scheduled} geplant",
+  "plugins.social.campaign.site.error": "Die Website-Zahlen dieser Kampagne konnten nicht gelesen werden",
   "plugins.social.campaign.site.partial": "{measured} von {count} Posts gemessen",
   "plugins.social.campaign.site.tagged": "Getaggte Besuche",
   "plugins.social.campaign.fact.posts": "Posts",

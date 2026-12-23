@@ -116,6 +116,7 @@
   "plugins.social.calendar.hint": "Prem una publicació per obrir-la i reprogramar-la.",
   "plugins.social.campaign.posts.ended": "{count} publicacions",
   "plugins.social.campaign.posts": "{count} publicacions · {scheduled} programades",
+  "plugins.social.campaign.site.error": "No s’han pogut llegir les dades del lloc d’aquesta campanya",
   "plugins.social.campaign.site.partial": "{measured} de {count} publicacions mesurades",
   "plugins.social.campaign.site.tagged": "Visites etiquetades",
   "plugins.social.campaign.fact.posts": "Publicacions",

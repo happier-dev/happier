@@ -6,6 +6,7 @@ export const SOCIAL_ACTIONS = {
     providersList: 'providers-list',
     preview: 'publication-preview',
     metrics: 'published-metrics',
+    siteVisits: 'published-site-visits',
     evergreen: 'evergreen-queue',
     autoPlug: 'social-auto-plug-schedule',
     weeklyLearning: 'write-weekly-learnings',

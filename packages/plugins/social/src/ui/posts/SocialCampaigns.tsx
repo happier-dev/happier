@@ -31,6 +31,8 @@ import {
 export type SocialCampaignIntents = Readonly<{
   /** Draft a new post for the campaign with an agent, which reads the campaign's Keyword Lists through SEO. */
   draftForCampaign: (campaign: SocialCampaign) => void;
+  /** Read the open campaign's site visits; absent, the page shows the facts it was given. */
+  renderMeasured?: (campaign: SocialCampaign, render: (campaign: SocialCampaign, reading: boolean) => ReactElement) => ReactElement;
 }>;
 
 export type SocialCampaignsProps = Readonly<{
@@ -76,22 +78,25 @@ function postsLine(t: SocialTranslate, campaign: SocialCampaign): string {
 /** Site clicks summed only over posts Analytics measured; any unmeasured post keeps the total from reading as complete. */
 function siteTotal(
   campaign: SocialCampaign,
-): Readonly<{ clicks: number; signUps: number; measured: number }> {
+): Readonly<{ clicks: number; conversions: number | null; measured: number }> {
   let clicks = 0;
-  let signUps = 0;
+  let conversions: number | null = null;
   let measured = 0;
   for (const post of campaign.published) {
     if (post.site.status !== 'measured') continue;
     measured += 1;
     clicks += post.site.siteClicks;
-    signUps += post.site.signUps ?? 0;
+    const count = post.site.goal?.count ?? post.site.signUps;
+    if (count !== undefined) conversions = (conversions ?? 0) + count;
   }
-  return { clicks, signUps, measured };
+  return { clicks, conversions, measured };
 }
 
 function CampaignDetail(
   props: Readonly<{
     campaign: SocialCampaign;
+    /** The site numbers are still being read. */
+    reading?: boolean;
     clock: SocialClock;
     mark: SocialNetworkMark;
     narrow: boolean;
@@ -102,16 +107,26 @@ function CampaignDetail(
   const t = usePluginTranslation();
   const { campaign, clock } = props;
   const site = siteTotal(campaign);
-  const notMeasured = t('plugins.social.metric.notMeasured', 'Not measured');
+  const notMeasured = props.reading ? '\u2026' : t('plugins.social.metric.notMeasured', 'Not measured');
+  const goalRequired = campaign.published.some(
+    (post) =>
+      post.site.status === 'notMeasured' && post.site.reason === 'goalRequired',
+  );
+  const goalMeasured = campaign.published.some(
+    (post) => post.site.status === 'measured' && post.site.goal,
+  );
   const anyAnalytics = campaign.published.some(
     (post) =>
       post.site.status === 'measured' || post.site.reason === 'noAttribution',
   );
-  const siteDetail =
-    site.measured === 0
-      ? anyAnalytics
-        ? t('plugins.social.metric.site.none', 'No tagged visits yet')
-        : t('plugins.social.metric.site.missing', 'Analytics not connected')
+  const siteDetail = props.reading
+    ? undefined
+    : site.measured === 0
+      ? goalRequired
+        ? t('plugins.social.metric.site.chooseGoal', 'Choose a goal')
+        : anyAnalytics
+          ? t('plugins.social.metric.site.none', 'No tagged visits yet')
+          : t('plugins.social.metric.site.missing', 'Analytics not connected')
       : site.measured < campaign.published.length
         ? t(
             'plugins.social.campaign.site.partial',
@@ -147,17 +162,20 @@ function CampaignDetail(
               site.measured === 0
                 ? notMeasured
                 : compactNumber(site.clicks, clock.locale),
-            detail: siteDetail,
+            ...(siteDetail ? { detail: siteDetail } : {}),
             testID: 'social.campaign.siteClicks',
           },
           {
             key: 'signUps',
-            label: t('plugins.social.metric.signUps', 'Sign-ups'),
+            label: goalMeasured
+              ? t('plugins.social.metric.conversions', 'Conversions')
+              : t('plugins.social.metric.signUps', 'Sign-ups'),
             value:
-              site.measured === 0
+              site.conversions === null
                 ? notMeasured
-                : compactNumber(site.signUps, clock.locale),
-            detail: siteDetail,
+                : compactNumber(site.conversions, clock.locale),
+            ...(siteDetail ? { detail: siteDetail } : {}),
+            testID: 'social.campaign.conversions',
           },
         ]}
       />
@@ -354,9 +372,11 @@ export function SocialCampaigns(props: SocialCampaignsProps): ReactElement {
       }}
       renderDetail={(key) => {
         const campaign = byKey.get(String(key));
-        return campaign === undefined ? null : (
+        if (campaign === undefined) return null;
+        const detail = (measured: SocialCampaign, reading = false) => (
           <CampaignDetail
-            campaign={campaign}
+            campaign={measured}
+            reading={reading}
             clock={props.clock}
             mark={props.networkMark}
             narrow={props.narrow}
@@ -364,6 +384,9 @@ export function SocialCampaigns(props: SocialCampaignsProps): ReactElement {
             intents={props.intents}
           />
         );
+        return props.intents.renderMeasured
+          ? props.intents.renderMeasured(campaign, detail)
+          : detail(campaign);
       }}
       empty={
         <SurfaceState

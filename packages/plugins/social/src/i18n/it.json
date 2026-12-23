@@ -116,6 +116,7 @@
   "plugins.social.calendar.hint": "Premi un post per aprirlo e ripianificarlo.",
   "plugins.social.campaign.posts.ended": "{count} post",
   "plugins.social.campaign.posts": "{count} post · {scheduled} pianificati",
+  "plugins.social.campaign.site.error": "Impossibile leggere i dati del sito per questa campagna",
   "plugins.social.campaign.site.partial": "{measured} post su {count} misurati",
   "plugins.social.campaign.site.tagged": "Visite taggate",
   "plugins.social.campaign.fact.posts": "Post",

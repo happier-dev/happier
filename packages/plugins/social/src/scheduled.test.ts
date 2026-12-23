@@ -1260,7 +1260,31 @@ describe('Social scheduled publication', () => {
             }, { expectedRevision: 'absent' });
             await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, { ...input, scheduledPostId: 'without-goal' }, fixture.context(3000)))
                 .resolves.toMatchObject({ siteVisits: { status: 'goal_required' } });
+
+            const secondKey = 'post.7b561f32.1dd8.4e43.a1e8.6cc17303340d';
+            await fixture.store.put({ id: 'second', account, scheduledAt: 2500, parts, automationId: null,
+                publicToken: secondKey, attributionSiteId: chosen.id,
+                outcome: { status: 'published', publishedAt: 2500, posts: [{ id: 'public-2', url: 'https://social.example/2' }] },
+            }, { expectedRevision: 'absent' });
             expect(grouped).toHaveBeenCalledTimes(2);
+            grouped.mockClear();
+            grouped.mockResolvedValueOnce({ ok: true, result: { rows: [], attribution: { ...measurements, posts: [
+                ...measurements.posts, { postKey: secondKey, siteClicks: 12, cohortLandings: 12, goals: [{ event: 'signup', count: 4 }] },
+            ] } } });
+            await expect(host.invokeAction(SOCIAL_ACTIONS.siteVisits,
+                { scheduledPostIds: [input.scheduledPostId, 'second', 'without-goal', 'gone'] }, fixture.context(3000)))
+                .resolves.toEqual({ items: [
+                    { scheduledPostId: input.scheduledPostId, siteVisits: { status: 'available', count: 0, asOf: 3000,
+                        observedEntries: 3, goals: [{ event: 'signup', count: 0 }] } },
+                    { scheduledPostId: 'second', siteVisits: { status: 'available', count: 12, asOf: 3000,
+                        observedEntries: 3, goals: [{ event: 'signup', count: 4 }] } },
+                    { scheduledPostId: 'without-goal', siteVisits: { status: 'goal_required' } },
+                    { scheduledPostId: 'gone', siteVisits: { status: 'unavailable', code: 'scheduled_post_not_found' } },
+                ] });
+            expect(grouped).toHaveBeenCalledExactlyOnceWith({ operation: 'referralChannels', input: {
+                serverId: chosen.serverId, environmentId: chosen.environmentId, since: publishedAt, until: 3001,
+                attribution: { postKeys: [postKey, secondKey], goalEvents: ['signup'] },
+            } });
         } finally { clock.mockRestore(); await host.dispose(); }
     });
 

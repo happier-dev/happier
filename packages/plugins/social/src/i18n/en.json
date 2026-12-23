@@ -116,6 +116,7 @@
   "plugins.social.calendar.hint": "Press a post to open it and reschedule.",
   "plugins.social.campaign.posts.ended": "{count} posts",
   "plugins.social.campaign.posts": "{count} posts · {scheduled} scheduled",
+  "plugins.social.campaign.site.error": "Could not read this campaign’s site numbers",
   "plugins.social.campaign.site.partial": "{measured} of {count} posts measured",
   "plugins.social.campaign.site.tagged": "Tagged visits",
   "plugins.social.campaign.fact.posts": "Posts",

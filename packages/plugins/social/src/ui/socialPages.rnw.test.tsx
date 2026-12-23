@@ -2443,6 +2443,27 @@ describe('Growth: Social live published posts', () => {
     }));
   }
 
+  it('adds up the site visits of one campaign when it is opened, with one read for its posts', async () => {
+    const post = (id: string) => ({ ...sent, id, campaign: 'spring', publicToken: `post.${id}`,
+      outcome: { ...sent.outcome, posts: [{ id: `network-${id}`, url: `https://x.com/alice/status/${id}` }] } });
+    const visits = vi.fn((_input: unknown) => ({ items: [
+      { scheduledPostId: 'one', siteVisits: { status: 'available', count: 5, asOf: NOW, observedEntries: 40, goals: [{ event: 'signup', count: 2 }] } },
+      { scheduledPostId: 'two', siteVisits: { status: 'available', count: 9, asOf: NOW, observedEntries: 40, goals: [{ event: 'signup', count: 1 }] } },
+      { scheduledPostId: 'three', siteVisits: { status: 'unavailable' } },
+    ] }));
+    const page = await livePublished({
+      [SOCIAL_ACTIONS.scheduledList]: () => ({ items: [post('one'), post('two'), post('three')], nextCursor: null }),
+      [SOCIAL_ACTIONS.siteVisits]: visits,
+    }, true, { view: 'campaigns' });
+    await page.press(await vi.waitFor(() => buttonNamed(page, 'spring')));
+    await vi.waitFor(() => expect(byTestId('social.campaign.siteClicks')?.textContent).toContain('14'));
+    expect(byTestId('social.campaign.siteClicks')?.textContent).toContain('2 of 3 posts measured');
+    expect(byTestId('social.campaign.conversions')?.textContent).toContain('3');
+    expect(byTestId('social.campaign.published.two')?.textContent).toContain('9 site clicks');
+    expect(byTestId('social.campaign.published.three')?.textContent).toContain('Not measured');
+    expect(visits).toHaveBeenCalledOnce();
+  });
+
   it('opens on the tab the Growth column names, and reads replies from an older runtime', async () => {
     const page = await livePublished({ 'replies/inbox': () => ({
       items: [{ scheduledPostId: 'sent', account: nativeAccount, postId: 'tweet', postUrl: 'https://x.com/alice/status/tweet',

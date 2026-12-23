@@ -116,6 +116,7 @@
   "plugins.social.calendar.hint": "Naciśnij post, aby go otworzyć i zmienić termin.",
   "plugins.social.campaign.posts.ended": "Posty: {count}",
   "plugins.social.campaign.posts": "Posty: {count} · zaplanowane: {scheduled}",
+  "plugins.social.campaign.site.error": "Nie udało się odczytać danych witryny dla tej kampanii",
   "plugins.social.campaign.site.partial": "Zmierzono {measured} z {count} postów",
   "plugins.social.campaign.site.tagged": "Oznaczone wizyty",
   "plugins.social.campaign.fact.posts": "Posty",

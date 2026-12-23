@@ -116,6 +116,7 @@
   "plugins.social.calendar.hint": "按一下貼文即可開啟並重新排程。",
   "plugins.social.campaign.posts.ended": "{count} 則貼文",
   "plugins.social.campaign.posts": "{count} 則貼文 · {scheduled} 則已排程",
+  "plugins.social.campaign.site.error": "無法讀取此活動的網站資料",
   "plugins.social.campaign.site.partial": "已衡量 {count} 則貼文中的 {measured} 則",
   "plugins.social.campaign.site.tagged": "已標記的造訪",
   "plugins.social.campaign.fact.posts": "貼文",

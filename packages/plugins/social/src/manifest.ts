@@ -3,7 +3,7 @@ import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject } from
 import { connectedAccounts } from './accounts.js';
 import { SOCIAL_ACTIONS as ids, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE, SOCIAL_PURPOSE, SOCIAL_SETTINGS_PAGE } from './actionIds.js';
 import { part, parts, scheduledCalendarRange, scheduledPosts, providerOperand, sha256, text } from './postRecords.js';
-import { accountInfo, accountInfoList, listProviders, prepareContentHash, previewPublication, publishedMetrics, replies, repliesInbox, reply } from './posting.js';
+import { accountInfo, accountInfoList, listProviders, prepareContentHash, previewPublication, publishedMetrics, publishedSiteVisits, replies, repliesInbox, reply } from './posting.js';
 import { composeAccount, previewPublicationInput } from './composePublication.js';
 import { prepareMedia, prepareMediaInput, previewImage, previewImageInput } from './media.js';
 import { draftOverrideFields } from './postDraft.js';
@@ -72,6 +72,10 @@ export const actions = {
             // Older callers still supply this field. The retained Site owns attribution.
             telemetry: defineProtocolObject({ serverId: text, environmentId: text }, closed).optional(),
         }, closed), run: publishedMetrics,
+    },
+    [ids.siteVisits]: {
+        ...safe, hostAccess: [storage], title: 'Read site visits of published posts',
+        inputSchema: defineProtocolObject({ scheduledPostIds: defineProtocolArray(text, { minItems: 1 }) }, closed), run: publishedSiteVisits,
     },
     [ids.evergreen]: {
         ...effect, hostAccess: [storage], title: 'Review an evergreen publication', inputSchema: evergreenInput, run: queueEvergreen,

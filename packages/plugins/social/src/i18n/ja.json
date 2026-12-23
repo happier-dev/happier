@@ -116,6 +116,7 @@
   "plugins.social.calendar.hint": "投稿を押すと開いて再スケジュールできます。",
   "plugins.social.campaign.posts.ended": "{count} 件の投稿",
   "plugins.social.campaign.posts": "{count} 件の投稿 · {scheduled} 件が予約済み",
+  "plugins.social.campaign.site.error": "このキャンペーンのサイトの数値を読み取れませんでした",
   "plugins.social.campaign.site.partial": "{count} 件中 {measured} 件の投稿を計測済み",
   "plugins.social.campaign.site.tagged": "タグ付きの訪問",
   "plugins.social.campaign.fact.posts": "投稿",

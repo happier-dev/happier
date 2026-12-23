@@ -11,7 +11,7 @@ import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_PURPOSE } from './actionIds.js
 import { draftInput, resolveDraft, type DraftOverrides } from './postDraft.js';
 import { hashParts, localParts, requireMediaDigest } from './media.js';
 import { hashContent } from './postHash.js';
-import { collection, readScheduledPostHistoryPage, recordedPosts, recordPublication, savedPost, type StoredPart } from './postRecords.js';
+import { collection, readScheduledPostHistoryPage, recordedPosts, recordPublication, savedPost, type SavedPostValue, type StoredPart } from './postRecords.js';
 import { openNativeProvider, publishThread, validateParts } from './providers.js';
 import { nativeProviders } from './providerRegistry.js';
 import { postingAccountProfile, replyPage } from './providerProtocol.js';
@@ -278,40 +278,79 @@ type PublishedMetrics = { siteVisits: SiteVisits } & (
 );
 const unavailableVisits = { status: 'unavailable' } as const;
 
+type AttributedPost = { siteId: string; publicToken: string; publishedAt: number };
+
+/** The saved link attribution of a published post, or null when its visits cannot be told apart. */
+function attributedPost(row: SavedPostValue, before: number): AttributedPost | null {
+    const { publishedAt } = asObject(row.outcome);
+    return row.publicToken && row.attributionSiteId && typeof publishedAt === 'number' && publishedAt <= before
+        && recordedPosts(asObject(row.outcome)).length > 0
+        ? { siteId: row.attributionSiteId, publicToken: row.publicToken, publishedAt } : null;
+}
+
+/** Visits by link key for posts of one Site, from one Analytics read. */
+async function readSiteVisits(siteId: string, posts: readonly AttributedPost[], context: PluginInvocationContext) {
+    const { services, signal, invokedAtMs } = context;
+    const every = (visits: SiteVisits) => () => visits;
+    try {
+        const site = await readAuthorizedSite(siteId, context);
+        if (!site.conversionGoalEvent) return every({ status: 'goal_required' });
+        if (!site.environmentId) return every(unavailableVisits);
+        const read = await services.actions.execute('deployments.environments.analytics.query', {
+            operation: 'referralChannels', input: { serverId: site.serverId, environmentId: site.environmentId,
+                since: Math.min(...posts.map(post => post.publishedAt)), until: invokedAtMs + 1,
+                attribution: { postKeys: posts.map(post => post.publicToken), goalEvents: [site.conversionGoalEvent] } },
+        }, { signal });
+        if (isPluginActionApprovalRequestCreated(read)) return every({ ...unavailableVisits, code: 'approval_required' });
+        const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.result.safeParse(read.result);
+        const attribution = parsed.success ? parsed.data.attribution : undefined;
+        return (publicToken: string): SiteVisits => {
+            const measured = attribution?.posts.find(post => post.postKey === publicToken);
+            if (!attribution?.observedEntries || !measured) return unavailableVisits;
+            return { status: 'available', count: measured.siteClicks, asOf: invokedAtMs,
+                observedEntries: attribution.observedEntries, goals: measured.goals };
+        };
+    } catch (error) {
+        signal.throwIfAborted();
+        if (!isPluginError(error)) throw error;
+        return every({ ...unavailableVisits, code: error.code });
+    }
+}
+
 async function siteVisits(
     { scheduledPostId, postId }: { postId: string; scheduledPostId?: string },
     context: PluginInvocationContext, account: QualifiedConnectedAccountRef,
 ): Promise<SiteVisits> {
-    const { services, signal, invokedAtMs } = context;
     if (!scheduledPostId) return unavailableVisits;
     try {
         const { value: row } = await savedPost(scheduledPostId, context);
-        if (!row.publicToken || !sameQualifiedConnectedAccountRef(account, row.account)) return unavailableVisits;
-        const receipt = asObject(row.outcome);
-        const { publishedAt } = receipt;
-        const { attributionSiteId: siteId } = row;
-        if (!siteId || typeof publishedAt !== 'number' || publishedAt > invokedAtMs ||
-            !recordedPosts(receipt).some(post => post.id === postId)) return unavailableVisits;
-        const site = await readAuthorizedSite(siteId, context);
-        if (!site.conversionGoalEvent) return { status: 'goal_required' };
-        if (!site.environmentId) return unavailableVisits;
-        const read = await services.actions.execute('deployments.environments.analytics.query', {
-            operation: 'referralChannels', input: { serverId: site.serverId, environmentId: site.environmentId,
-                since: publishedAt, until: invokedAtMs + 1,
-                attribution: { postKeys: [row.publicToken], goalEvents: [site.conversionGoalEvent] } },
-        }, { signal });
-        if (isPluginActionApprovalRequestCreated(read)) return { ...unavailableVisits, code: 'approval_required' };
-        const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.result.safeParse(read.result);
-        const attribution = parsed.success ? parsed.data.attribution : undefined;
-        const measured = attribution?.posts.find(post => post.postKey === row.publicToken);
-        if (!attribution?.observedEntries || !measured) return unavailableVisits;
-        return { status: 'available', count: measured.siteClicks, asOf: invokedAtMs,
-            observedEntries: attribution.observedEntries, goals: measured.goals };
+        const post = attributedPost(row, context.invokedAtMs);
+        if (!post || !sameQualifiedConnectedAccountRef(account, row.account)
+            || !recordedPosts(asObject(row.outcome)).some(({ id }) => id === postId)) return unavailableVisits;
+        return (await readSiteVisits(post.siteId, [post], context))(post.publicToken);
     } catch (error) {
-        signal.throwIfAborted();
+        context.signal.throwIfAborted();
         if (!isPluginError(error)) throw error;
         return { ...unavailableVisits, code: error.code };
     }
+}
+
+/** Site visits of several saved posts, with one Analytics read for each Site they link to. */
+export async function publishedSiteVisits({ scheduledPostIds }: { scheduledPostIds: readonly string[] }, context: PluginInvocationContext) {
+    const rows = await Promise.all(scheduledPostIds.map(async scheduledPostId => {
+        try {
+            return { scheduledPostId, post: attributedPost((await savedPost(scheduledPostId, context)).value, context.invokedAtMs) };
+        } catch (error) {
+            context.signal.throwIfAborted();
+            if (!isPluginError(error)) throw error;
+            return { scheduledPostId, post: null, code: error.code };
+        }
+    }));
+    const bySite = Map.groupBy(rows.flatMap(({ post }) => post ?? []), post => post.siteId);
+    const visits = new Map(await Promise.all([...bySite].map(async ([siteId, posts]) =>
+        [siteId, await readSiteVisits(siteId, posts, context)] as const)));
+    return { items: rows.map(({ scheduledPostId, post, code }) => ({ scheduledPostId,
+        siteVisits: post ? visits.get(post.siteId)!(post.publicToken) : { ...unavailableVisits, ...(code ? { code } : {}) } })) };
 }
 
 /** The caller carries an admitted Social account. A public read uses no publication credential. */
