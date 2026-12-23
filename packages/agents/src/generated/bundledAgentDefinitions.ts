@@ -658,9 +658,12 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
   "id": "claude",
   "modelConfig": {
     "allowedModes": [
+      "claude-fable-5-2",
       "claude-fable-5-1",
+      "claude-opus-5-6",
       "claude-opus-5-5",
       "claude-opus-5",
+      "claude-sonnet-5-6",
       "claude-sonnet-5-5",
       "claude-sonnet-5",
       "claude-fable-5",
@@ -795,7 +798,59 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "staticModels": [
       {
         "contextWindowTokens": 1000000,
-        "description": "Latest Claude model for demanding reasoning and long-running agentic work.",
+        "id": "claude-fable-5-2",
+        "modelOptions": [
+          {
+            "currentValue": "medium",
+            "id": "reasoning_effort",
+            "name": "Thinking",
+            "options": [
+              {
+                "name": "Low",
+                "value": "low"
+              },
+              {
+                "name": "Medium",
+                "value": "medium"
+              },
+              {
+                "name": "High",
+                "value": "high"
+              },
+              {
+                "name": "XHigh",
+                "value": "xhigh"
+              },
+              {
+                "name": "Max",
+                "value": "max"
+              }
+            ],
+            "type": "select"
+          },
+          {
+            "currentValue": "false",
+            "description": "Maximum coding effort. Forces XHigh Thinking effort while enabled.",
+            "id": "ultracode",
+            "name": "Ultracode",
+            "overridesWhenOn": {
+              "forcedValue": "xhigh",
+              "optionIds": [
+                "reasoning_effort"
+              ]
+            },
+            "type": "boolean"
+          }
+        ],
+        "name": "Fable 5.2",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-fable-5-2"
+        }
+      },
+      {
+        "contextWindowTokens": 1000000,
+        "description": "Claude model for demanding reasoning and long-running agentic work.",
         "id": "claude-fable-5-1",
         "modelOptions": [
           {
@@ -848,7 +903,59 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       },
       {
         "contextWindowTokens": 1000000,
-        "description": "Latest Opus model for long-running agentic coding and knowledge work.",
+        "id": "claude-opus-5-6",
+        "modelOptions": [
+          {
+            "currentValue": "medium",
+            "id": "reasoning_effort",
+            "name": "Thinking",
+            "options": [
+              {
+                "name": "Low",
+                "value": "low"
+              },
+              {
+                "name": "Medium",
+                "value": "medium"
+              },
+              {
+                "name": "High",
+                "value": "high"
+              },
+              {
+                "name": "XHigh",
+                "value": "xhigh"
+              },
+              {
+                "name": "Max",
+                "value": "max"
+              }
+            ],
+            "type": "select"
+          },
+          {
+            "currentValue": "false",
+            "description": "Maximum coding effort. Forces XHigh Thinking effort while enabled.",
+            "id": "ultracode",
+            "name": "Ultracode",
+            "overridesWhenOn": {
+              "forcedValue": "xhigh",
+              "optionIds": [
+                "reasoning_effort"
+              ]
+            },
+            "type": "boolean"
+          }
+        ],
+        "name": "Opus 5.6",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-opus-5-6"
+        }
+      },
+      {
+        "contextWindowTokens": 1000000,
+        "description": "Opus model for long-running agentic coding and knowledge work.",
         "id": "claude-opus-5-5",
         "modelOptions": [
           {
@@ -953,7 +1060,103 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         }
       },
       {
+        "contextWindowTokens": 1000000,
+        "id": "claude-sonnet-5-6",
+        "modelOptions": [
+          {
+            "currentValue": "medium",
+            "id": "reasoning_effort",
+            "name": "Thinking",
+            "options": [
+              {
+                "name": "Low",
+                "value": "low"
+              },
+              {
+                "name": "Medium",
+                "value": "medium"
+              },
+              {
+                "name": "High",
+                "value": "high"
+              },
+              {
+                "name": "XHigh",
+                "value": "xhigh"
+              },
+              {
+                "name": "Max",
+                "value": "max"
+              }
+            ],
+            "type": "select"
+          },
+          {
+            "currentValue": "false",
+            "description": "Maximum coding effort. Forces XHigh Thinking effort while enabled.",
+            "id": "ultracode",
+            "name": "Ultracode",
+            "overridesWhenOn": {
+              "forcedValue": "xhigh",
+              "optionIds": [
+                "reasoning_effort"
+              ]
+            },
+            "type": "boolean"
+          }
+        ],
+        "name": "Sonnet 5.6",
+        "upstreamRef": {
+          "vendor": "anthropic",
+          "vendorModelId": "claude-sonnet-5-6"
+        }
+      },
+      {
+        "contextWindowTokens": 1000000,
         "id": "claude-sonnet-5-5",
+        "modelOptions": [
+          {
+            "currentValue": "medium",
+            "id": "reasoning_effort",
+            "name": "Thinking",
+            "options": [
+              {
+                "name": "Low",
+                "value": "low"
+              },
+              {
+                "name": "Medium",
+                "value": "medium"
+              },
+              {
+                "name": "High",
+                "value": "high"
+              },
+              {
+                "name": "XHigh",
+                "value": "xhigh"
+              },
+              {
+                "name": "Max",
+                "value": "max"
+              }
+            ],
+            "type": "select"
+          },
+          {
+            "currentValue": "false",
+            "description": "Maximum coding effort. Forces XHigh Thinking effort while enabled.",
+            "id": "ultracode",
+            "name": "Ultracode",
+            "overridesWhenOn": {
+              "forcedValue": "xhigh",
+              "optionIds": [
+                "reasoning_effort"
+              ]
+            },
+            "type": "boolean"
+          }
+        ],
         "name": "Sonnet 5.5",
         "upstreamRef": {
           "vendor": "anthropic",
@@ -962,7 +1165,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       },
       {
         "contextWindowTokens": 1000000,
-        "description": "Latest balanced Claude model for coding, agentic work, editing, and analysis.",
+        "description": "Balanced Claude model for coding, agentic work, editing, and analysis.",
         "id": "claude-sonnet-5",
         "modelOptions": [
           {
@@ -1300,9 +1503,53 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         }
       },
       {
+        "contextWindowTokens": 1000000,
         "costTier": "low",
         "description": "Claude Haiku model for lighter tasks and lower-latency replies.",
         "id": "claude-haiku-5-5",
+        "modelOptions": [
+          {
+            "currentValue": "medium",
+            "id": "reasoning_effort",
+            "name": "Thinking",
+            "options": [
+              {
+                "name": "Low",
+                "value": "low"
+              },
+              {
+                "name": "Medium",
+                "value": "medium"
+              },
+              {
+                "name": "High",
+                "value": "high"
+              },
+              {
+                "name": "XHigh",
+                "value": "xhigh"
+              },
+              {
+                "name": "Max",
+                "value": "max"
+              }
+            ],
+            "type": "select"
+          },
+          {
+            "currentValue": "false",
+            "description": "Maximum coding effort. Forces XHigh Thinking effort while enabled.",
+            "id": "ultracode",
+            "name": "Ultracode",
+            "overridesWhenOn": {
+              "forcedValue": "xhigh",
+              "optionIds": [
+                "reasoning_effort"
+              ]
+            },
+            "type": "boolean"
+          }
+        ],
         "name": "Haiku 5.5",
         "upstreamRef": {
           "vendor": "anthropic",

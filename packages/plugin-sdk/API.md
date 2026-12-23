@@ -1592,6 +1592,7 @@
 | `./agents/runtime` | `createCloudTurnRuntime` | value | any |
 | `./agents/runtime` | `createExecutionRunHostBackendFromConversationRuntime` | value | daemon |
 | `./agents/runtime` | `createFiniteExecutionRunHostRuntime` | value | daemon |
+| `./agents/runtime` | `describeCloudInputCustodyUnknown` | value | daemon |
 | `./agents/runtime` | `estimateUsageModelCost` | value | daemon |
 | `./agents/runtime` | `extractShellCommand` | value | daemon |
 | `./agents/runtime` | `formatMcpToolWireNameV1` | value | daemon |
