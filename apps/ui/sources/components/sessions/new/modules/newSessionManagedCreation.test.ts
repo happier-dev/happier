@@ -7,6 +7,7 @@ import { SessionAgentSpawnPolicyV1Schema } from '@happier-dev/protocol/account/s
 
 
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { buildManualSessionCreationKey } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
 import { bindPresentUserActionConfirmation } from '@/sync/ops/actions/presentUserConfirmation';
 import { createDeferred, createRootLayoutFeaturesResponse } from '@/dev/testkit';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -766,7 +767,7 @@ describe('ordinary managed creation continuation', () => {
     });
     it('asks for the same Start again on the same computer after its first Start failed', async () => {
         const boundary = transport({ startsWhenAskedAgain: true, agentStartFailure: { code: 'outcome_unknown', machineId: 'guest', agentId: 'claude' } });
-        const agentStart: ManagedAcquireAgentStartV1 = { creationKey: 'manual:send-1', directory: { kind: 'path', path: '/work' },
+        const agentStart: ManagedAcquireAgentStartV1 = { creationKey: buildManualSessionCreationKey('send-1'), directory: { kind: 'path', path: '/work' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
         expect(await boundary.run({ agentStart })).toMatchObject({ kind: 'failed', code: 'outcome_unknown' });
         const retained = boundary.getAcquisition();
