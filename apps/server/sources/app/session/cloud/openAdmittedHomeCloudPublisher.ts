@@ -35,7 +35,8 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
     reportCleanupFailure(error: unknown): void;
 }>) {
     const { authority, prepared, metadata, signal } = params;
-    const { agent, descriptor, connectedAccounts, credentialSelection } = prepared;
+    const { agent, descriptor, connectedAccounts } = prepared;
+    let credentialSelection = prepared.credentialSelection;
     const { localId, identity } = agent;
     const contribution = { pluginId: identity.pluginId, localId };
     const occurrenceId = authority.sessionId + ':' + authority.publisherGeneration.toString();
@@ -49,6 +50,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
     const runAdmittedEffect = <T>(requester: HomeCloudRequester, effectSignal: AbortSignal, effect: () => T | Promise<T>): Promise<T> =>
         invocationServices.run(createAdmittedHomeCloudInvocation({
             agent, publisher: authority, credentialSelection, requester, occurrenceId,
+            onCredentialRenewed: (pin) => { credentialSelection = { ...credentialSelection, ...pin }; },
             signal: AbortSignal.any([signal, effectSignal]),
             logger: invocationServices.services.logger,
         }), effect);

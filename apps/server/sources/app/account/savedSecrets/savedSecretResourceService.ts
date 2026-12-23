@@ -1757,8 +1757,8 @@ async function readConsentedHostedWorkerSavedSecretInTx(
     const home = use.domainOwner === 'home_cloud_session' ? use : undefined;
     const custodianAccountId = home?.ownerAccountId ?? use.requesterAccountId;
     const { accountGrants, teamGrants, groupGrants } = authorizedSavedSecretRowSelect(custodianAccountId);
-    const row = await tx.savedSecretResource.findUnique({
-        where: { id: use.resourceId,
+    const readRow = (id: string) => tx.savedSecretResource.findUnique({
+        where: { id,
             ...(options?.ownerOnly || home ? { ownerAccountId: custodianAccountId } : {}) },
         select: {
             id: true,
@@ -1772,6 +1772,20 @@ async function readConsentedHostedWorkerSavedSecretInTx(
             groupGrants,
         },
     });
+    let row = await readRow(use.resourceId);
+    let expectedRevision = use.expectedRevision;
+    if (home?.ref && (!row || row.revision !== expectedRevision)) {
+        // A running Home Session retains its Connected Account, even when its owner renews the grant.
+        const renewed = await readOwnedHomeCloudCredentialSelectionInTx(tx, {
+            ownerAccountId: custodianAccountId, ref: home.ref,
+        });
+        if (!renewed) {
+            emitHostedWorkerSecretAudit(use, { outcome: 'cloud_credential_missing' });
+            return { ok: false, error: 'cloud_credential_missing' };
+        }
+        if (row?.id !== renewed.resourceId) row = await readRow(renewed.resourceId);
+        expectedRevision = renewed.revision;
+    }
     if (!row) {
         emitHostedWorkerSecretAudit(use, { outcome: 'resource_not_found' });
         return { ok: false, error: 'resource_not_found' };
@@ -1800,7 +1814,7 @@ async function readConsentedHostedWorkerSavedSecretInTx(
             return { ok: false, error: 'binding_not_found' };
         }
     }
-    if (row.revision !== use.expectedRevision) {
+    if (row.revision !== expectedRevision) {
         emitHostedWorkerSecretAudit(use, { outcome: 'resource_changed', ownerAccountId: row.ownerAccountId, revision: row.revision });
         return { ok: false, error: 'resource_changed' };
     }
@@ -1822,10 +1836,10 @@ async function readConsentedHostedWorkerSavedSecretInTx(
         actor: { kind: 'account', accountId: use.requesterAccountId },
         target: { kind: 'account', id: row.ownerAccountId },
         detail: { action: 'hosted_worker.secret_used', summary: {
-            resourceId: use.resourceId, service: use.service, purpose: use.purpose, jobId: use.jobId,
+            resourceId: row.id, service: use.service, purpose: use.purpose, jobId: use.jobId,
         } },
     });
-    emitHostedWorkerSecretAudit(use, { outcome: 'granted', ownerAccountId: row.ownerAccountId, revision: row.revision });
+    emitHostedWorkerSecretAudit({ ...use, resourceId: row.id }, { outcome: 'granted', ownerAccountId: row.ownerAccountId, revision: row.revision });
     if (admitted.value.v === 3) return {
         ok: true,
         value: { resourceId: row.id, ownerAccountId: row.ownerAccountId,

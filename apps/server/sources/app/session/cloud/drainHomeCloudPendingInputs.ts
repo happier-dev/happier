@@ -62,7 +62,8 @@ export async function drainHomeCloudPendingInputs(params: Readonly<{
         await publishPendingInputAdmissionSettlement({ actorUserId, sessionId, result }).catch(reportPublicationFailure);
         if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
         if (result.result.status === 'held' || result.result.status === 'rejected') continue;
-        const userMessageSeq = result.message?.seq;
+        // An explicit retry reuses the already settled original and its transcript position.
+        const userMessageSeq = result.message?.seq ?? (result.result.status === 'alreadyAccepted' ? claim.message.seq : null);
         if (turn.kind !== 'admit' || typeof userMessageSeq !== 'number') {
             throw new PluginError({ code: 'session_input_unauthorized', effectAttempted: false });
         }

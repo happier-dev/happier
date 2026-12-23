@@ -588,6 +588,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
     it.each([
         { name: 'reopens Cursor as a signed agent', branch: 'reopen' },
         { name: 'encrypted Cursor consent and reopen', branch: 'encrypted' },
+        { name: 'Cursor sends again after key and consent change', branch: 'renewed' },
         { name: 'leaves Cursor Turn uncancelled on 202', branch: 'cancel' },
         { name: 'starts Cursor via normal Home startup', branch: 'startup' },
         { name: 'publishes a typed Cursor refusal on the admitted Pending input', branch: 'refusal' },
@@ -597,7 +598,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'starts Cursor with owner Default', branch: 'default' },
         { name: 'files a Cursor Home Start into the chosen Section', branch: 'filed' },
     ] as const)('$name', async ({ branch }) => {
-        const rotated = branch === 'encrypted' ? await createRotatedE2eeAccount() : null;
+        const rotated = branch === 'encrypted' || branch === 'renewed' ? await createRotatedE2eeAccount() : null;
         const owner = rotated ? { id: rotated.accountId } : await db.account.create({ data: { encryptionMode: 'plain' } });
         const stamp = new Date();
         if (rotated) await db.account.update({ where: { id: owner.id }, data: { accountScopedWriteV2At: stamp } });
@@ -617,11 +618,13 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const agentPath = `/v1/agents/${vendorAgentId}`;
         const selectedEnvironment = 'saved-at-birth';
         const syntheticVendorCanary = 'cursor-owner-fake-boundary-key';
+        const rotatedVendorCanary = 'cursor-owner-rotated-boundary-key';
         const requesterCanary = 'cursor-requester-fake-boundary-key';
         const installedCanary = 'cursor-installed-fake-boundary-key';
         const vendorRequests: string[] = [];
         const usedOwnerCredential: boolean[] = [];
         const vendorSubmissions: Array<{ path: string; input: unknown }> = [];
+        const submissionsWithRotatedKey: boolean[] = [];
         const priorFetch = globalThis.fetch;
         const fetchVendor: typeof globalThis.fetch = async (input, init) => {
             const url = new URL(input instanceof Request ? input.url : input);
@@ -637,6 +640,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             }
             if (init?.method === 'POST' && (url.pathname === '/v1/agents' || url.pathname === agentPath + '/runs')) {
                 vendorSubmissions.push({ path: url.pathname, input: await new Response(init.body).json() });
+                submissionsWithRotatedKey.push(headers.get('authorization') === `Basic ${Buffer.from(`${rotatedVendorCanary}:`).toString('base64')}`);
                 if (branch === 'unknown' && vendorSubmissions.length === 2) throw new TypeError('Fixture lost the POST response');
                 const run = { id: `run-${vendorSubmissions.length}`, agentId: vendorAgentId, status: 'CREATING' };
                 return Response.json({ agent: { id: vendorAgentId }, run });
@@ -658,8 +662,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return new Response(readable, { headers: { 'content-type': 'text/event-stream' } });
             }
             if (stream) {
-                if (stream[1] === 'run-2' && branch !== 'encrypted') return new Response('', { headers: { 'content-type': 'text/event-stream' } });
-                const frame = JSON.stringify({ runId: stream[1], status: 'FINISHED', text: `reply from ${stream[1]} and ${syntheticVendorCanary}` });
+                if (stream[1] === 'run-2' && !rotated) return new Response('', { headers: { 'content-type': 'text/event-stream' } });
+                const canary = branch === 'renewed' && stream[1] === 'run-2' ? rotatedVendorCanary : syntheticVendorCanary;
+                const frame = JSON.stringify({ runId: stream[1], status: 'FINISHED', text: `reply from ${stream[1]} and ${canary}` });
                 return new Response(`event: result\ndata: ${frame}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
             }
             if (url.pathname === agentPath + '/usage') return Response.json({ runs: [] });
@@ -672,7 +677,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         try {
             let targetApp = app;
             let closePublisherHost: (() => Promise<void>) | undefined;
-            if (branch === 'encrypted' || branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal' || branch === 'unknown') {
+            if (rotated || branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal' || branch === 'unknown') {
                 const server = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
                 server.setSerializerCompiler(serializerCompiler);
                 server.setValidatorCompiler(validatorCompiler);
@@ -687,7 +692,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 });
                 registerExternalActionRoutes(targetApp, { dispatch: targetApp.forwardExternalActionToMachine });
                 registerSavedSecretResourceRoutes(targetApp);
-                if (branch === 'refusal' || branch === 'unknown') sessionPendingRoutes(targetApp);
+                if (branch === 'refusal' || branch === 'unknown' || branch === 'renewed') sessionPendingRoutes(targetApp);
                 await targetApp.ready();
             }
             const connectFixture = (accountId: string, apiKey: string) => expect(mutateQualifiedConnectedServiceCredential({
@@ -839,6 +844,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(replyFound, JSON.stringify({ vendorRequests, pending, turns, hostFailures, diagnosticCodes })).toBe(true);
                 }
                 expect(committed.some(content => content.includes(syntheticVendorCanary))).toBe(false);
+                expect(committed.some(content => content.includes(rotatedVendorCanary))).toBe(false);
             }, { timeout: 30_000 });
             await waitForReply('reply from run-1');
             await vi.waitFor(async () => {
@@ -850,6 +856,45 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(queued, 'The first accepted Turn must settle its Pending predecessor').toBe(0);
                 }
             }, { timeout: 30_000 });
+
+            if (branch === 'renewed' && encrypted && rotated) {
+                const replacement = await mutateQualifiedConnectedServiceCredential({
+                    accountId: owner.id, ref, expectedCredentialRevision: encrypted.credentialRevision,
+                    expectedConfigurationRevision: null,
+                    authenticationModeId: 'api-key', metadata: { kind: 'token' },
+                    content: sealQualifiedConnectedAccountContentEnvelope({
+                        kind: 'credential', accountMode: 'e2ee', material: { type: 'contentRoot', contentRoot: rotated.rotatedRoot },
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: stamp.getTime() }),
+                        randomBytes: tweetnacl.randomBytes, payload: { v: 1, values: { apiKey: rotatedVendorCanary } },
+                    }),
+                });
+                if (replacement.status !== 'written') throw new Error(`Fixture could not replace the key: ${replacement.status}`);
+                const pendingUrl = `/v2/sessions/${sessionId}/pending`;
+                const callsBeforeRefusal = vendorRequests.length;
+                const send = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'follow-up prompt' }, startHeaders, targetApp);
+                expect(send.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                const { localId } = send.json().execution.result;
+                await vi.waitFor(async () => {
+                    const pending = await targetApp.inject({ method: 'GET', url: pendingUrl, headers: startHeaders });
+                    expect(pending.json()).toMatchObject({ pending: [{ localId, deliveryStatus: {
+                        status: 'blocked', reason: 'provider_rejected_before_acceptance',
+                        runtimeIssueV1: { code: 'cloud_credential_missing' },
+                    } }] });
+                }, { timeout: 10_000 });
+                expect(vendorRequests).toHaveLength(callsBeforeRefusal);
+                const granted = await save({ t: 'plain', v: { ...storedContent.v, cloudSessionCredential: {
+                    credentialRevision: replacement.credentialRevision, values: { apiKey: rotatedVendorCanary },
+                } } }, randomUUID());
+                expect(granted.statusCode, granted.body).toBe(200);
+                expect(vendorSubmissions).toHaveLength(1);
+                const resend = await targetApp.inject({ method: 'PATCH', url: `${pendingUrl}/${localId}/action`,
+                    headers: startHeaders, payload: { requestedAction: { v: 1, kind: 'send_now' } } });
+                expect(resend.statusCode, resend.body).toBe(200);
+                await waitForReply('reply from run-2');
+                expect(submissionsWithRotatedKey).toEqual([false, true]);
+                await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
+                return;
+            }
 
             if (encrypted) {
                 expect(await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { encryptionMode: true } }))

@@ -17,6 +17,7 @@ export function createAdmittedHomeCloudInvocation(params: Readonly<{
     agent: ActivatedCloudAgent;
     publisher: HomeSessionPublisherAuthority;
     credentialSelection: Parameters<typeof mintHomeCloudSecretUseInTx>[1]['selection'];
+    onCredentialRenewed(pin: { resourceId: string; revision: number }): void;
     requester: HomeCloudInvocation['requester'];
     signal: AbortSignal;
     occurrenceId: string;
@@ -34,6 +35,10 @@ export function createAdmittedHomeCloudInvocation(params: Readonly<{
         }, { signal, transactionClass: 'home-cloud-session-credential' });
         if (!admitted.ok) throw new PluginError({ code: admitted.error, effectAttempted: false });
         if (!('ref' in admitted.value)) throw new PluginError({ code: 'cloud_credential_missing', effectAttempted: false });
+        const { resourceId, revision } = admitted.value;
+        if (resourceId !== credentialSelection.resourceId || revision !== credentialSelection.revision) {
+            params.onCredentialRenewed({ resourceId, revision });
+        }
         return bindHomeCloudCredentialMaterializer({
             service: agent.credentialService,
             runtime: agent.credential,
