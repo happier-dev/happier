@@ -14,7 +14,9 @@ describe('createClaudeNativeAgentSdkContext', () => {
       expect(request.allowSessionPersistence).toBe(true);
       expect(request.nativeChoices).toMatchObject({ requirementId: 'mcp-call', source: 'claude',
         choices: expect.arrayContaining([expect.objectContaining({ id: 'always_allow', scope: 'session' })]) });
-      return { requestId: 'mcp-session', kind: 'approval', status: 'approved', persistence: 'session' };
+      // Claude would run a remembered tool without asking Happier, so the Session answer stays here.
+      return { requestId: 'mcp-session', kind: 'approval', status: 'approved', persistence: 'session',
+        nativeChoice: { requirementId: 'mcp-call', choiceId: 'always_allow' } };
     };
     const context = {
       services: {

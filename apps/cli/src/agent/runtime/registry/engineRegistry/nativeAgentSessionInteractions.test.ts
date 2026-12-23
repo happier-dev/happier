@@ -314,9 +314,8 @@ describe('native Agent current-session interactions', () => {
         expect(consent).toMatchObject({ scope: 'localPersistent', response: { approved: true, allowedTools: ['mcp__docs.team__mutate'] },
             followUp: { actionId: 'mcp.servers.tools.set', input: { serverId: 'catalog-docs', tools: { mutate: 'allow' } } } });
         await fixture.respond({ id, nativeChoice: { requirementId: 'catalog-occurrence', choiceId: 'mcp_always_allow' } }, 'permission');
-        await expect(pending).resolves.toMatchObject({ behavior: 'allow', updatedPermissions: [{
-            type: 'addRules', rules: [{ toolName: 'mcp__docs.team__mutate' }], behavior: 'allow', destination: 'session',
-        }] });
+        // A rule inside Claude would keep running the tool after the catalog turns it Off or the Session enters Plan.
+        await expect(pending).resolves.toEqual({ behavior: 'allow', updatedInput: { page: 'draft' } });
     });
     it('applies only the durable ExitPlan mode offered through the real Claude producer and permission ingress', async () => {
         // Test-only composition of the real plugin producer with its host; no new runtime dependency.

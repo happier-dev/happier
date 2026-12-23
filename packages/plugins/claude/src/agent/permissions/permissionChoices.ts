@@ -31,8 +31,7 @@ export function buildClaudePermissionChoices(input: Readonly<{
     if (input.allowSessionPersistence !== false && isClaudeExternalMcpTool(toolName) && input.mcpTool) {
         const catalogChoice = createMcpCatalogPermissionChoiceV1({ mcpTool: input.mcpTool, existingChoices: choices,
             grant: { id: 'always_allow', label: 'Allow for this session', decision: 'approved', scope: 'session',
-                response: { approved: true, decision: 'approved', allowedTools: [toolName],
-                    updatedPermissions: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName }] }] } },
+                response: { approved: true, decision: 'approved', allowedTools: [toolName] } },
         });
         if (catalogChoice) choices.push(catalogChoice);
     }
@@ -45,11 +44,8 @@ export function buildClaudePermissionChoices(input: Readonly<{
     const addRule = (id: string, label: string, ruleContent?: string) => {
         const identifier = ruleContent ? `${toolName}(${ruleContent})` : toolName;
         choices.push({ id, label, decision: 'approved', scope: 'session', rulePreview: identifier,
-            response: { approved: true, decision: 'approved', allowedTools: [identifier],
-                updatedPermissions: [{
-                type: 'addRules', behavior: 'allow', destination: 'session',
-                rules: [{ toolName, ...(ruleContent ? { ruleContent } : {}) }],
-            }] } });
+            // The host repeats this answer. A rule inside Claude would run the tool without asking the host again.
+            response: { approved: true, decision: 'approved', allowedTools: [identifier] } });
     };
     if (input.allowSessionPersistence !== false && !edit && toolName && toolName !== 'ExitPlanMode' && toolName !== 'exit_plan_mode') {
         addRule('always_allow', `Allow ${toolName} for this session`);
