@@ -78,10 +78,10 @@ describe('shared Session action transport for a Session Agent requester', () => 
     expect(sessionReads().map(([, config]) => JSON.stringify(config?.headers ?? {})).join('\n')).not.toContain(installed.token);
   });
 
-  it('refuses another person without their own Account custody instead of using the installed Account', async () => {
+  it('refuses another person without their own Account custody, naming that cause, instead of using the installed Account', async () => {
     const result = await createDeps().sessionOpen({ sessionId, serverId: 'home' }, sessionAgentContext('grantee'));
 
-    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'requester_session_custody_unavailable' });
     expect(sessionReads()).toEqual([]);
   });
 });

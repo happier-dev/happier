@@ -104,11 +104,12 @@ export function createCliSessionActionTransport(
   }>,
 ): CliSessionActionTransport {
   // Another person's work runs only as their own admitted Account; the installed Account never stands in.
+  // Without their custody the refusal names that cause, as the Session's own lifecycle owner does.
   const credentialsForRequester = (context?: ActionExecutorContext) => {
     const requester = readRequesterAccountActionTransportContext(context?.externalActionExecutionAuthorization);
     if (requester) return { credentials: requester.credentials, code: 'not_authenticated' } as const;
     return resolveReceivedSessionRequester(context) === 'unavailable'
-      ? { credentials: null, code: 'target_unavailable' } as const
+      ? { credentials: null, code: 'requester_session_custody_unavailable' } as const
       : { credentials: params.credentials ?? null, code: 'not_authenticated' } as const;
   };
 
