@@ -1888,6 +1888,8 @@ model AccountChange {
     @@index([accountId, cursor])
     @@index([changedAt(sort: Asc), accountId, cursor])
     @@index([sessionId])
+    @@index([machineId])
+    @@index([artifactId])
 }
 
 model TerminalAuthRequest {

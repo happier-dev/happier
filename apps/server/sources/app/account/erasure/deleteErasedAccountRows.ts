@@ -37,10 +37,9 @@ type Stage = Readonly<{
 }>;
 
 /**
- * Rows deleted by one round of statements. Deleting an Artifact or a Machine
- * reads the Home's whole `AccountChange` table once per row (no index on those
- * references): about 30 ms at 350,000 rows, so 100 rows stay well inside the
- * transaction limit. A larger Home halves it, see below.
+ * Rows deleted by one round of statements. The slowest measured delete, a
+ * reference without an index in a Home with 350,000 changes, took 30 ms per row,
+ * so 100 rows stay well inside the transaction limit. A slower one halves it, see below.
  */
 const rowsPerRound = 100;
 

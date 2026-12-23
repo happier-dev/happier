@@ -31,8 +31,9 @@ beforeAll(async () => {
     await initEncrypt();
     await auth.init();
 
-    // The retained change history of the rest of the Home. Deleting one Artifact or
-    // Machine makes PostgreSQL look through all of it for rows that name it.
+    // Rows that are slow to delete, so that few of them exceed one transaction: without
+    // its index, deleting one Artifact reads the retained change history of the whole Home.
+    await db.$executeRaw`DROP INDEX "AccountChange_artifactId_idx"`;
     bystanderId = (await db.account.create({ data: { encryptionMode: "plain" } })).id;
     await db.$executeRaw`
         INSERT INTO "AccountChange" ("accountId", "kind", "entityId", "cursor", "changedAt")

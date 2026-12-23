@@ -26,14 +26,14 @@ afterAll(async () => {
     vi.unstubAllEnvs();
 });
 
-it("indexes the Session foreign key when retirement clears retained AccountChange pointers", async () => {
+it.each(["sessionId", "machineId", "artifactId"])("indexes the %s foreign key that a delete clears in every retained AccountChange", async column => {
     const [result] = await db.$queryRaw<Array<{ indexed: boolean }>>`
         SELECT EXISTS (
             SELECT 1
             FROM pg_index AS i
             JOIN pg_attribute AS a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
             WHERE i.indrelid = '"AccountChange"'::regclass
-              AND a.attname = 'sessionId'
+              AND a.attname = ${column}
               AND i.indisvalid
               AND i.indpred IS NULL
         ) AS indexed
