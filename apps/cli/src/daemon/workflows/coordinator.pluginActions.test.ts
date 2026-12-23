@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { createActionExecutor, signExternalActionApprovalInputV1, type ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -17,13 +18,18 @@ import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots'
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { buildWorkflowActionContext } from './daemonRuntime';
 import { createWorkflowCoordinator } from './coordinator';
+import { createWorkflowActionAdmissionReader } from './workflowActionAdmission';
+import { encodeBase64 } from '@/api/encryption';
+import { createDaemonApprovalExecutionOriginCurrentness } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { createDaemonExternalActionContributedApprovalReplay, createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
+import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { renderWorkflowSessionStepInput } from './sessionStepExecutor';
-import type { JsonValue } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema, TargetActionApprovalRequestV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunSummaryV1Schema,
+  sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
+  type JsonValue, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
-import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
-import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
@@ -238,12 +244,27 @@ describe('workflow contributed Action leaves', () => {
       revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'agent' as const, accountId } });
     const own = { source: saved('owner'), destination: literal('https://api.example.test/items'), value: 'unused' };
 
-    /** The owner set this Action not to ask, so only the rule about their Saved Secret stands between the Run and the send. */
+    const runId = '99999999-9999-4999-8999-999999999999';
+    /** Home admitted the shared Session's turn, which names the guest, to start this Run as the owner. */
+    const installation = tweetnacl.sign.keyPair();
+    const cause = { requestRef: 'turn', requester: { serverId: 'home', accountId: 'guest' }, persona: { serverId: 'home', sessionId: 'shared' }, origin: null };
+    const startedByTurn = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-start', binding: {
+      accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'home',
+      actionId: 'workflow.run.start', requestId: 'start', machineId: workspace.machineId, installationId: 'installation',
+      target: { kind: 'machine', machineId: workspace.machineId }, requestEnvelopeDigest: 'a'.repeat(43),
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'shared', starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'turn',
+        callerPermissionMode: 'default', requestId: 'start', actionRequestAttributionV1: cause },
+      sessionActionSource: { machineId: workspace.machineId, installationId: 'installation' } } });
+
+    /** Unless the owner left it at Ask, this Action doesn't ask, so only the rule about their Saved Secret stands between the Run and the send. */
     async function runStep(step: Readonly<{ source: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['source'];
-      destination: WorkflowActionFieldBindingV1; value: string; body?: WorkflowActionFieldBindingV1; headers?: WorkflowActionFieldBindingV1 }>) {
+      destination: WorkflowActionFieldBindingV1; value: string; body?: WorkflowActionFieldBindingV1; headers?: WorkflowActionFieldBindingV1 }>,
+    ask?: 'approve') {
+      vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, ...(ask ? {} : { approvalWaivedSurfaces: { [secretActionId]: ['agent'] } }) }));
       const sent: Array<Readonly<{ url: string; authorization?: string }>> = [];
       const refusals: unknown[] = [];
-      const runtimeRegistry = createExternalActionRuntime('global', machineServices.id, undefined, undefined, undefined, undefined, {
+      const runtimeRegistry = createExternalActionRuntime('global', machineServices.id, undefined, undefined,
+        () => ({ serverId: 'home', machineId: workspace.machineId }), undefined, {
         resolveHostBinding: createTargetActionHostBindingResolver(),
         createServices: () => {
           const services = createUnavailablePluginServices();
@@ -263,8 +284,8 @@ describe('workflow contributed Action leaves', () => {
             destination: step.destination, headers: step.headers ?? literal(headers), ...(step.body ? { body: step.body } : {}) } }] },
         context: { source: step.source, inputs: { value: step.value, headers },
           machineId: workspace.machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
-          origin: { kind: 'direct', originSessionId: 'shared', actionRequestAttributionV1: { requestRef: 'turn',
-            requester: { serverId: 'home', accountId: 'guest' }, persona: { serverId: 'home', sessionId: 'shared' }, origin: null } }, authorization },
+          origin: { kind: 'direct', originSessionId: 'shared', actionRequestAttributionV1: cause },
+          authorization: { ...authorization, externalActionExecutionAuthorization: startedByTurn } },
         admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
           readActionContract: async () => ({ inputSchema: httpAction.inputSchema!, outputSchema: httpAction.resultSchema! }) },
       });
@@ -272,23 +293,81 @@ describe('workflow contributed Action leaves', () => {
       const listDefinitions = () => [ActionDefinitionV1Schema.parse({ kindVersion: 1, id: secretActionId, title: 'Send', description: null,
         safety: 'danger', placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true }, inputHints: null,
         inputSchema: httpAction.inputSchema, outputSchema: httpAction.resultSchema })];
+      const acquireRuntimeRegistryLease = async () => ({ registry: runtimeRegistry, source: 'ephemeral' as const, durableRevision: -1, release: async () => {} });
+      let stored: TargetActionApprovalRequestV1 | null = null;
+      const invoke = createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease,
+        requestCurrentIntent: createTargetActionCurrentIntentAdapter({
+          create: async request => { stored = TargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify(request))); return { artifactId: 'ask' }; },
+          read: async () => stored }) });
       const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), listContributedActionDefinitions: listDefinitions,
         readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
         invokeContributedAction: async request => {
-          const attempt = await executeContributedAction({ runtimeRegistry, actionId: `${machineServices.id}/http/request`, input: request.input as JsonValue,
-            actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {}, approvalWaivedSurfaces: { [secretActionId]: ['agent'] } }),
-            context: { surface: 'agent' }, approvalContext: { ...request.context, runtimeAccountId: 'owner' } });
-          if (!attempt.matched) throw new Error('Expected the contributed Action');
-          if (!attempt.result.ok) refusals.push(attempt.result.errorCode);
-          return attempt.result;
+          const result = await invoke(request);
+          if (!result.ok) refusals.push(result.errorCode);
+          return result;
         } });
-      const coordinator = createWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(),
+      const acceptedSnapshot = accepted.snapshot;
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const coordinator = createWorkflowCoordinator({ store,
         resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async () => { throw new Error('No Session step'); },
-        action: { executor, buildContext: async params => buildWorkflowActionContext(params), observeRun: async () => { throw new Error('No child Run'); } } });
-      const { state } = await coordinator.run({ ...accepted.snapshot, runId: 'guest-run', originSessionId: 'shared' });
+        action: { executor, observeRun: async () => { throw new Error('No child Run'); }, buildContext: async params => ({
+          ...buildWorkflowActionContext(params), runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'home', defaultSessionId: 'shared',
+          signExternalActionApprovalInput: input => signExternalActionApprovalInputV1({ ...input,
+            authorizationToken: startedByTurn.token, privateKey: installation.secretKey }) }) } });
+      const { state } = await coordinator.run({ ...accepted.snapshot, runId, originSessionId: 'shared' });
+      const asked = stored;
+      const answer = asked && ask ? await answerAsGuest() : undefined;
       await runtimeRegistry.dispose();
-      return { state, sent, refusals };
+      return { state, sent, refusals, ...(ask ? { asked: asked?.requesterConfirmation?.requesterAccountId, answer } : {}) };
+
+      /** The guest's yes, replayed against the Run as Home stored it. */
+      async function answerAsGuest() {
+        const held = (await store.readInvocationBindingRow!(store.list().find(row => row.blockId === 'send')!.recordId))!;
+        const { id, sequence, parentRecordId, memberOrdinal, attempt } = held.index;
+        const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'owner', runId }, acceptedSnapshot }));
+        const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, purpose: 'invocation_progress', accountId: 'owner', runId, recordId: id, sequence, parentRecordId, memberOrdinal, attempt },
+          progress: WorkflowProgressEnvelopeV1Schema.parse(held.progress) }));
+        const keyCensus = { runId, ownerAccountId: 'owner', visibleTeamId: null, encryptionMode: 'plain', access: 'owner', dataEncryptionKey: null,
+          callerDataEncryptionKey: null, recipients: [], ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
+        const run = WorkflowRunSummaryV1Schema.parse({ id: runId, ownerAccountId: 'owner', visibleTeamId: null, sourceArtifactId: null,
+          origin: { kind: 'direct' }, state, revision: 1, machineId: workspace.machineId, workflowCustodyState: 'pending',
+          originDeliveryAckRevision: null, attentionRequired: true, invocationAttentionRequired: true, failureUnseen: false,
+          attentionSeenFailureAt: null, finishedAt: null, availability: { pause: false, resumeBoundary: true, restoreWorkspace: false,
+            cancel: true, inspectExecution: true, disabledReasons: [] },
+          createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
+        const currentness = createDaemonApprovalExecutionOriginCurrentness({ accountId: 'owner', machineId: workspace.machineId, serverId: 'home',
+          resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: workspace.machineId }),
+          resolveTarget: async () => ({ kind: 'machine', machineId: workspace.machineId }), isAccountCurrent: async () => true,
+          listAccountApiTokens: async () => { throw new Error('No API token'); }, externalActionMachinePublicKey: installation.publicKey,
+          readWorkflowActionAdmission: createWorkflowActionAdmissionReader({ nativeAccountId: 'owner',
+            resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+            storage: { execute: async operation => {
+              if (operation.operation === 'get') return { run, keyCensus, acceptedEnvelope };
+              if (operation.operation === 'invocations.get' && operation.invocationId === id) return { invocation: { index: held.index, contentEnvelope } };
+              throw new Error(`Unexpected Run read ${operation.operation}`);
+            } } }) });
+        const replay = createDaemonExternalActionContributedApprovalReplay({ acquireRuntimeRegistryLease,
+          credentials: { token: 'owner-token', encryption: null },
+          readInstallationIdentity: () => ({ version: 1, installationId: 'installation', createdAt: 1,
+            publicKey: encodeBase64(installation.publicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url') }),
+          // The Run's retained sign-in is its own boundary; this Run and its executor are the same Account.
+          isApprovalExecutionOriginCurrent: args => currentness({ ...args, onWorkflowRequesterAdmitted: undefined }),
+          targetActionApprovals: { targetActionApprovalsGet: async () => stored,
+            targetActionApprovalsUpdate: async ({ request }) => { stored = TargetActionApprovalRequestV1Schema.parse(request); return { ok: true }; } } });
+        return await replay({ artifactId: 'ask', decision: 'approve', context: { surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner',
+          requesterApprovalDecision: { sessionId: 'shared', isCurrent: async () => true,
+            actor: { kind: 'accountUser', accountId: 'guest', relationship: 'sharedApprover' } } } });
+      }
     }
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it('asks the person who started it when the owner left the Action at Ask, and sends after their yes', async () => {
+      const run = await runStep(own, 'approve');
+      expect(run, JSON.stringify(run)).toMatchObject({ state: 'paused', asked: 'guest', refusals: [],
+        answer: { ok: true, result: { status: 'executed' } }, sent: [{ url: 'https://api.example.test/items', authorization: 'owner-key' }] });
+    });
 
     it.each([
       ['a Workflow the owner saved', own, 'https://api.example.test/items'],

@@ -222,6 +222,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
       };
       let admittedWorkflowRequester: AdmittedWorkflowApprovalRequester | undefined;
       let workflowAdmission: WorkflowApprovalReplayAdmission | undefined;
+      let workflowStepSecrets: Pick<ActionExecutorContext, 'admittedWorkflowStepSecrets'> = {};
       const currentness = await classifyApprovalExecutionOriginCurrentness({
         check: async reportStale => {
           preparedSource = await prepareRequesterSource(origin, signal);
@@ -236,6 +237,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             reportStale,
             onWorkflowRequesterAdmitted: requester => { admittedWorkflowRequester = requester; },
             onWorkflowStepAdmission: admission => { workflowAdmission = admission; },
+            onWorkflowStepSecrets: fact => { workflowStepSecrets = fact; },
             ...(signal ? { signal } : {}),
           })) return false;
           // Home verified the original switched leaf. Replay can now open its
@@ -409,6 +411,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
               hostReviewedChild?: ActionExecutorContext['hostReviewedChild'];
             } = { authority: origin.authority, runtimeAccountId: origin.accountId,
               ...workflowRequester?.context,
+              ...workflowStepSecrets,
               recordOperationCredentialUse,
               serverId: origin.serverId,
               serverIdentityId: origin.serverIdentityId,

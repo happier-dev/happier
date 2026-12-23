@@ -18,7 +18,6 @@ import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBloc
 import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
-import { SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { decideWorkflowMetricAlertObservation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { listWorkflowMetricSeriesSeasonalities } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
@@ -32,6 +31,7 @@ import { isSessionAttentionResponseActionId, matchesSessionAttentionTriggerTarge
 import { resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { withWorkflowStepAdmissionWitness, type WorkflowStepAdmissionWitness } from './workflowActionAdmission';
+import { readAuthoredActionLeaf, readWorkflowStepSecretsFact } from './workflowStepSecrets';
 import { resolveWorkflowCanvasDiscussionCreation } from './workflowCanvasDiscussionCreation';
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -85,7 +85,7 @@ import {
   type WorkflowJsonValue,
   type WorkflowValueResolutionRuntime,
 } from './input';
-import { findWorkflowStepById, walkWorkflowBlocks } from './workflowDefinitionTraversal';
+import { findWorkflowStepById } from './workflowDefinitionTraversal';
 import { projectWorkflowPaidWorkResult, WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES } from './paidWorkAction';
 import { WorkflowPaidWorkSourceOutputV1Schema, type WorkflowPaidWorkSourceV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
@@ -549,45 +549,6 @@ function childFrame(parent: Frame, overrides: Partial<Pick<Frame, 'item' | 'iter
         ? { iteration: parent.iteration }
         : {}),
   };
-}
-
-function readAuthoredActionLeaf(definition: WorkflowDefinitionV1, blockId: string): WorkflowActionLeafV1 | undefined {
-  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
-    if (block.kind === 'action' && block.id === blockId) return block;
-  }
-  return undefined;
-}
-
-/** Says that this plugin step's Saved Secrets and where they go were written into its Workflow, so whoever ran it chose neither. */
-function readWorkflowStepSecretsFact(context: ExecutionContext, blockId: string, input: WorkflowJsonValue,
-  target: Readonly<{ pluginId: string; localId: string }> | undefined): Pick<ActionExecutorContext, 'admittedWorkflowStepSecrets'> {
-  const { source } = context;
-  // Children keep no authorship here, and an inline Workflow is its starter's own request. Another person can't start
-  // an unapproved Project file or save a definition with a Saved Secret in it (`workflowChangesAccount`).
-  if (!target || context.sourceKey !== '$root' || source?.kind !== 'repo' && !(source && 'savedBy' in source && source.savedBy)) return {};
-  const sent = listStrings(input);
-  if (!sent.some(isSharedSavedSecretRef)) return {};
-  const written = listStrings(readAuthoredActionLeaf(context.authoredDefinition, blockId)?.input);
-  const writtenSites = new Set([null, ...written.map(readWebSite)]);
-  // A path or body may come from the Run or an earlier step; the scheme and host of every address may not.
-  if (sent.some(value => isSharedSavedSecretRef(value) ? !written.includes(value) : !writtenSites.has(readWebSite(value)))) return {};
-  return { admittedWorkflowStepSecrets: { actionId: formatQualifiedPluginActionId(target),
-    savedByAccountId: source.kind === 'repo' ? null : source.savedBy!.accountId } };
-}
-
-function isSharedSavedSecretRef(value: string): boolean {
-  return value.startsWith(SHARED_SAVED_SECRET_REF_V1_PREFIX);
-}
-
-/** The scheme and host a text addresses, or null when it isn't a web address. */
-function readWebSite(value: string): string | null {
-  const url = URL.canParse(value) ? new URL(value) : null;
-  return url?.host ? `${url.protocol}//${url.host}` : null;
-}
-
-function listStrings(value: unknown): readonly string[] {
-  if (typeof value === 'string') return [value];
-  return value !== null && typeof value === 'object' ? Object.values(value).flatMap(listStrings) : [];
 }
 
 /** Frozen sidecars own runtime selection/placement; authored fields retain lexical intent. */
@@ -3381,7 +3342,8 @@ async function executeActionBlock(
         ? { reviewEngineAdmissionReads: context.reviewEngineAdmissionReads() } : {}),
       ...(selected.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 } : {}),
       ...(actionSessionId === undefined ? {} : { defaultSessionId: actionSessionId }),
-      ...readWorkflowStepSecretsFact(context, leaf.id, input, target),
+      ...(target ? readWorkflowStepSecretsFact({ source: context.source, authoredDefinition: context.authoredDefinition,
+        path: { blockId: leaf.id, scope }, actionId: formatQualifiedPluginActionId(target), input }) : {}),
       ...(target ? { workflowActionApprovalHold: {
         actionRequestId,
         onRequested: (artifactId: string) => recordApprovalHold({ kind: 'approval_request_created', actionId: 'action.invoke', artifactId }),

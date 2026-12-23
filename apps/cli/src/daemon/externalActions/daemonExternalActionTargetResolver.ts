@@ -45,6 +45,7 @@ import { createCredentialedWorkflowActionAdmissionReader, createCredentialedWork
   projectWorkflowApprovalReplayAdmission, withWorkflowCanvasDiscussionReplay,
   type WorkflowApprovalReplayAdmission, type WorkflowCanvasDiscussionAdmission,
   type createWorkflowActionAdmissionReader } from '../workflows/workflowActionAdmission';
+import { readWorkflowStepSecretsFact } from '../workflows/workflowStepSecrets';
 import { readWorkflowActionInvocationEffect } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import type { WorkflowDiscussionModelReservationCustody } from '../workflows/recovery';
 import { createWorkflowRunStorageClient } from '../workflows/workflowRunStorageClient';
@@ -72,6 +73,8 @@ export type DaemonApprovalExecutionOriginCurrentness = (args: Readonly<{
   reportStale?: ReportApprovalOriginStale;
   onWorkflowRequesterAdmitted?: (requester: AdmittedWorkflowApprovalRequester) => void;
   onWorkflowStepAdmission?: (admission: WorkflowApprovalReplayAdmission) => void;
+  /** What the accepted Run says about its step's Saved Secrets, exactly as the step itself read it. */
+  onWorkflowStepSecrets?: (fact: ReturnType<typeof readWorkflowStepSecretsFact>) => void;
   onVerifiedCanvasDiscussionReplay?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedCanvasDiscussionReplay'];
   onVerifiedDaemonReplayHome?: (homeId: string) => void;
 }>) => Promise<boolean>;
@@ -161,7 +164,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
   now?: () => number;
 }>): DaemonApprovalExecutionOriginCurrentness {
   const now = input.now ?? Date.now;
-  return async ({ origin, request, actionInput, replayArtifactId, signal, reportStale, onWorkflowRequesterAdmitted, onWorkflowStepAdmission, onVerifiedDaemonReplayHome, onVerifiedCanvasDiscussionReplay }) => withApprovalActionTrace(request ? 'approval.request.decide' : origin.actionId,
+  return async ({ origin, request, actionInput, replayArtifactId, signal, reportStale, onWorkflowRequesterAdmitted, onWorkflowStepAdmission, onWorkflowStepSecrets, onVerifiedDaemonReplayHome, onVerifiedCanvasDiscussionReplay }) => withApprovalActionTrace(request ? 'approval.request.decide' : origin.actionId,
     () => timeApprovalPhase('approval.origin.currentness', async () => {
     const phase = <T>(name: string, read: () => T | Promise<T>): Promise<T> =>
       timeApprovalPhase(`approval.origin.${name}`, read);
@@ -192,7 +195,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       const matchesApprovedEffect = !recordsAnotherAsk
         && (recordedAsk?.success === true || sameStrictJsonValue(effect.input, approved.input));
       const requester = matchesApprovedEffect ? readAdmittedWorkflowApprovalRequester(origin, admission) : null;
-      return { admission, execution, requester, matchesApprovedEffect, recordsAnotherAsk };
+      return { admission, execution, path: invocation.progress.invocationPath, effect: approved, requester, matchesApprovedEffect, recordsAnotherAsk };
     };
     const bindCanvasDiscussionReplay = (resolved: NonNullable<Awaited<ReturnType<typeof readApprovedWorkflowInvocation>>>) => {
       const creation = resolved.execution.canvasDiscussionCreation;
@@ -218,6 +221,9 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       if (approved.recordsAnotherAsk || !bindCanvasDiscussionReplay(approved)) return false;
       if (!approved.matchesApprovedEffect) return true;
       carryApprovedAutomation(approved);
+      const { accepted } = approved.admission;
+      onWorkflowStepSecrets?.(readWorkflowStepSecretsFact({ source: accepted.source, authoredDefinition: accepted.authoredDefinition,
+        path: approved.path, ...approved.effect }));
       if (runCaller && origin.accountId && origin.machineId && origin.serverIdentityId
         && approved.admission.run.machineId === origin.machineId) {
         onWorkflowRequesterAdmitted?.({ serverId: origin.serverId, homeServerIdentityId: origin.serverIdentityId,

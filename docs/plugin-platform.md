@@ -3287,8 +3287,11 @@ of the owner's own saved Workflow, or of a Project file the owner approved, may 
 the Saved Secrets that Workflow itself names: the coordinator states them in
 `admittedWorkflowStepSecrets`. The scheme and host of every web address the step sends
 must be written in that step too, since the address decides who receives the secret; a
-path or body may come from a Run input or an earlier step. That doesn't cover an Action
-that declares `true`, a secret from a Run input, or a step in a nested child Workflow.
+path or body may come from a Run input or an earlier step. When the owner's settings
+make the Action ask, the guest who started the Run answers, and the approved run reads
+the same fact again from the accepted Run it reopens (`workflowStepSecrets.ts`), never
+from the stored Ask. That doesn't cover an Action that declares `true`, a secret from a
+Run input, or a step in a nested child Workflow.
 
 The rule stands between people; it does not restrict plugins. A plugin Action that
 only calls core Actions needs no declaration, because each core Action answers for
