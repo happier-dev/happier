@@ -357,6 +357,8 @@ export async function materializeCandidatePromotionSetwiseInTx(
             pluginId: input.resolved.contract.pluginId,
             collectionId: input.resolved.contract.collectionId,
             rowIds: input.rows.map(row => row.rowId),
+            // The target index is built from empty here; its summaries are written once, at finalization.
+            indexStateIds: [],
         }],
     };
     const beforeUsage = await capturePluginCollectionUsageInTx(usageInput);
@@ -474,9 +476,9 @@ export async function materializeCandidatePromotionSetwiseInTx(
                     contentEnvelope: row.contentEnvelope,
                     projections: row.projections,
                 })),
-                indexEntries: [...beforeUsage.indexEntries, ...indexEntries],
             }),
         }),
+        indexUsage: [],
     });
     return true;
 }

@@ -40,6 +40,7 @@ import {
     PluginCollectionQuotaCensusInconsistencyError,
     type PluginCollectionQuotaIncompatibility,
 } from "./quota";
+import { refreshPluginCollectionIndexUsageInTx } from './usageTotals';
 import { createPluginCollectionMutationQuotaInTx, type PluginCollectionQuotaRowWrite } from './mutationQuota';
 import { collectionRecipientEnvelopeStorageAdapter, endCollectionSharingInTx, publishCollectionSharingRowsChangedInTx, readCollectionSharingAudienceInTx } from './sharingStorage';
 
@@ -686,6 +687,26 @@ export async function resolveDerivedCollectionInTx(input: Readonly<{
 }
 
 /**
+ * A promoted Collection keeps only its new layout's index. Readers and writers
+ * select the current writer's contract, and promoting any other layout builds
+ * that index again, so earlier entries serve nobody and are never refreshed.
+ */
+export async function retireSupersededPluginCollectionIndexStatesInTx(input: Readonly<{
+    tx: Tx;
+    accountId: string;
+    contract: Pick<NormalizedPluginAccountCollectionContractV1, "pluginId" | "collectionId" | "contractDigest">;
+}>): Promise<void> {
+    await input.tx.pluginCollectionIndexState.deleteMany({
+        where: {
+            accountId: input.accountId,
+            pluginId: input.contract.pluginId,
+            collectionId: input.contract.collectionId,
+            contractDigest: { not: input.contract.contractDigest },
+        },
+    });
+}
+
+/**
  * Installs a target contract's derived state only inside the already fenced
  * Availability promotion transaction. The ordinary mutation writer and the
  * promotion path then share the exact same index/relationship derivation.
@@ -697,6 +718,7 @@ export async function preparePluginCollectionDerivedStateForPromotionInTx(input:
     contractId: string;
     contract: NormalizedPluginAccountCollectionContractV1;
 }>): Promise<ResolvedWritableCollection> {
+    await retireSupersededPluginCollectionIndexStatesInTx(input);
     if (input.contract.indexes.length > 0) {
         const indexIds = input.contract.indexes.map((index) => index.id);
         const scope = {
@@ -857,6 +879,8 @@ export async function finalizePluginCollectionDerivedStateForPromotionInTx(input
     if (finalizedCount !== states.length) {
         throw new PluginCollectionMutationOperationError("collection_index_not_ready");
     }
+    // Once for the whole promotion: its batches never touch these summaries.
+    await refreshPluginCollectionIndexUsageInTx({ tx: input.tx, accountId: input.accountId, indexStateIds: stateIds });
 }
 
 function conflictFor(input: Readonly<{

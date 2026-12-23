@@ -36,6 +36,7 @@ import {
     derivePluginCollectionRelationReplacement,
     finalizePluginCollectionDerivedStateForPromotionInTx,
     preparePluginCollectionDerivedStateForPromotionInTx,
+    retireSupersededPluginCollectionIndexStatesInTx,
     preparePluginCollectionRelationReplacementInTx,
     resolveDerivedCollectionInTx,
     retirePluginCollectionRelationsForSourceCollectionInTx,
@@ -1164,6 +1165,7 @@ async function adoptCompatibleSchemaContractIdentityInTx(input: Readonly<{
         });
         if (adoptedState.count !== 1) promotionNotReady();
     }
+    await retireSupersededPluginCollectionIndexStatesInTx({ tx: input.tx, accountId: input.accountId, contract: input.target.contract });
 
     try {
         await resolveDerivedCollectionInTx({

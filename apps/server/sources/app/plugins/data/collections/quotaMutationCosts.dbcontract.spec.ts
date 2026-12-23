@@ -508,7 +508,7 @@ describe("Collection mutation quota cost and accounting contract", () => {
         } finally { await fixture.close(); }
     });
 
-    it.each(["materializing", "compatible"] as const)("keeps retained index prefix facts exact through %s promotion and subsequent mutations", async variant => {
+    it.each(["materializing", "compatible"] as const)("keeps only the current index and its exact prefix facts through %s promotion and subsequent mutations", async variant => {
         const pluginId = `example.quota-promotion.${randomUUID()}`;
         const collection = { id: "tasks", schemaVersion: 1, rowIdField: "id",
             schema: { type: "object", properties: { id: { type: "string", maxLength: 256 },
@@ -543,9 +543,6 @@ describe("Collection mutation quota cost and accounting contract", () => {
         });
         const storedRow = () => db.pluginCollectionRow.findFirstOrThrow({ where: { accountId: account.id, rowId: "task-1" },
             select: { revision: true, contractDigest: true, contentEnvelope: true } });
-        const stateSnapshot = (id: string) => db.pluginCollectionIndexState.findUniqueOrThrow({ where: { id },
-            select: { id: true, contractId: true, contractDigest: true, quotaPrefixCounts: true,
-                entries: { orderBy: { rowId: "asc" }, select: { id: true, encodedSortKey: true, rowId: true, rowRevision: true } } } });
         try {
             for (const [manifest, ref, digest] of [[sourceManifest, source, "a"], [targetManifest, target, "b"]] as const) {
                 await db.accountPluginRelease.create({ data: { accountId: account.id, pluginId, version: manifest.version,
@@ -583,20 +580,14 @@ describe("Collection mutation quota cost and accounting contract", () => {
             const promoted = await storedRow();
             expect(promoted).toMatchObject({ contractDigest: target.contractDigest, revision: variant === "materializing" ? 2 : 1 });
             expect(states.find(state => state.contractDigest === target.contractDigest)?._count.entries).toBe(1);
-            let historical: Awaited<ReturnType<typeof stateSnapshot>> | undefined;
             if (variant === "materializing") {
-                expect(states).toHaveLength(2);
-                expect(states.find(state => state.contractDigest === source.contractDigest)).toMatchObject({ id: originalState.id, _count: { entries: 1 } });
-                historical = await stateSnapshot(originalState.id);
+                expect(states).toHaveLength(1);
             } else {
                 expect(states).toEqual([{ id: originalState.id, contractDigest: target.contractDigest, _count: { entries: 1 } }]);
                 expect(await db.account.findUniqueOrThrow({ where: { id: account.id },
                     select: { pluginCollectionRows: true, pluginCollectionEncodedBytes: true } })).toEqual(originalUsage);
             }
-            const assertFacts = async () => {
-                await assertPluginCollectionUsageTotalsMatchRows(account.id);
-                if (historical) expect(await stateSnapshot(originalState.id)).toEqual(historical);
-            };
+            const assertFacts = () => assertPluginCollectionUsageTotalsMatchRows(account.id);
             await assertFacts();
 
             // Fail only after a real prefix-summary write. Both the row and all

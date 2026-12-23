@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { expectPromotionKeepsOnlyTheCurrentIndex } from "./collectionLayoutChange.testkit";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Prisma } from "@prisma/client";
 import { buildPluginDomainAccountChangeEntityId, sealPluginCollectionPrivatePayloadV1, openPluginCollectionPrivatePayloadV1 } from "@happier-dev/protocol";
@@ -460,6 +461,8 @@ describe("plugin Collection candidate preparation", () => {
             () => db.account.deleteMany(),
         ]);
     });
+
+    it("keeps only the current layout's index and reads it once per promotion", expectPromotionKeepsOnlyTheCurrentIndex, 120_000);
 
     it("atomically adopts an optional-private target contract without rewriting live row content or revision", async () => {
         const [source] = await materialize(OPTIONAL_PRIVATE_SOURCE_MANIFEST);
