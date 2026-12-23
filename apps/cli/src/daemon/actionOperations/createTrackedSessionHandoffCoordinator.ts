@@ -621,7 +621,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       try {
         const settled = await hostInput.context.settleHandoffWorkspaceEndpoints({ kind: 'session_handoff_workspace_endpoints_v1',
           serverId: workspaceAccountServerId, sourceMachineId: source.sourceMachineId, sourceRootPath: sourceWorkspaceRootPath,
-          sessionRelativeCwd, sourceWorkspaceRefId: memberCapture.sourceWorkspaceRefId, targetMachineId,
+          sourceWorkspaceRefId: memberCapture.sourceWorkspaceRefId, targetMachineId,
           targetRootPath: memberCapture.targetRootPath, targetWorkspaceRefId: memberCapture.targetWorkspaceRefId });
         if (settled.sourceWorkspaceRefId !== memberCapture.sourceWorkspaceRefId
           || settled.targetWorkspaceRefId !== memberCapture.targetWorkspaceRefId) {

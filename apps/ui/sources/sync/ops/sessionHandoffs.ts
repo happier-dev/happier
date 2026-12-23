@@ -13,6 +13,7 @@ import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCod
 import { v4 as uuidv4 } from 'uuid';
 
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { storage } from '@/sync/domains/state/storage';
 import {
     readSessionTargetOwnerMetadataFromState,
@@ -125,10 +126,15 @@ async function requestCoordinator(options: StartSessionHandoffOptions): Promise<
                 machineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, payload, requestId,
                 serverId: normalizeId(options.serverId) || null,
                 ...(options.signal ? { signal: options.signal } : {}),
-                // A kept-synced copy into another person's Machine returns here once after its target
-                // capture; this App writes the pair to its own Account and the same operation continues.
-                onContinuation: async value => {
+                // Only an authored kept-synced copy returns here once after its target capture; this App
+                // writes the pair to its own Account and the same operation continues. A one-time copy
+                // or plain Handoff carries no continuation, so its ordinary issued-method retry is unchanged.
+                ...(options.workspaceAction?.kind === 'create_relationship' ? { onContinuation: async (value: unknown) => {
                     const handback = SessionHandoffWorkspaceEndpointsHandbackV1Schema.parse(value);
+                    // Write only the pair this App asked for: the Machine it called and the target it named.
+                    if (handback.sourceMachineId !== machineId || handback.targetMachineId !== payload.targetMachineId) {
+                        throw createRpcCallError({ error: 'The App settled a different workspace pair', errorCode: 'workspace_ref_not_ready' });
+                    }
                     const { createUiProjectAccountRowsClient } = await import('@/sync/api/projects/projectAccountRowsClient');
                     const { source, target } = await createUiProjectAccountRowsClient(account).commitHandoffWorkspaceEndpoints({
                         serverId: handback.serverId, sourceMachineId: handback.sourceMachineId, sourceRootPath: handback.sourceRootPath,
@@ -136,7 +142,7 @@ async function requestCoordinator(options: StartSessionHandoffOptions): Promise<
                         targetRootPath: handback.targetRootPath, targetWorkspaceRefId: handback.targetWorkspaceRefId,
                     }, options.signal);
                     return { sourceWorkspaceRefId: source.id, targetWorkspaceRefId: target.id } satisfies SessionHandoffWorkspaceEndpointsSettledV1;
-                },
+                } } : {}),
             });
         } finally { account.dispose(); }
     } catch (error) {

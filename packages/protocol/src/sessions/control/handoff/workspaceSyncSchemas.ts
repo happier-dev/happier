@@ -1598,7 +1598,6 @@ export const SessionHandoffWorkspaceEndpointsHandbackV1Schema = lazyZodSchema(()
   sourceMachineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
   /** Settled source Git root; the Session keeps its working directory relative to it. */
   sourceRootPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
-  sessionRelativeCwd: z.string().check(z.maxLength(MAX_PATH_LENGTH)),
   sourceWorkspaceRefId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_WORKSPACE_REF_ID_LENGTH)),
   targetMachineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
   targetRootPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
