@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { buildDeploymentFleetWorkflowDefinition, type DeploymentDomainReadItemV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import { buildDeploymentFleetWorkflowDefinition, canRemoveDeploymentFleetMemberV1, type DeploymentDomainReadItemV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import type { DeploymentReceiptDetailV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
@@ -52,8 +52,10 @@ export function DeploymentFleetSheet(props: DeploymentFleetSheetInput & CustomMo
         ? props.receipt.content.sourceIntent : undefined;
     const controllerMachineId = detail.environment.controllerMachineId;
     const busy = starting || workflow.pending;
+    const canRemoveMember = React.useMemo(() => canRemoveDeploymentFleetMemberV1(runtimeLink.members), [runtimeLink.members]);
     const ready = Boolean(controllerMachineId) && (change.kind === 'remove'
-        || Boolean(destination && (!runtimeLink.activeDeploymentId || sourceIntent)));
+        ? canRemoveMember
+        : Boolean(destination && (!runtimeLink.activeDeploymentId || sourceIntent)));
     const name = (id: string) => { const machine = machines.find(row => row.id === id);
         return machine ? getMachineDisplayName(machine, machines) : id; };
     const confirm = async () => {
@@ -108,9 +110,9 @@ export function DeploymentFleetSheet(props: DeploymentFleetSheetInput & CustomMo
                     draft={{ serverId: lifetime.scope.serverId, accountId: lifetime.scope.accountId, value: ingress, onChange: setIngress }} /> : null}
                 {runtimeLink.members.map(member => <Item key={member.machineId}
                     testID={`project-deployments.fleet.remove.${member.machineId}`} title={name(member.machineId)}
-                    subtitle={t(runtimeLink.members.length < 2 ? 'projects.deployments.settingsSections.fleet.lastServer'
+                    subtitle={t(!canRemoveMember ? 'projects.deployments.settingsSections.fleet.lastServer'
                         : 'projects.deployments.settingsSections.fleet.remove')}
-                    disabled={busy || runtimeLink.members.length < 2}
+                    disabled={busy || !canRemoveMember}
                     onPress={() => setChange({ kind: 'remove', machineId: member.machineId })} />)}
             </ItemGroup>
             {change.kind === 'remove' ? <SurfaceStateCard size="line" kind="warning"
