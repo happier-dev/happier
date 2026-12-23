@@ -13,14 +13,14 @@ import { createTempFixture } from '../../stack/scripts/testkit/core/temp_fixture
 import { bundledPluginManifestAssetRelativePath } from '../../cli/scripts/build-owned/bundledPlugins/manifestAssetPath.mjs';
 import { renderIndexedBundledDeclaration } from '../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 
-async function writeCliAccountDeclaration(repoRoot, directory) {
+async function writeCliAccountDeclaration(repoRoot, directory, exportName = 'activateAccount') {
   const declarationPath = join(repoRoot, 'apps/cli', bundledPluginManifestAssetRelativePath(directory));
   const manifest = {
     schemaVersion: 2, id: `happier.${directory}`, version: '0.0.0', displayName: directory,
     runtime: { apiVersion: 1 }, contributes: { actions: [{
       id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe',
       inputSchema: { type: 'object' }, resultSchema: { type: 'object' },
-      execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+      execution: { target: 'account', account: { artifactId: 'account-runtime', exportName } },
     }] },
   };
   await mkdir(dirname(declarationPath), { recursive: true });
@@ -225,8 +225,12 @@ test('the Plugin UI compiler key ignores unrelated lockfile, install-marker and 
   await write('packages/plugin-sdk/package.json', JSON.stringify({ name: '@happier-dev/plugin-sdk' }));
   const protocolSubpaths = 'packages/protocol/src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts';
   await write(protocolSubpaths, 'export const hostSubpaths = [];');
+  const contributionCatalog = 'packages/protocol/src/plugins/contributions/catalog.ts';
+  await write('packages/protocol/package.json', JSON.stringify({ name: '@happier-dev/protocol',
+    exports: { './plugins/contributions/catalog': { 'happier-source': './src/plugins/contributions/catalog.ts' } } }));
+  await write(contributionCatalog, 'export const catalog = "v1";');
   await write('packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts.ts',
-    'export { tool } from "fixture-tool"; export { hostSubpaths } from "../../../../protocol/src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts";');
+    'export { catalog } from "@happier-dev/protocol/plugins/contributions/catalog"; export { tool } from "fixture-tool"; export { hostSubpaths } from "../../../../protocol/src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts";');
   await write('node_modules/fixture-tool/package.json', JSON.stringify({ name: 'fixture-tool', version: '1.0.0', main: 'index.js' }));
   await write('node_modules/fixture-tool/index.js', 'exports.tool = "v1";');
   await write('node_modules/esbuild/package.json', JSON.stringify({ name: 'esbuild', version: '0.0.1' }));
@@ -247,6 +251,8 @@ test('the Plugin UI compiler key ignores unrelated lockfile, install-marker and 
   assert.equal(await key(), baseline, 'unrelated install and host manifest edits keep the compiler key');
   await write(protocolSubpaths, 'export const hostSubpaths = ["@happier-dev/protocol/additional"];');
   assert.equal(await key(), baseline, 'Protocol external decisions are graph inputs, not part of the shared compiler key');
+  await write(contributionCatalog, 'export const catalog = "v2";');
+  assert.equal(await key(), baseline, 'the contribution catalog only selects artifacts, which each plugin keys itself');
   await write('node_modules/fixture-tool/index.js', 'exports.tool = "v2";');
   const toolChanged = await key();
   assert.notEqual(toolChanged, baseline, 'installed bytes the compiler imports are part of the key');
@@ -304,6 +310,13 @@ test('an unrelated lockfile edit reuses every Plugin UI, while a changed bundled
   const module = { exports: {} };
   runInNewContext(await readFile(join(distDir, artifact.entries[0].entry), 'utf8'), { module, exports: module.exports });
   assert.equal(module.exports.activateAccount(), 'lib-v2', 'a changed bundled package is never served from a stale bundle');
+  // The compiler key leaves out the catalog that turns a declaration into this selection.
+  await write('packages/plugins/beta/src/account.ts',
+    'export function activateAccount() { return "beta-ready"; } export function activateNext() { return "beta-next"; }');
+  await prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames });
+  await writeCliAccountDeclaration(repoRoot, 'beta', 'activateNext');
+  await prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames });
+  assert.deepEqual(outcomes.at(-1), { compiled: 1, reused: 1 }, 'a declaration that selects another export recompiles its plugin');
 });
 
 test('a Protocol host admission change recompiles its importer in either direction but host-only edits reuse it', async t => {

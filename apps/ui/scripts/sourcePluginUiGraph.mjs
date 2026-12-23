@@ -5,6 +5,8 @@ import { packageNameOfSpecifier, resolveWorkspaceSource } from '../../../package
 import { sourcePluginUiBuildOptions } from '../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs';
 import { listBundledPluginUiArtifactExports } from './generateBundledPluginUiArtifacts.mjs';
 
+const CONTRIBUTION_CATALOG = '@happier-dev/protocol/plugins/contributions/catalog';
+
 // Ask the source compiler's resolver for its file graph, rather than treating
 // every source file in an SDK dependency as an input of every plugin UI.
 // Installed packages stay external here; `installedImports` names each one with
@@ -53,6 +55,10 @@ export async function readSourcePluginUiGraph({ repoDir, compiler, pluginDirecto
           // Match the universal compiler before workspace source resolution:
           // the app supplies these modules when it evaluates the artifact.
           if (isHostExternal?.(path)) return { path, external: true };
+          // The catalog only selects which artifacts to compile, and each plugin
+          // keys that selection. Its source reaches almost all of Protocol, so
+          // keying it here recompiled every plugin after any Protocol edit.
+          if (compiler && !inventory && path === CONTRIBUTION_CATALOG) return { path, external: true };
           // Hosts are not inputs of portable plugin UI. This is the same
           // exclusion as the containing source-input inventory.
           const dependency = packages.get(packageNameOfSpecifier(path));
