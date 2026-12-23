@@ -4,7 +4,7 @@ import type { ActionExecuteResult, ActionId } from '@happier-dev/protocol';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { evaluateInputPredicate } from '@happier-dev/protocol/inputs/inputPredicates';
 import { UiContributedActionExecuteRequestV1Schema } from '@happier-dev/protocol/plugins/actions/clientInvocationV1';
-import { readActionPrincipalAccountId } from './actionPrincipalAccount';
+import { readActionPrincipalAccountId, readClientActionRequesterRefusal } from './actionPrincipalAccount';
 import { retainAdmittedClientActionParent } from './admittedClientActionChildren';
 import { randomUUID } from 'node:crypto';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -503,6 +503,8 @@ async function executeInAccountRuntime(params: Parameters<typeof executeAccountP
     const invocation = params.actionId === 'action.invoke' ? ActionInvokeInputSchema.safeParse(params.input) : undefined;
     const actionInput = invocation?.success ? invocation.data.input : params.input;
     if ((invocation === undefined || invocation.success) && evaluateInputPredicate(execution.agentInvokingUi.when, actionInput)) {
+      const requesterRefusal = readClientActionRequesterRefusal(origin);
+      if (requesterRefusal) return { matched: true, result: { ...requesterRefusal, effectAttempted: false } };
       const principalAccountId = readActionPrincipalAccountId(origin);
       const execute = params.host.executeInvokingUiAction;
       if (caller?.kind !== 'session' || !principalAccountId || !execute || selection?.kind !== 'available') {
