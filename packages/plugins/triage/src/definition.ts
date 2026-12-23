@@ -1,3 +1,4 @@
+import { REVIEW_START_ACTION_ID } from './actions/actionIdsReview.js';
 import { observeReviewStart } from './actions/observeReviewStart.js';
 import { TRIAGE_ACCOUNT_ACTIONS, TRIAGE_ACCOUNT_RESOURCES, TRIAGE_ACCOUNT_DEFINITION, type TriageAccountActionSchemas } from './accountDefinition.js';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from './accountExecution.js';
@@ -287,7 +288,7 @@ function createTriagePlugin(): TriagePlugin {
     },
     hooks: {
       'associate-pr-review': {
-        declaration: { on: 'action.execute.after', hostAccess: ['account-storage'] },
+        declaration: { on: 'action.execute.after', filters: { actionIds: [REVIEW_START_ACTION_ID] }, hostAccess: ['account-storage'] },
         handler: observeReviewStart,
       },
     },

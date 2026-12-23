@@ -796,6 +796,7 @@ export type ResolvedActivatedHookRegistration = Readonly<{
             cwdPrefix?: string;
             machineId?: string;
             eventNames?: readonly string[];
+            actionIds?: readonly string[];
             [key: string]: unknown;
         }>;
         executionKind: HookExecutionKindV1;

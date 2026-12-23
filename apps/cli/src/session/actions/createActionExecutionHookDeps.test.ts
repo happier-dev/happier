@@ -213,4 +213,49 @@ describe('createActionExecutionHookDeps', () => {
 
     expect(observedSurfaces).toEqual(['api', 'api']);
   });
+
+  it('skips payload cloning and hook dispatch when registered hooks filter on other actionIds', async () => {
+    const clones = vi.spyOn(plainData, 'clonePluginPlainData');
+    mocks.tryAcquireLease.mockReturnValue({
+      registry: {
+        hookHandlersByHookId: new Map([['action.execute.after', [{
+          registration: { definition: { filters: { actionIds: ['review.start'] } } },
+        }]]]),
+        contributes: {
+          activationTargets: [{
+            manifest: {
+              contributes: {
+                hooks: [{ on: 'action.execute.after', filters: { actionIds: ['review.start'] } }],
+              },
+            },
+          }],
+        },
+      },
+      release: mocks.release,
+    });
+    const deps = createActionExecutionHookDeps();
+    try {
+      await deps.observeActionExecution?.({
+        actionId: 'workflow.run.start',
+        input: { workflowId: 'plugin:happier.design/panel' },
+        context: { surface: 'cli' },
+        caller: { kind: 'host' },
+        result: { ok: true, result: { runId: 'run-1' } },
+      });
+      expect(clones).not.toHaveBeenCalled();
+      expect(mocks.observe).not.toHaveBeenCalled();
+
+      await deps.observeActionExecution?.({
+        actionId: 'review.start',
+        input: { source: { kind: 'pullRequest' } },
+        context: { surface: 'cli', machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner',
+          machineId: 'machine-1', installationId: 'installation-1', role: 'use', encryptionMode: 'plain' } },
+        caller: { kind: 'host' },
+        result: { ok: true, result: { reviewRound: { roundId: 'round-1' } } },
+      });
+      expect(mocks.observe).toHaveBeenCalledTimes(1);
+    } finally {
+      clones.mockRestore();
+    }
+  });
 });

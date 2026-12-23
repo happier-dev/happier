@@ -198,6 +198,7 @@ const PluginHookRegistrationFilterV1Schema = lazyZodSchema(() => z.strictObject(
   cwdPrefix: z.optional(z.string().check(z.trim(), z.minLength(1))),
   machineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   eventNames: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
+  actionIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
 }));
 
 /**
