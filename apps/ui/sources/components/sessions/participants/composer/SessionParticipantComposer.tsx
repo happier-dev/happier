@@ -251,7 +251,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         sections: PARTICIPANT_COMPOSER_PROJECTION_SECTIONS,
         machineId: participantMachineTarget?.machineId ?? null,
         serverId: participantServerId,
-        enabled: participantMachineTarget !== null,
+        // A hidden standalone input has no visible plugin controls or session attachments.
+        enabled: participantMachineTarget !== null && (!props.inputHidden || props.sessionId !== null),
     });
     const [composerInstanceId] = React.useState(randomUUID);
     const composerRef = React.useMemo<Extract<ComposerRefV1, { kind: 'participantMessage' | 'newSession' }>>(() => props.sessionId === null
