@@ -42,6 +42,23 @@ describe('log', () => {
     ]);
   });
 
+  it('writes one numeric level per line when the entry names its level', () => {
+    logger.level = 'info';
+    const lines: string[] = [];
+    const stream = (logger as unknown as { [symbols.streamSym]: DestinationStream })[symbols.streamSym];
+    vi.spyOn(stream, 'write').mockImplementation((message) => {
+      lines.push(String(message));
+    });
+
+    log({ module: 'socket', level: 'warn' }, 'Slow handler');
+    log({ module: 'api', level: 'loud' }, 'Unknown level');
+
+    // Log readers (pino-pretty, JSON collectors) read the last `level` key; an entry's own
+    // `level` field must not replace pino's numeric level.
+    expect(lines.map(line => (line.match(/"level":/g) ?? []).length)).toEqual([1, 1]);
+    expect(lines.map(line => JSON.parse(line).level)).toEqual([40, 30]);
+  });
+
   it('keeps info for entries without a recognised level', () => {
     logger.level = 'info';
     const records = captureOutput();

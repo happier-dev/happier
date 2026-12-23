@@ -91,7 +91,8 @@ export function createLoggingTransportTargets(env: NodeJS.ProcessEnv = process.e
         colorize: true,
         translateTime: 'HH:MM:ss.l',
         ignore: 'pid,hostname',
-        messageFormat: '{levelLabel} {msg} | [{time}]',
+        // pino-pretty already prints the level and readable time before the message.
+        messageFormat: '{msg} | [{time}]',
         errorLikeObjectKeys: ['err', 'error'],
         // Keep all request/diagnostic fields; pino-pretty still expands error stacks.
         singleLine: true,
@@ -292,16 +293,21 @@ const ENTRY_LEVELS = new Set([
   'trace',
 ]);
 
-/** Emits at the entry's own `level` field when it names a pino level, otherwise at info. */
+/**
+ * Emits at the entry's own `level` field when it names a pino level, otherwise at info.
+ * The field is consumed here so it never replaces pino's numeric `level` in the written line.
+ */
 export function log(src: any, ...args: any[]) {
+  if (!src || typeof src !== 'object' || !('level' in src)) {
+    logger.info(src, ...args);
+    return;
+  }
+  const { level: requested, ...fields } = src;
   const level =
-    src &&
-    typeof src === 'object' &&
-    typeof src.level === 'string' &&
-    ENTRY_LEVELS.has(src.level)
-      ? (src.level as 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace')
+    typeof requested === 'string' && ENTRY_LEVELS.has(requested)
+      ? (requested as 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace')
       : 'info';
-  logger[level](src, ...args);
+  logger[level](fields, ...args);
 }
 
 export function warn(src: any, ...args: any[]) {
