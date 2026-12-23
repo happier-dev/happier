@@ -487,7 +487,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   let machineRowsReturned = 0;
   let grantRowsReturned = 0;
   let machineRole: 'manage' | 'use' = options.machineGrantCount ? 'manage' : 'use';
-  const requests: Array<{ path: string; bearer: string | undefined; purpose: string | string[] | undefined; sessionActionAuthorized?: true }> = [];
+  const requests: Array<{ path: string; url: string; bearer: string | undefined; purpose: string | string[] | undefined; sessionActionAuthorized?: true }> = [];
   const pendingInputs: unknown[] = [];
   let sessionActionAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
   const hasSignedSessionActionAuthority = (request: FastifyRequest) => {
@@ -516,11 +516,13 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   };
   app.addHook('preHandler', async (request, reply) => {
     const signed = hasSignedSessionActionAuthority(request);
-    requests.push({ path: request.url, bearer: request.headers.authorization, purpose: request.headers['x-happier-request-purpose'],
+    // Record and match the route path; reads may add a query such as the profile projection.
+    const path = request.url.split('?', 1)[0]!;
+    requests.push({ path, url: request.url, bearer: request.headers.authorization, purpose: request.headers['x-happier-request-purpose'],
       ...(signed ? { sessionActionAuthorized: true as const } : {}) });
     if (request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER.toLowerCase()] && !signed)
       return reply.code(403).send({ error: 'access_denied' });
-    if (request.url === unavailablePath) return reply.code(503).send({ error: 'home_unavailable' });
+    if (path === unavailablePath) return reply.code(503).send({ error: 'home_unavailable' });
   });
   app.get('/v1/account/profile', async () => { await options.beforeProfileRead?.(); return { id: accountId }; });
   app.get('/v1/account/encryption', async () => ({ mode: accountMode, updatedAt: 1 }));
@@ -2853,7 +2855,7 @@ describe('requester Session lifecycle custody', () => {
       expect(JSON.stringify(result)).not.toContain('private transcript fixture detail');
       expect(host.requests.some(row => row.path === `/v2/sessions/${sessionId}` && row.sessionActionAuthorized)).toBe(true);
       expect(transcriptReads).toContainEqual(expect.objectContaining({
-        path: expect.stringMatching(new RegExp(`/v1/sessions/${sessionId}/messages\\?.*beforeSeq=8`)),
+        url: expect.stringMatching(new RegExp(`/v1/sessions/${sessionId}/messages\\?.*beforeSeq=8`)),
         bearer: `Bearer ${credentials.token}`,
       }));
     }
