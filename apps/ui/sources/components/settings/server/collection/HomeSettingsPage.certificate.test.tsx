@@ -92,6 +92,7 @@ const CARD = `${CERTIFICATE}.card`;
 beforeEach(async () => {
     await home.reset();
     routes.resetParams();
+    routes.spies.replace.mockClear();
     vi.mocked(modal.confirm!).mockReset().mockResolvedValue(true);
     device.bindings.clear();
     device.managedBinding = null;
@@ -150,7 +151,11 @@ describe('A saved Home’s certificate on this device', () => {
             .flatMap((node) => node.props.actions as Array<{ testID?: string; onSelect?: () => Promise<void> }>)
             .find((action) => action.testID === 'settings.homes.home.menu.remove');
         await act(async () => { await remove?.onSelect?.(); });
-        await vi.waitFor(() => expect(routes.spies.replace).toHaveBeenCalledWith(lands));
+        if (others) return vi.waitFor(() => expect(routes.spies.replace).toHaveBeenCalledWith(lands));
+        // The last Home takes the signed-in shell with it: the page that is left goes to Welcome, and nothing
+        // navigates (and so saves tabs) in the Account that was just forgotten.
+        await vi.waitFor(() => expect(screen.findAllByType('Redirect' as never).map(node => node.props.href)).toEqual([lands]));
+        expect(routes.spies.replace).not.toHaveBeenCalled();
     });
 
     it('keeps the certificate when the person does not confirm Remove', async () => {

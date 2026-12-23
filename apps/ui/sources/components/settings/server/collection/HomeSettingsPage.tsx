@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
-import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import { Redirect, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { HomeMark } from '@/components/homes/HomeMark';
@@ -55,6 +56,9 @@ export const HomeSettingsPage = React.memo(function HomeSettingsPage(props: Read
 
 const HomeSettingsPageMissing = React.memo(function HomeSettingsPageMissing() {
     const router = useRouter();
+    const inWorkspace = useDestinationInstanceKey() !== null;
+    // Without any Home left the signed-in shell is gone too, and the App starts at its Welcome.
+    if (!inWorkspace && listServerProfiles().length === 0) return <Redirect href="/" />;
     return (
         <ItemList>
             <EmptyState
@@ -107,10 +111,11 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
         if (id === 'switch-device') return controller.onSwitchServer(profile, 'device');
         if (id === 'rename') return controller.onRenameServer(profile);
         await controller.onRemoveServer(profile);
-        // This page is about a Home that is gone now. Without any Home left the App starts at its Welcome.
+        // This page is about a Home that is gone now. After the last one the shell closes and the missing page goes on
+        // to Welcome: navigating here would save tabs again for the Account that was just forgotten.
         const saved = listServerProfiles();
-        if (saved.some(({ id: savedId }) => savedId === profile.id)) return;
-        navigate(saved.length > 0 ? HOMES_COLLECTION_ROOT as Href : '/', 'HomeSettingsPage.removed', true);
+        if (saved.length === 0 || saved.some(({ id: savedId }) => savedId === profile.id)) return;
+        navigate(HOMES_COLLECTION_ROOT as Href, 'HomeSettingsPage.removed', true);
     }, [controller, navigate, profile]);
     const menuActions = React.useMemo((): PageHeaderMenuAction[] => menu.map((id) => ({
         id,
