@@ -1646,6 +1646,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 machine, agentIsolation: params.agentIsolation, ingress: { signal },
                 resolveRequesterIdentity: () => resolveIsolationIdentity(nativeSignal),
                 providerEnvironmentKeys,
+                sessionAccountId: (tracked.requesterWorkAttributionV1 ?? tracked.spawnOptions?.requesterWorkAttributionV1
+                  ?? tracked.scopedSessionRequester?.attribution)?.accountId ?? params.externalActionAccountId,
                 ...(runSnapshot.provider.preparation
                   ? { providerLaunch: { agentId: retainedAgent.agentId,
                       descriptor: providerNativeHome?.descriptor,

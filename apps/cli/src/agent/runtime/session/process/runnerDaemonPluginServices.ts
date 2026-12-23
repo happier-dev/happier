@@ -9,6 +9,8 @@ import { logger as hostLogger } from '@/ui/logger';
 import { providerBindingLaunchFailure } from '@/plugins/runtime/providerBindings/handoff';
 import type { RunnerAgentSessionRuntimeSource } from '@/agent/runtime/registry/engineRegistry/types';
 import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { readConnectedServiceMaterializedEnvKeysFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { parseExplicitSpawnEnvKeysFromProcessEnv } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
 import { createManagedProviderAuthorityError } from '@/daemon/agentRuntime/managedProviderAuthorityError';
 import type { ScmCommandRunner } from '@/scm/runtime';
 import { createRunnerDaemonScmCheckpointPhaseRunner, createRunnerDaemonScmCommandRunner } from './runnerDaemonScmCommand';
@@ -2815,6 +2817,15 @@ export async function prepareRunnerDaemonPluginServices(
         }));
         return Object.keys(linuxUserSessionEnvironment).length ? { linuxUserSessionEnvironment } : {};
     };
+    // Only a Run is asked whose values these are. What a connected account or Provider
+    // prepared for the Session is not the person's own value.
+    const readSessionEnvironmentKeys = (environment: Readonly<Record<string, string>> | undefined) => {
+        if (!input.executionRunCwd || !environment) return {};
+        const prepared = readConnectedServiceMaterializedEnvKeysFromEnv(scopedProcessEnv);
+        const sessionEnvironmentKeys = (parseExplicitSpawnEnvKeysFromProcessEnv(scopedProcessEnv) ?? [])
+            .filter(key => Object.hasOwn(environment, key) && !prepared.includes(key));
+        return sessionEnvironmentKeys.length ? { sessionEnvironmentKeys } : {};
+    };
     const exec = createStableRunnerPluginExecService({
         ...(input.processOwner ? { processOwner: input.processOwner } : {}),
         signal: input.signal,
@@ -2955,6 +2966,7 @@ export async function prepareRunnerDaemonPluginServices(
                     ...(systemToolResolutionId
                         ? { systemToolResolutionId }
                         : {}),
+                    ...readSessionEnvironmentKeys(environment),
                     request: {
                         executable: request.executable,
                         ...(request.args
@@ -3021,6 +3033,7 @@ export async function prepareRunnerDaemonPluginServices(
                 ...(options?.sessionMcpContext ? { sessionMcpContext: options.sessionMcpContext } : {}),
                 ...(options?.mcpLaunchMaterial ? { mcpLaunchMaterial: { ...options.mcpLaunchMaterial,
                     selectedMaterials: [...options.mcpLaunchMaterial.selectedMaterials] } } : {}),
+                ...readSessionEnvironmentKeys(tuple.env),
                 launch: { ...tuple, args: [...tuple.args],
                     ...(requiredFiles === undefined ? {} : { requiredFiles: [...requiredFiles] }),
                     ...(launchEnvironmentKeys === undefined ? {} : { launchEnvironmentKeys: [...launchEnvironmentKeys] }),

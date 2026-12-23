@@ -24,7 +24,10 @@ export type ExecutionRunNativeOperation = Readonly<{ signal: AbortSignal }> & (P
         & Readonly<{ memberIdentity?: undefined; materialTarget?: undefined }>));
 
 /** The launch facts Run Provider admission reads; `hostPolicyEnvKeys` is the composing Agent's declaration. */
-export type ExecutionRunLaunchInput = Pick<PluginExecSpawnRequest, 'env' | 'hostPolicyEnvKeys'>;
+export type ExecutionRunLaunchInput = Pick<PluginExecSpawnRequest, 'env' | 'hostPolicyEnvKeys'> & Readonly<{
+    /** Names in `env` that this Run's Session launch set for its person. */
+    sessionEnvironmentKeys?: readonly string[];
+}>;
 
 export type ExecutionRunNativeOperationOwner = {
     prepareNativeOperation(cwd: string, signal: AbortSignal, correlationId: string,
@@ -39,6 +42,8 @@ export function createExecutionRunNativeOperationOwner(input: Readonly<{
     ingress: RpcHandlerContext;
     resolveRequesterIdentity(): Promise<HostRequesterExecutionIdentity>;
     providerEnvironmentKeys?: readonly string[];
+    /** The person whose launch values this Run's Session holds. */
+    sessionAccountId?: string | null;
     providerLaunch?: Readonly<{
         agentId: CatalogAgentId;
         descriptor?: ConnectedServiceStateSharingDescriptor;
@@ -61,13 +66,23 @@ export function createExecutionRunNativeOperationOwner(input: Readonly<{
             // Key names belong to the Agent adapter; values and generated
             // config belong to this Run's already-admitted preparation.
             // Runtime-derived pointers may select only its declared paths.
+            let usesSessionValue = false;
             for (const key of input.providerEnvironmentKeys ?? []) {
                 const value = launch.env?.[key];
                 if (value === undefined || provider?.environment[key] !== undefined
                     || launch.hostPolicyEnvKeys?.includes(key)) continue;
+                if (!provider && launch.sessionEnvironmentKeys?.includes(key)) { usesSessionValue = true; continue; }
                 if (!provider || !declaredPaths.includes(value)) throw new PluginError({
                     code: 'credential_scope_denied', retryable: false,
                     message: 'Run Provider input has no matching host preparation' });
+            }
+            // A value the person set for their Session reaches only their own Runs.
+            if (usesSessionValue) {
+                const identity = resolveHostRequesterAgentExecutionIdentity(await input.resolveRequesterIdentity());
+                if (identity.kind !== 'isolated' || !input.sessionAccountId
+                    || identity.requester.accountId !== input.sessionAccountId) throw new PluginError({
+                    code: 'credential_scope_denied', retryable: false,
+                    message: "A Run cannot launch with another person's Session values" });
             }
             return pending ??= (async () => {
                 const cancelPreparation = () => lifetime.abort(signal.reason);

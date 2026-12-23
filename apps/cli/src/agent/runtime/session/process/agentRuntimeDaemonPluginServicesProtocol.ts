@@ -1317,6 +1317,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         linuxUserSessionEnvironment: z.optional(LinuxUserSessionEnvironmentSchema),
         sessionMcpContext: z.optional(SessionMcpLocalContextSchema),
         mcpLaunchMaterial: z.optional(McpLaunchMaterialSchema),
+        sessionEnvironmentKeys: z.optional(z.array(StringRecordKeySchema)),
         request: ExecSpawnRequestSchema,
     })),
     lazyZodSchema(() => z.strictObject({
@@ -1329,6 +1330,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         linuxUserSessionEnvironment: z.optional(LinuxUserSessionEnvironmentSchema),
         sessionMcpContext: z.optional(SessionMcpLocalContextSchema),
         mcpLaunchMaterial: z.optional(McpLaunchMaterialSchema),
+        sessionEnvironmentKeys: z.optional(z.array(StringRecordKeySchema)),
         launch: z.optional(z.strictObject({
             command: z.string().check(z.minLength(1)),
             args: z.array(z.string()),

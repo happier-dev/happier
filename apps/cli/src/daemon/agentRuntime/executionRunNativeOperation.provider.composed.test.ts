@@ -237,3 +237,47 @@ describe('Team OpenCode child Run Provider admission', () => {
     });
   });
 });
+
+describe.each([
+  { agentId: 'codex', key: 'OPENAI_API_KEY', args: ['app-server'] },
+  { agentId: 'kimi', key: 'KIMI_API_KEY', args: ['acp'] },
+])('$agentId Run with a key its Session set', ({ agentId, key, args }) => {
+  it.each([
+    { scenario: 'launches for the Session’s person', accountId: 'person', sessionAccountId: 'person', marked: true, placed: true },
+    { scenario: 'refuses another Account', accountId: 'someone-else', sessionAccountId: 'person', marked: true, placed: false },
+    { scenario: 'refuses when the Session names no person', accountId: 'person', sessionAccountId: undefined, marked: true, placed: false },
+    { scenario: 'refuses a value the Session did not set', accountId: 'person', sessionAccountId: 'person', marked: false, placed: false },
+  ])('$scenario', async ({ accountId, sessionAccountId, marked, placed }) => {
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [`happier.agent.${agentId}`] } });
+    const lifetime = new AbortController();
+    try {
+      await fixture.registry.activateContributionsOnDemand([{ pluginId: `happier.agent.${agentId}`, localId: agentId, family: 'agents' }]);
+      const adapter = readLeasedAgentProviderBindingAdapter({ lease: fixture.lease, agentId });
+      if (!adapter) throw new Error('Missing admitted Agent Provider contribution');
+      const owner = createExecutionRunNativeOperationOwner({ ingress: { signal: lifetime.signal },
+        agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+        resolveRequesterIdentity: async () => ({ kind: 'isolated', separationRequired: accountId !== 'person',
+          requester: { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' } }),
+        providerEnvironmentKeys: adapter.support.authIsolation.ownedEnvKeys, sessionAccountId,
+        machine: { readMemberFolderOwner: async () => { throw new Error('Unexpected member folder lookup'); },
+          prepareNativeOperation: async () => { throw new Error('Unexpected OS preparation'); } } });
+      const env = { [key]: 'selected' };
+      const prepared = owner.prepareNativeOperation(fixture.happyHomeDir, lifetime.signal, 'session-value-run',
+        { env, ...(marked ? { sessionEnvironmentKeys: [key] } : {}) });
+      if (!placed) {
+        await expect(prepared).rejects.toMatchObject({ code: 'credential_scope_denied' });
+        return;
+      }
+      const operation = await prepared;
+      if (!operation) throw new Error('Missing admitted Run native operation');
+      const launch = await authorizeResolvedProjectExecLaunchForHost({ agentIsolation: operation.agentIsolation,
+        launch: { command: '/installed/agent', args, cwd: fixture.happyHomeDir, env }, signal: operation.signal, assertCurrent() {} });
+      expect(launch.env[key]).toBe('selected');
+      launch.release?.();
+      await owner.disposeNativeOperation();
+    } finally {
+      lifetime.abort();
+      await fixture.dispose();
+    }
+  });
+});

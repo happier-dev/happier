@@ -23,6 +23,7 @@ import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContri
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns/acquireExecutionRunRuntimeSnapshot';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { isInstalledAccountExecutionRun, isUnnamedOwnerExecutionRun } from './requesterScope';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
@@ -107,10 +108,13 @@ it.each([
 });
 
 it.each([
-  { starter: 'requester B', other: true, expected: filtered },
-  { starter: 'requester A', other: false, expected: inherited },
-])('resolves the launch environment of a Session Run for $starter', async ({ other, expected }) => {
+  { starter: 'requester B', other: true, chosen: [], expected: filtered },
+  { starter: 'requester A', other: false, chosen: [], expected: inherited },
+  { starter: 'requester B with Session values', other: true, chosen: SAMPLE_NAMES, expected: filtered },
+  { starter: 'requester A with Session values', other: false, chosen: SAMPLE_NAMES, expected: inherited },
+])('resolves the launch environment of a Session Run for $starter', async ({ other, chosen, expected }) => {
   stubEnvironment();
+  vi.stubEnv(HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR, JSON.stringify(chosen));
   await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
     const requester = other ? { ...fixture.requesterWorkAttributionV1, accountId: 'account-b' } : fixture.requesterWorkAttributionV1;
     const { runId } = await fixture.start({ requesterWorkAttributionV1: requester });

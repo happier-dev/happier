@@ -3026,7 +3026,8 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
                             ? operation.launch?.cwd : operation.request.cwd,
                         operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
-                            ? operation.launch : operation.request);
+                            ? { ...operation.launch, sessionEnvironmentKeys: operation.sessionEnvironmentKeys }
+                            : { ...operation.request, sessionEnvironmentKeys: operation.sessionEnvironmentKeys });
                 const agentIsolation = nativeOperation?.agentIsolation ?? invocation.agentIsolation;
                 const prepareAgentNativeLaunch: HostAgentNativeLaunchPreparation | undefined = nativeLaunch
                     ? async (...args) => {
