@@ -19,6 +19,7 @@ import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationListResultV1S
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/actionSchemasV1';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startPluginHostedMcpLoopbackServer } from '../../../../apps/cli/src/mcp/hosted/startPluginHostedMcpLoopbackServer';
@@ -330,56 +331,76 @@ describe('Team setup F: every launcher captures Session defaults', () => {
     let requester: FixtureAccount;
     let outsider: FixtureAccount;
     let machine: FixtureMachine;
+    let shared: SharedMachine;
     const disposeMcpEndpoints: Array<() => Promise<void>> = [];
     let releaseProjectTurn: string;
+    /** Sample names set in the daemon environment. */
+    const sampleEnvironmentNames = ['EXAMPLE_HOST_VALUE', 'OPENAI_API_KEY'];
 
-    const context = () => ({ executionRunTargetMachineId: machine.target.machineId, externalActionTarget: {
-      kind: 'machine' as const, machineId: machine.target.machineId,
-      project: { machineId: machine.target.machineId, directory: machine.workspaceDir },
-    } });
-    const launch = () => ({ sessionId: null, intent: 'agent',
+    const context = () => contextFor(machine);
+    const launch = (cwd = machine.workspaceDir) => ({ sessionId: null, intent: 'agent',
       backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, permissionMode: 'default',
-      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', cwd: machine.workspaceDir });
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', cwd });
     const observe = (runId: string, localInputId: string) => custodian.executeAsPerson('execution.run.get', {
       sessionId: null, runId, waitForInputId: localInputId,
     }, context());
     const stop = (runId: string) => custodian.executeAsPerson('execution.run.stop', { sessionId: null, runId }, context());
+
+    type SharedMachine = Readonly<{ fixture: TeamSetupFFixture; native: typeof native; machine: FixtureMachine; custodian: FixtureAccount }>;
+    const contextFor = ({ target, workspaceDir }: FixtureMachine) => ({ executionRunTargetMachineId: target.machineId,
+      externalActionTarget: { kind: 'machine' as const, machineId: target.machineId,
+        project: { machineId: target.machineId, directory: workspaceDir } } });
+    const createNative = (testDir: string) => createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: sampleEnvironmentNames,
+      logFullStdin: true, scenario: 'daemon-runtime-continuity', runtimeContinuityReleaseFile: join(testDir, 'release-project-turn') });
+
+    /** One Machine, reached by its custodian and by the given Team members through a Can use grant. */
+    async function shareMachine(fixture: TeamSetupFFixture, native: SharedMachine['native'], custodian: FixtureAccount,
+      members: readonly FixtureAccount[]): Promise<SharedMachine> {
+      await appendFile(native.logPath, '');
+      expect((await fixture.claimHomeOwner(custodian)).result.status).toBe('claimed');
+      const accountIdOf = (account: FixtureAccount) => {
+        const accountId = readAccountIdFromToken(account.credentials.token);
+        if (!accountId) throw new Error('Expected authenticated Account identities');
+        return accountId;
+      };
+      const created = await custodian.executeAsPerson('teams.create', { v: 1,
+        name: 'Detached Run collaborators', initialOwnerAccountId: accountIdOf(custodian), requestKey: randomUUID() });
+      if (!created.ok) throw new Error(`Team creation refused: ${created.errorCode}`);
+      const { id: teamId } = TeamSummaryV1Schema.parse(created.result);
+      for (const member of members) {
+        expect(await custodian.executeAsPerson('teams.members.add', { v: 1, teamId,
+          accountId: accountIdOf(member), role: 'member', historyAccess: 'all_existing' })).toMatchObject({ ok: true });
+      }
+      const machine = await fixture.enrollDaemon(custodian, { env: { HAPPIER_CLAUDE_PATH: native.executablePath,
+        ...Object.fromEntries(sampleEnvironmentNames.map(name => [name, 'dummy-value'])) } });
+      await fixture.assertKnownGoodMachineControl(custodian, machine);
+      for (const member of members) {
+        expect(await custodian.executeAsPerson('machines.access.grant.set', {
+          ...machine.target, principal: { kind: 'account', accountId: accountIdOf(member) }, level: 'view',
+        })).toMatchObject({ ok: true, result: { kind: 'saved' } });
+        const readGrant = () => member.execute('machines.access.grants.list', { ...machine.target, includeAccessClass: true });
+        const access = await readGrant();
+        if (access.ok && MachineAccessGrantsListResponseV1Schema.parse(access.result).access?.accessState === 'key_pending') {
+          expect(await custodian.executeAsPerson('machines.access.prepareKeys', machine.target))
+            .toMatchObject({ ok: true, result: { kind: 'prepared' } });
+        }
+        expect(await readGrant()).toMatchObject({ ok: true, result: { access: { accessState: 'ready', effectiveAccessClass: 'full' } } });
+      }
+      return { fixture, native, machine, custodian };
+    }
 
     beforeAll(async () => {
       const testDir = await mkdtemp(join(tmpdir(), 'detached-project-mcp-'));
       detachedFixture = await startTeamSetupFFixture({ testDir, dbProvider: 'sqlite', observeActionRequests: true,
         captureResponseBody: request => request.path === mintPath, personActionSurface: 'coreAction' });
       releaseProjectTurn = join(testDir, 'release-project-turn');
-      native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: true,
-        scenario: 'daemon-runtime-continuity', runtimeContinuityReleaseFile: releaseProjectTurn });
-      await appendFile(native.logPath, '');
-      const [machineOwner, signedRequester, unrelatedAccount] = await Promise.all([
-        detachedFixture.createAccount('mcp-machine-custodian'), detachedFixture.createAccount('mcp-project-requester'), detachedFixture.createAccount('mcp-outsider'),
+      native = await createNative(testDir);
+      [custodian, requester, outsider] = await Promise.all([
+        detachedFixture.createAccount('mcp-machine-custodian'), detachedFixture.createAccount('mcp-project-requester'),
+        detachedFixture.createAccount('mcp-outsider'),
       ]);
-      custodian = machineOwner;
-      requester = signedRequester;
-      outsider = unrelatedAccount;
-      expect((await detachedFixture.claimHomeOwner(custodian)).result.status).toBe('claimed');
-      const custodianId = readAccountIdFromToken(custodian.credentials.token);
-      const requesterId = readAccountIdFromToken(requester.credentials.token);
-      if (!custodianId || !requesterId) throw new Error('Expected authenticated Account identities');
-      const created = await custodian.executeAsPerson('teams.create', { v: 1,
-        name: 'Detached Run collaborators', initialOwnerAccountId: custodianId, requestKey: randomUUID() });
-      if (!created.ok) throw new Error(`Team creation refused: ${created.errorCode}`);
-      const { id: teamId } = TeamSummaryV1Schema.parse(created.result);
-      expect(await custodian.executeAsPerson('teams.members.add', { v: 1, teamId,
-        accountId: requesterId, role: 'member', historyAccess: 'all_existing' })).toMatchObject({ ok: true });
-      machine = await detachedFixture.enrollDaemon(custodian, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
-      await detachedFixture.assertKnownGoodMachineControl(custodian, machine);
-      expect(await custodian.executeAsPerson('machines.access.grant.set', {
-        ...machine.target, principal: { kind: 'account', accountId: requesterId }, level: 'view',
-      })).toMatchObject({ ok: true, result: { kind: 'saved' } });
-      const readGrant = () => requester.execute('machines.access.grants.list', { ...machine.target, includeAccessClass: true });
-      const access = await readGrant();
-      if (access.ok && MachineAccessGrantsListResponseV1Schema.parse(access.result).access?.accessState === 'key_pending') {
-        await custodian.executeAsPerson('machines.access.prepareKeys', machine.target);
-      }
-      expect(await readGrant()).toMatchObject({ ok: true, result: { access: { accessState: 'ready', effectiveAccessClass: 'full' } } });
+      shared = await shareMachine(detachedFixture, native, custodian, [requester]);
+      machine = shared.machine;
     }, 0);
 
     afterAll(async () => {
@@ -387,21 +408,23 @@ describe('Team setup F: every launcher captures Session defaults', () => {
       finally { await Promise.all(disposeMcpEndpoints.map(dispose => dispose())); }
     }, 0);
 
-    async function runNativeControl(account: FixtureAccount) {
+    async function runNativeControl(account: FixtureAccount, on: SharedMachine = shared) {
+      const context = () => contextFor(on.machine);
       const controlInput = randomUUID();
-      const previousRequestId = detachedFixture.requestProxy?.entries().at(-1)?.id ?? 0;
-      const control = await account.executeAsPerson('execution.run.start', { ...launch(), connectedServices: 'native',
+      const earlierEvents = (await readFakeClaudeLogEvents(on.native.logPath)).length;
+      const previousRequestId = on.fixture.requestProxy?.entries().at(-1)?.id ?? 0;
+      const control = await account.executeAsPerson('execution.run.start', { ...launch(on.machine.workspaceDir), connectedServices: 'native',
         capabilitySelection: { mcp: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] } },
         instructions: 'Reply ready.', localInputId: controlInput }, context());
       if (!control.ok) {
         throw new Error(`Ordinary detached Run refused: ${control.errorCode} (${control.failureCause?.phase ?? 'phase unavailable'})`);
       }
-      if (account !== custodian) {
-        const mint = detachedFixture.requestProxy?.entries().find(request => request.id > previousRequestId && request.path === mintPath);
+      if (account !== on.custodian) {
+        const mint = on.fixture.requestProxy?.entries().find(request => request.id > previousRequestId && request.path === mintPath);
         const signed = mint?.responseBody?.text && ExternalActionExecutionAuthorizationV1Schema.safeParse(JSON.parse(mint.responseBody.text));
         const binding = signed && signed.success ? signed.data.binding : null;
         expect(binding && { accountId: binding.accountId, custodianAccountId: binding.custodianAccountId }).toEqual({
-          accountId: readAccountIdFromToken(account.credentials.token), custodianAccountId: readAccountIdFromToken(custodian.credentials.token),
+          accountId: readAccountIdFromToken(account.credentials.token), custodianAccountId: readAccountIdFromToken(on.custodian.credentials.token),
         });
       }
       const controlId = ExecutionRunStartResponseSchema.parse(control.result).runId;
@@ -418,8 +441,19 @@ describe('Team setup F: every launcher captures Session defaults', () => {
         }
         expect(turn).toMatchObject({ state: 'completed', inputIds: [controlInput],
           result: { kind: 'text', value: expect.stringContaining('FAKE_CLAUDE_OK_') } });
-        if (account !== custodian) {
-          expect(await custodian.executeAsPerson('execution.run.get', { sessionId: null, runId: controlId }, context()))
+        const launches = (await readFakeClaudeLogEvents(on.native.logPath)).slice(earlierEvents)
+          .filter(event => event.type === 'invocation' && event.mode === 'sdk');
+        expect(launches.length).toBeGreaterThan(0);
+        for (const { environmentAttestation } of launches) {
+          if (!isRecord(environmentAttestation)) throw new Error('The native Agent recorded no environment names');
+          // Compare names, not values.
+          expect(sampleEnvironmentNames.filter(name => {
+            const observed = environmentAttestation[name];
+            return isRecord(observed) && observed.present === true;
+          })).toEqual(account === on.custodian ? sampleEnvironmentNames : []);
+        }
+        if (account !== on.custodian) {
+          expect(await on.custodian.executeAsPerson('execution.run.get', { sessionId: null, runId: controlId }, context()))
             .toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
         }
       } finally { await account.executeAsPerson('execution.run.stop', { sessionId: null, runId: controlId }, context()); }
@@ -429,10 +463,33 @@ describe('Team setup F: every launcher captures Session defaults', () => {
       await runNativeControl(custodian);
     });
 
-    it('retains the unrelated Machine’s signed requester through detached native delivery (Core F3, U3 and U4)', async () => {
+    it('needs an enrolled requester’s own Machine for a detached Run (Core F3, U3 and U4)', async () => {
       expect(await outsider.executeAsPerson('execution.run.start', { ...launch(), instructions: 'Reply ready.' }, context()))
         .toMatchObject({ ok: false });
-      await runNativeControl(requester);
+      // An enrolled encrypted requester's detached Run needs one of their own Machines.
+      expect(await requester.executeAsPerson('execution.run.start', { ...launch(), instructions: 'Reply ready.' }, context()))
+        .toMatchObject({ ok: false, errorCode: PQ_ACCOUNT_FOREIGN_MACHINE });
+    });
+
+    describe('on a Home with Plain Accounts', () => {
+      let plain: SharedMachine;
+      let plainRequester: FixtureAccount;
+      let plainFixture: TeamSetupFFixture | undefined;
+
+      beforeAll(async () => {
+        const testDir = await mkdtemp(join(tmpdir(), 'detached-plain-'));
+        plainFixture = await startTeamSetupFFixture({ testDir, dbProvider: 'sqlite', observeActionRequests: true,
+          captureResponseBody: request => request.path === mintPath, personActionSurface: 'coreAction',
+          serverEnv: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } });
+        const owner = await plainFixture.createAccount('plain-custodian', { encryptionMode: 'plain' });
+        plainRequester = await plainFixture.createAccount('plain-requester', { encryptionMode: 'plain' });
+        plain = await shareMachine(plainFixture, await createNative(testDir), owner, [plainRequester]);
+      }, 0);
+      afterAll(async () => { await plainFixture?.stop(); }, 0);
+
+      it('completes a detached Run for a Plain requester on a shared Machine', async () => {
+        await runNativeControl(plainRequester, plain);
+      });
     });
 
     async function configureProjectMcp(account: FixtureAccount, names: readonly string[]) {
