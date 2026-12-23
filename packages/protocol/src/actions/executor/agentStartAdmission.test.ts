@@ -4,6 +4,7 @@ import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botT
 import { SessionModelSelectionSchema } from '../../providers/selection/v2.js';
 import { ProviderBoundModelRefSchema } from '../../providers/selection/v1.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
+import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { ExecutionRunStartRequestSchema } from '../../execution/runs/startRequest.js';
 import type { AgentStartContextV1 } from '../../account/settings/admitAgentStartV1.js';
 import { markSessionListQueryResultV1 } from '../../sessions/awareness/action.js';
@@ -19,6 +20,7 @@ import { refuseExecutionRunStartOutsideCallerModelsV1 } from './executionRuns.js
 
 const nativeTarget = { kind: 'agent' as const, identity: { pluginId: 'native.agent', localId: 'agent' } };
 const roleTarget = { kind: 'agent' as const, identity: { pluginId: 'role.agent', localId: 'agent' } };
+const callerTarget = { kind: 'agent' as const, identity: { pluginId: 'caller.agent', localId: 'agent' } };
 
 describe('canonical Action agent-start adapter', () => {
   it.each(['ensure_or_start', 'template'] as const)('admits the nested %s creation through the native start policy', kind => {
@@ -46,6 +48,47 @@ describe('canonical Action agent-start adapter', () => {
       expect(resolveActionAgentStartRequestsV1({ actionId, input: { runId: 'existing', start: input.start }, context: {}, baseline: context.baseline }))
         .toMatchObject({ ok: true, requests: [] });
     }
+  });
+  // Start order: the Agent the call names, then its Role's, then the calling Session's.
+  it.each([
+    { label: 'the named Agent', agentTarget: nativeTarget, roleEngine: true, starts: nativeTarget },
+    { label: 'the Role\'s Agent', agentTarget: undefined, roleEngine: true, starts: roleTarget },
+    { label: 'the calling Session\'s Agent for a Role without one', agentTarget: undefined, roleEngine: false, starts: callerTarget },
+  ])('starts a Bot from a template on $label', async ({ agentTarget, roleEngine, starts }) => {
+    const created: unknown[] = [];
+    // The Bot template host is the external boundary; it receives the admitted creation.
+    const targets = [nativeTarget, roleTarget, callerTarget];
+    const executor = createActionExecutor({
+      readSessionStartAgentRouting: (key: string) => {
+        const target = targets.find(candidate => buildBackendTargetKeyV2(candidate) === key);
+        return target ? { target, key } : null;
+      },
+      botTemplateAction: async ({ input }: { input: unknown }) => {
+      created.push(input);
+      return { ok: false, errorCode: 'unavailable', error: 'unavailable' };
+    } } as unknown as ActionExecutorDeps);
+    const start = (allowedAgentTargetKeys: string[]) => executor.execute(BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, {
+      source: { kind: 'artifact', serverId: 'home', artifactId: 'template' }, expectedVersion: '1.0.0',
+      creation: { directory: { kind: 'path', path: '/repo' }, roleId: 'worker', ...(agentTarget ? { agentTarget } : {}) },
+    }, { surface: 'agent', serverId: 'home', defaultSessionId: 'parent', callerPermissionMode: 'yolo', bypassApprovals: true,
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+      sessionInputSource: { sourceSessionId: 'parent', sourceTurnId: 'turn', via: 'action' },
+      agentStartContext: {
+        caller: { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 },
+        baseline: { machineId: 'machine', directory: '/repo', configuration: { agentTarget: callerTarget } },
+        roles: { worker: { roleId: 'worker', name: 'Worker', instructions: roleInstructionsFromTextV1('Work'),
+          ...(roleEngine ? { engine: { agentTargetKey: 'agent:role.agent/agent' } } : {}),
+          runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true } },
+        ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'yolo',
+        allowLists: { v: 1, allowedRoleIds: null, allowedAgentTargetKeys },
+      },
+    });
+    // Admission checks the same Agent the host receives.
+    expect(await start(targets.filter(target => target !== starts).map(target => buildBackendTargetKeyV2(target))))
+      .toMatchObject({ ok: false, details: { code: 'policy_denied_field', field: 'agentTarget' } });
+    expect(created).toEqual([]);
+    const result = await start([buildBackendTargetKeyV2(starts)]);
+    expect(created, JSON.stringify(result)).toMatchObject([{ creation: { agentTarget: starts } }]);
   });
   it('admits the engine while inheriting model access from its selected runner', () => {
     const connectedServices = { v: 2 as const, bindingsByServiceId: {

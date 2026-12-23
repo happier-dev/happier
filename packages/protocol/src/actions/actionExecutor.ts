@@ -3397,7 +3397,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // A saved choice names no Agent. It is resolved here, before the invitation stores its launch.
     const authoredDiscussionChoice = discussionStart && parsedStart.agentTarget === undefined;
     const includesSessionStart = directSessionStart || !reservesWorkflowParticipant
-      && (profileId !== undefined || typeof parsedStart.crewId === 'string' || authoredDiscussionChoice);
+      && (profileId !== undefined || typeof parsedStart.crewId === 'string' || authoredDiscussionChoice
+        || typeof parsedStart.roleId === 'string' && parsedStart.agentTarget === undefined);
     let openedRoleOverride: { roleId: string | undefined } | undefined;
     const readStartInput = () => {
       const selection = discussionStart && !authoredDiscussionChoice
@@ -10459,7 +10460,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (!startContext) return settlePrepareResult(actionId,
           actionStartTargetUnavailableV1(ctx, 'agent_start_context', 'agent_start_context_unavailable'));
         ctx = { ...ctx, agentStartContext: startContext };
-        const inheritedTarget = startContext.caller.kind === 'session'
+        // A selected Role may bring its own Agent; admission then falls back to the caller's.
+        const inheritedTarget = startContext.caller.kind === 'session' && authored.roleId === undefined
           ? startContext.baseline.configuration?.agentTarget : undefined;
         // Host baselines may carry routing refs; creation takes the canonical
         // contribution target projected by the existing target-key owner.

@@ -35,6 +35,10 @@ import type { McpServerCatalogV1 } from '../../mcp/servers/serverRowsV1.js';
 import type { SessionBotFaceV1 } from '../../sessions/identity/sessionBotFaceV1.js';
 import { ActionOperationGetV1ResponseSchema } from '../../actions/operations/v1.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
+import { buildRoleArtifactHeaderV1, type RoleArtifactV1 } from '../../prompts/roles/roleArtifactV1.js';
+import { BUILT_IN_ROLES_V1 } from '../../prompts/roles/builtInRolesV1.js';
+import { projectSessionSpawnStartV1 } from '../../sessions/creation/projectSessionSpawnStartV1.js';
+import { buildManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
 
 const releaseId = '84a6bc9c-0418-44f6-a593-8a751bde13e0';
 const baseId = '7e23f798-230a-42f3-931f-e38b20736333';
@@ -51,7 +55,7 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
   executionContext: Partial<ActionExecutorContext> = {},
   copy?: { catalog: { value: McpServerCatalogV1; revision: number }; baseId: string; sessionId: string },
   softwareAuthorizationUnavailable = false,
-  softwareBoundary: Pick<ActionExecutorDeps, 'machineSetupApply' | 'actionOperationAction' | 'presentUserActionConfirmation' | 'clientActionExecute' | 'profileActionExecute' | 'readSessionStartAgentRouting'> = {}, authored?: { content: unknown; memoryUpkeepEnabled: boolean }) {
+  softwareBoundary: Pick<ActionExecutorDeps, 'machineSetupApply' | 'actionOperationAction' | 'presentUserActionConfirmation' | 'clientActionExecute' | 'profileActionExecute' | 'readSessionStartAgentRouting' | 'prepareSessionSpawnNewInput'> = {}, authored?: { content: unknown; memoryUpkeepEnabled: boolean }) {
   const instanceBaseId = copy?.baseId ?? baseId;
   const instanceSessionId = copy?.sessionId ?? sessionId;
   let selectedRelease: BotTemplateReleaseV1 = carried ? { ...release, content: { ...release.content,
@@ -187,10 +191,10 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
     isApprovalExecutionOriginCurrent: async () => true,
     approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'copy-approval' }; },
     approvalsGet: async () => approval && structuredClone(approval),
-    approvalsUpdate: async ({ request }) => {
+    approvalsUpdate: async ({ request, expectedStatus }) => {
       if (!approval) throw new Error('Missing copy approval');
       const next = ApprovalRequestV2Schema.parse(request);
-      const transition = decideApprovalRequestTransition(approval, next);
+      const transition = decideApprovalRequestTransition(approval, next, { expectedStatus });
       if (!transition.ok) return transition;
       approval = next;
       return { ok: true };
@@ -490,6 +494,43 @@ describe('template instantiation through ordinary creation', () => {
     expect(f.counts()).toEqual({ births: 1, launches: 1 });
     expect(f.confirmations).toMatchObject([{ actionId: 'template.instantiate', input: { expectedRevision: { headerVersion: 1, bodyVersion: 1 } } }]);
     expect(f.approval()).toBeNull();
+  });
+  it.each([false, true])('starts a person\'s Bot on the Agent of the Role they chose, with their own defaults (ask first=%s)', async askFirst => {
+    const roleAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const otherAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const routingFor = (key: string) => [roleAgent, otherAgent].flatMap(target =>
+      buildBackendTargetKeyV2(target) === key ? [{ target, key }] : [])[0];
+    const f = fixture(false, false, false, false, false, false, false, askFirst ? { surface: 'cli', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+      actions: { 'template.instantiate': { approvalRequiredSurfaces: ['cli'] } } }) } : {}, undefined, false, {
+      readSessionStartAgentRouting: routingFor,
+      // The host projects the person's launch defaults across this transport.
+      prepareSessionSpawnNewInput: async (input, _context, documents) => {
+        const start = projectSessionSpawnStartV1(input, { documents, managed: {}, routingFor });
+        if (!start.ok) throw new Error(start.refusal.code);
+        return { input: { ...start.input, permissionMode: start.input.permissionMode ?? 'default' },
+          defaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {} } };
+      },
+    });
+    const roleId = '0d3c1d0e-6a0f-4b43-9a54-0f7a6f6f3a11';
+    const saveRole = (target: typeof roleAgent | typeof otherAgent, bodyVersion: number) => {
+      const role: RoleArtifactV1 = { ...BUILT_IN_ROLES_V1.builder, engine: { agentTargetKey: buildBackendTargetKeyV2(target) } };
+      f.boundary.rows.set(roleId, { artifactId: roleId, header: buildRoleArtifactHeaderV1(role), body: JSON.stringify(role),
+        revision: { headerVersion: 1, bodyVersion }, access: 'owner', ownerAccountId: 'recipient' });
+    };
+    saveRole(roleAgent, 1);
+    const { agentTarget: _agent, permissionMode: _permission, ...creation } = f.input.creation;
+    const result = await f.run(!askFirst, false, { ...f.input, creation: { ...creation, roleId } });
+    if (askFirst) {
+      expect(f.counts(), JSON.stringify(result)).toEqual({ births: 0, launches: 0 });
+      expect(f.approval(), JSON.stringify(result)).toMatchObject({ actionArgs: { creation: { agentTarget: roleAgent, permissionMode: 'default' } } });
+      // The approval starts what it showed, whatever the Role says by then.
+      saveRole(otherAgent, 2);
+      const approved = await f.approve();
+      expect(f.counts(), JSON.stringify(approved)).toEqual({ births: 1, launches: 1 });
+    } else {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success' } });
+    }
+    expect(f.birthInput()).toMatchObject({ agentTarget: roleAgent, permissionMode: 'default' });
   });
   it('keeps the admitted native review content when the shared release changes after review', async () => {
     const f = fixture(false, false, false, false, false, false, false, {}, undefined, false, {
