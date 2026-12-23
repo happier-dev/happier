@@ -199,9 +199,12 @@ describe('submitSessionDraft', () => {
         publishMachineActivity(machine, { active: false, activeAt: machine.activeAt }, []);
         storage.setState({ machines: { ...storage.getState().machines, [machine.id]: machine },
             machineListByServerId: { ...storage.getState().machineListByServerId, [serverId]: [machine] } });
-        if (entry === 'composer-settings') storage.setState({ settings: settingsParse({
-            ...storage.getState().settings, claudeRemoteMaxThinkingTokens: 8192,
-        }) });
+        if (entry === 'composer-settings') {
+            // The Home holds the saved choice; a settings read during Send would otherwise replace it with none.
+            homes.answer(serverId, '/v2/account/settings', { body: {
+                content: { t: 'plain', v: { claudeRemoteMaxThinkingTokens: 8192 } }, version: 1 } });
+            storage.getState().applySettings(settingsParse({ claudeRemoteMaxThinkingTokens: 8192 }), 1);
+        }
         const session = installSessionActionFixture({ homes, storage, serverId, session: {
             id: sessionId, active: direct, pendingVersion: 2,
             metadata: { machineId: 'machine_1', path: '/repo', host: 'qa-host', flavor: 'claude',

@@ -527,7 +527,7 @@ describe('default Action executor mode and catalog contracts', () => {
     const unavailable = await createDefaultActionExecutor().execute('session.open', {
       sessionId, serverId, intent: 'resume',
     }, { ...context(), expectedAccountId: 'alice' });
-      expect(unavailable).toMatchObject({ ok: false, errorCode: 'session_target_unavailable' });
+    expect(unavailable).toMatchObject({ ok: false, errorCode: 'transport_unavailable' });
     expect(outgoing.filter(request => request.method.endsWith(`:${RPC_METHODS.SPAWN_HAPPY_SESSION}`)
       || request.method.endsWith(`:${RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE}`))).toHaveLength(1);
     expect(storage.getState().sessions[sessionId]?.metadata?.sessionExplicitStopV1).toMatchObject({ requestId: 'verified-home-stop' });
@@ -2132,7 +2132,7 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: JSON.parse(row.metadata!), ownerMetadata: owner.v }).summary)
       .toMatchObject({ text: 'QA43 Codex via Team share' });
     daemonAnswer = () => ({ status: 'stopped' });
-    expect(await executeSessionLifecycleAction('session.stop', sessionId, { serverId })).toEqual({ success: true });
+    expect(await executeSessionLifecycleAction('session.stop', sessionId, { serverId })).toEqual({ success: true, stopped: true });
   });
   it('records Stop and dispatches its Machine RPC without waiting for streaming metadata to settle', async () => {
     const sessionId = 'stop-during-streaming-metadata';
@@ -2258,7 +2258,7 @@ describe('default Action executor mode and catalog contracts', () => {
           .toEqual([{ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId } }]);
         return;
       }
-      expect(result).toEqual({ success: true });
+      expect(result).toEqual({ success: true, stopped: true });
       expect(homes.requestsFor('/v1/account/encryption/currentness').length).toBeGreaterThan(before);
       expect(outgoing.filter(request => request.method.endsWith(`:${RPC_METHODS.STOP_SESSION}`)))
         .toEqual([{ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId } }]);
@@ -2292,7 +2292,7 @@ describe('default Action executor mode and catalog contracts', () => {
       storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
       homes.answer(serverId, '/v1/machines/machine-a', { body: { machine: machineRow } });
       daemonAnswer = () => ({ status: 'stopped' });
-      expect(await executeSessionLifecycleAction('session.stop', sessionId, { serverId })).toEqual({ success: true });
+      expect(await executeSessionLifecycleAction('session.stop', sessionId, { serverId })).toEqual({ success: true, stopped: true });
       expect(outgoing.filter(request => request.method.endsWith(`:${RPC_METHODS.STOP_SESSION}`)))
         .toEqual([{ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId } }]);
     } finally {
@@ -2362,7 +2362,7 @@ describe('default Action executor mode and catalog contracts', () => {
       return { status: 'stopped' };
     };
     await expect(executeSessionLifecycleAction('session.stop', 'stop-session', { serverId }))
-      .resolves.toEqual({ success: true });
+      .resolves.toEqual({ success: true, stopped: true });
     const publicStop = await createDefaultActionExecutor().execute('session.stop', { sessionId: 'stop-session' }, context());
     expect(publicStop).toMatchObject({ ok: true, result: { success: true } });
     if (!publicStop.ok) throw new Error('Expected confirmed Stop');
@@ -2456,7 +2456,7 @@ describe('default Action executor mode and catalog contracts', () => {
       return { status: 'stopped' };
     };
     const stopOptions = { serverId, stopIntent };
-    expect(await executeSessionLifecycleAction('session.stop', sessionId, stopOptions)).toEqual({ success: true });
+    expect(await executeSessionLifecycleAction('session.stop', sessionId, stopOptions)).toEqual({ success: true, stopped: true });
     const row = readRow();
     const envelope = row.metadataLayoutVersion === 1 ? SessionOwnerMetadataEnvelopeV1Schema.parse(row.ownerMetadata) : null;
     if (envelope && envelope.t !== 'plain') throw new Error('Expected readable owner metadata');
@@ -2486,7 +2486,8 @@ describe('default Action executor mode and catalog contracts', () => {
       return { status: 'not_found' };
     };
     const { executeSessionLifecycleAction } = await import('@/components/sessions/actions/sessionActionExecution');
-    await expect(executeSessionLifecycleAction('session.stop', sessionId, { serverId })).resolves.toEqual({ success: true });
+    await expect(executeSessionLifecycleAction('session.stop', sessionId, { serverId })).resolves.toEqual({ success: true, stopped: false,
+      stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } });
     const publicStop = await createDefaultActionExecutor().execute('session.stop', { sessionId }, context());
     expect(publicStop).toMatchObject({ ok: true, result: { success: true } });
     if (!publicStop.ok) throw new Error('Expected already-stopped confirmation');

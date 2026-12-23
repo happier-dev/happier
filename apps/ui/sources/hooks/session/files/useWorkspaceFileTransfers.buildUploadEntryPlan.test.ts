@@ -51,8 +51,9 @@ describe('buildUploadEntryPlan', () => {
     it('forwards cancellation through collision preflight and leaves no upload plan after it aborts', async () => {
         const controller = new AbortController();
         callDaemonWorkspaceStatFileRpcMock.mockImplementation(async (params: Readonly<{ signal?: AbortSignal | null }>) => {
-            expect(params.signal).toBe(controller.signal);
+            expect(params.signal?.aborted).toBe(false);
             controller.abort();
+            expect(params.signal?.aborted).toBe(true);
             return { success: true, exists: false };
         });
 
