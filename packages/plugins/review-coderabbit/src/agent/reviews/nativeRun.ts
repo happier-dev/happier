@@ -44,9 +44,9 @@ function createRuntime(
         return { status: 'failed', diagnostic: { code: 'coderabbit_scope_unsupported', severity: 'error', message: preflight.error } };
       }
       const engineConfig = readReviewEngineOptionsV1(reviewInput, context.agent.id) as CodeRabbitReviewOptions | undefined;
-      const args = ['review', '--agent', '--dir', request.cwd];
+      const args = ['review', '--agent', '--dir', reviewInput.scmReviewScope?.worktreeRoot ?? request.cwd];
       if (preflight.changeType === 'committed') args.push('--committed');
-      if (preflight.changeType === 'uncommitted') args.push('--uncommitted');
+      if (preflight.changeType === 'uncommitted') args.push('--uncommitted', '--include-untracked');
       if (preflight.base) args.push(preflight.base.kind === 'commit' ? '--base-commit' : '--base', preflight.base.ref);
       if (engineConfig?.gate) args.push('--gate', engineConfig.gate);
       if (engineConfig?.configFiles?.length) args.push('--config', ...engineConfig.configFiles);

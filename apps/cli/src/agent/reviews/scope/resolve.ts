@@ -134,7 +134,7 @@ async function resolveReviewCheckout(
   const baseOid = comparison?.endpoints.before ?? scope.revisionRange?.baseOid;
   const headOid = comparison?.endpoints.after ?? scope.revisionRange?.headOid;
   const mismatch: ReviewScmScopeV1 = { ...scope, checkout: { status: 'mismatch' } };
-  if (!baseOid || !headOid || (workingTree && (source.area ?? 'both') !== 'both')
+  if (!baseOid || !headOid
     || (source && !workingTree && source.kind !== 'branch' && source.kind !== 'commit'
       && source.kind !== 'revisionRange' && source.kind !== 'pullRequest')) return mismatch;
 
@@ -152,12 +152,14 @@ async function resolveReviewCheckout(
       if (!snapshot?.repo.isRepo || snapshot.repo.mode !== '.git' || !snapshot.branch.headOid) return scope;
       if (snapshot.repo.rootPath !== scope.repositoryRoot) return mismatch;
       if (workingTree) {
-        const id = await readCurrentWholeWorkingTreeComparisonId({ cwd: context.cwd, registry });
+        const id = await readCurrentWholeWorkingTreeComparisonId({ cwd: context.cwd, area: source.area, registry });
         return id && id === comparison?.id ? { ...scope, checkout: { status: 'working_tree' } } : mismatch;
       }
       if (headOid !== snapshot.branch.headOid) return mismatch;
       return { ...scope, checkout: { status: 'committed', baseOid,
-        hasTrackedChanges: snapshot.entries.some(entry => entry.kind !== 'untracked' && (entry.hasIncludedDelta || entry.hasPendingDelta)) } };
+        hasTrackedChanges: snapshot.entries.some(entry => entry.kind !== 'untracked' && (entry.hasIncludedDelta || entry.hasPendingDelta)
+          && (scope.selectedPaths.length === 0 || scope.selectedPaths.includes(entry.path)
+            || (entry.previousPath !== null && scope.selectedPaths.includes(entry.previousPath)))) } };
     }, { includeHostingProviders: false });
   } catch (error) {
     // Captured evidence is still usable by reviewers that do not read live files.

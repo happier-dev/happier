@@ -17,6 +17,15 @@ function resolveCodeRabbitBaseRef(params: Readonly<{
   return params.scope?.baseRef.ref ?? null;
 }
 
+/** CodeRabbit reads the open checkout, so a comparison that ends elsewhere has nothing for it to read. */
+function describeCodeRabbitCheckoutMismatch(scope: ReviewScmScopeV1): string {
+  const source = scope.comparison?.source;
+  if (source?.kind === 'workingTree') return source.area === 'included'
+    ? 'CodeRabbit reviews staged and unstaged changes together. Choose All changes, or another reviewer.'
+    : 'These files changed after the comparison was captured. Start the review again.';
+  return 'CodeRabbit reviews the code that is checked out. Check out the commit you want reviewed, or choose another reviewer.';
+}
+
 export function preflightCodeRabbitReviewScope(params: Readonly<{
   cwd: string;
   reviewInput: ReviewStartInput;
@@ -59,11 +68,9 @@ export function preflightCodeRabbitReviewScope(params: Readonly<{
   let base: Readonly<{ kind: 'branch' | 'commit'; ref: string }> | null = baseRef
     ? { kind: reviewInput.base.kind === 'commit' ? 'commit' : 'branch', ref: baseRef } : null;
   if (scope.comparison || scope.revisionRange) {
-    const unsupported = { ok: false as const,
-      error: 'CodeRabbit requires the captured comparison to match this checkout HEAD and base or whole working-tree scope. Choose another review engine for a different checkout or partial working-tree scope.' };
     const checkout = scope.checkout;
-    if (!checkout) return { ok: false, error: 'CodeRabbit cannot read live SCM checkout facts for this comparison.' };
-    if (checkout.status === 'mismatch') return unsupported;
+    if (!checkout) return { ok: false, error: 'CodeRabbit could not read the checkout for this comparison.' };
+    if (checkout.status === 'mismatch') return { ok: false, error: describeCodeRabbitCheckoutMismatch(scope) };
     if (checkout.status === 'working_tree') {
       changeType = 'uncommitted';
       base = null;

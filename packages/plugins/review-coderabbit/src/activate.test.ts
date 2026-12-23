@@ -142,7 +142,7 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
     } });
     expect(result.events.at(-1)).toMatchObject({ kind: 'run-complete' });
     expect(result.spawn).toHaveBeenCalledWith(expect.objectContaining({
-      args: ['review', '--agent', '--dir', '/workspace', '--uncommitted'],
+      args: ['review', '--agent', '--dir', '/workspace', '--uncommitted', '--include-untracked'],
     }), expect.anything());
   });
 
@@ -182,7 +182,7 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
     expect(result.events.map(event => event.kind)).toEqual(['run-start', 'output-delta', 'run-complete']);
     expect(result.output).toMatchObject({ reviewOutcome: 'complete', findings: [] });
     expect(result.spawn).toHaveBeenCalledTimes(1);
-    expect(result.spawn).toHaveBeenCalledWith(expect.objectContaining({ args: ['review', '--agent', '--dir', '/workspace', '--uncommitted'] }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(result.spawn).toHaveBeenCalledWith(expect.objectContaining({ args: ['review', '--agent', '--dir', '/workspace', '--uncommitted', '--include-untracked'] }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
   });
 
   it('preserves fix instructions, severity, Unicode and locations when gate exit 2 blocks', async () => {
@@ -190,7 +190,7 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
     expect(result.events.at(-1)?.kind).toBe('run-complete');
     expect(result.output).toMatchObject({ reviewOutcome: 'complete', findings: [{ title: 'Vérifier redirect', severity: 'high', filePath: 'src/auth.ts', startLine: 10, endLine: 12, suggestion: finding.codegenInstructions }] });
     expect(result.output.overviewMarkdown).toContain('blocked');
-    expect(result.spawn).toHaveBeenCalledWith(expect.objectContaining({ args: ['review', '--agent', '--dir', '/workspace', '--uncommitted', '--gate', 'major', '--config', 'review.md', 'team.md'] }), expect.anything());
+    expect(result.spawn).toHaveBeenCalledWith(expect.objectContaining({ args: ['review', '--agent', '--dir', '/workspace', '--uncommitted', '--include-untracked', '--gate', 'major', '--config', 'review.md', 'team.md'] }), expect.anything());
   });
 
   it('retains findings with partial coverage on exit 1', async () => {

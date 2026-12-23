@@ -117,15 +117,18 @@ file. Embedded spaces and Unicode filenames remain supported.
 On Linux and macOS, filenames containing a literal backslash are also refused:
 the native tool treats that character as a directory separator.
 
-In unreleased 0.3 development source, captured comparisons run only when DeepSec
-can read their selected files from the live checkout. A whole working-tree
-comparison must belong to the same repository and start at its current HEAD.
-A committed comparison must end at current HEAD and have no tracked checkout
-changes; unrelated untracked files are allowed. Happier passes the captured
-file selection to DeepSec. Partial working-tree comparisons, other captured
-checkpoints, mismatched checkouts and dirty committed comparisons fail visibly;
-choose another reviewer for those subjects. Repository audits require a
-repository subject rather than a captured comparison.
+In unreleased 0.3 development source, DeepSec reads the changed files as they
+are in the checkout now. Happier passes it exactly the files of the change you
+chose; deleted files are left out because there is nothing to read.
+
+- **Pending changes** and **All changes** run as they are.
+- **Staged changes** run when nothing else is pending. Otherwise choose
+  **All changes**.
+- A branch, commit or pull request must be checked out, and the files it changes
+  must have no uncommitted changes. Changes to other files do not matter.
+
+When one of these does not hold, the review stops before DeepSec starts and says
+what to do. A repository audit reads the whole repository instead of a change.
 
 DeepSec 2.3.12's native `--diff` selects filenames and then reads current root
 files, so that flag alone cannot review arbitrary captured endpoint bytes.

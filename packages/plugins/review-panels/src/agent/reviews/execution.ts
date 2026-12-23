@@ -57,6 +57,10 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
             return { code: error.code, severity: 'error',
               message: 'No reviewer in the native RoboRev panel produced usable output. Check the panel’s Agent sign-ins and configuration on this Machine.' };
           }
+          if (error instanceof RoborevReviewError && error.phase === 'review') {
+            return { code: error.code, severity: 'error',
+              message: 'RoboRev could not start this review. It reads commits from this repository, so fetch the branch or pull request first, then try again.' };
+          }
           return { code: error instanceof RoborevReviewError ? error.code : 'roborev_review_failed', severity: 'error',
             message: 'roborev could not finish. Check the native review installation and repository configuration.' };
         },
@@ -74,13 +78,19 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
           if ([input.selectedPaths, input.selectedFiles].some(paths => Array.isArray(paths) && paths.length > 0)) return { status: 'failed', diagnostic: {
             code: 'roborev_scope_unsupported', severity: 'error', message: 'The native reviewer cannot restrict a review to selected files. Choose another reviewer for this selection.',
           } };
-          // Capture produces trees for working-tree and session snapshots.
-          // Native --sha ranges use git log and require commit endpoints.
-          if (comparison?.source.kind === 'workingTree' || comparison?.source.kind === 'session') return { status: 'failed', diagnostic: {
-            code: 'roborev_scope_unsupported', severity: 'error', message: 'The native reviewer cannot consume captured working-tree or session snapshots. Choose another reviewer for this comparison.',
+          // Session and working-tree captures end in a tree. Native --sha ranges need commits, so only the
+          // changes the checkout holds now can be reviewed, as --dirty.
+          const dirtyCheckout = comparison?.source.kind === 'workingTree' && scope?.checkout?.status === 'working_tree';
+          if (!dirtyCheckout && (comparison?.source.kind === 'workingTree' || comparison?.source.kind === 'session')) return { status: 'failed', diagnostic: {
+            code: 'roborev_scope_unsupported', severity: 'error', message: comparison.source.kind === 'session'
+              ? 'RoboRev cannot review a Session\'s changes. Choose All changes, or another reviewer.'
+              : comparison.source.area === 'included'
+                ? 'RoboRev reviews staged and unstaged changes together. Choose All changes, or another reviewer.'
+                : 'These files changed after the comparison was captured. Start the review again.',
           } };
           let scopeArgs: string[];
-          if (range) scopeArgs = ['--sha', `${range.baseOid}..${range.headOid}`];
+          if (dirtyCheckout) scopeArgs = ['--dirty'];
+          else if (range) scopeArgs = ['--sha', `${range.baseOid}..${range.headOid}`];
           else if (comparison?.source.kind === 'commit' && !comparison.source.parent && comparison.endpoints.after) {
             // Native single-commit review also handles a root commit, whose
             // captured before endpoint is the empty tree rather than a commit.

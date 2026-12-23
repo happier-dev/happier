@@ -29,12 +29,17 @@ export function preflightDeepSecReviewScope(params: Readonly<{
   if (scope.scmMode !== '.git') throw scopeFailure('DeepSec review requires a git worktree in the current session scope.');
   if (!captured) return params.mode;
 
-  if (!scope.checkout) throw scopeFailure('DeepSec cannot read live SCM checkout facts for this captured comparison.');
+  if (!scope.checkout) throw scopeFailure('DeepSec could not read the checkout for this comparison.');
   if (scope.checkout.status === 'mismatch') {
-    throw scopeFailure('DeepSec requires the captured comparison to match this live checkout HEAD and whole working-tree or clean committed scope. Choose another reviewer for this subject.');
+    const source = scope.comparison?.source;
+    throw scopeFailure(source?.kind !== 'workingTree'
+      ? 'DeepSec reviews the code that is checked out. Check out the commit you want reviewed, or choose another reviewer.'
+      : source.area === 'included'
+        ? 'DeepSec reads the files as they are now, including changes that are not staged. Choose All changes, or another reviewer.'
+        : 'These files changed after the comparison was captured. Start the review again.');
   }
   if (scope.checkout.status === 'committed' && scope.checkout.hasTrackedChanges) {
-    throw scopeFailure('DeepSec reads current root files; this captured committed comparison requires a clean tracked checkout. Choose another reviewer or remove the tracked checkout changes.');
+    throw scopeFailure('Some files in this review have uncommitted changes, and DeepSec reads the files as they are now. Commit those changes first, or choose another reviewer.');
   }
   // Host-captured paths, not native staged/working selectors, own the exact file selection.
   return 'current_diff';

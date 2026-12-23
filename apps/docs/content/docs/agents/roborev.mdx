@@ -37,10 +37,15 @@ Native panel configurations can permit workspace edits. Select a
 from the review's **Role** control in **Who**. The built-in Reviewer requires
 Hands-off enforcement, which this integration cannot guarantee for native panels.
 
-This integration cannot pass captured working-tree or session snapshots, or an
-explicit selected-file list, to the native reviewer. Those subjects are refused
-before the native process starts; choose another reviewer for them. Committed
-comparisons and pull requests retain their captured base and head.
+In 0.3 development, **Pending changes** and **All changes** both review
+everything not committed yet, including new files and files you already staged.
+**Staged changes** run when nothing else is pending. A branch, commit or pull
+request is reviewed from its own commits and does not need to be checked out,
+but its commits must be in the local repository.
+
+This integration cannot pass a session's changes or an explicit selected-file
+list to the native reviewer. Those subjects are refused before the native
+process starts; choose another reviewer for them.
 
 Each run starts its own native daemon with an isolated data directory beneath
 the plugin's durable storage. The plugin submits one review, reads that selected

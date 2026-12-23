@@ -5,7 +5,7 @@ import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ScmComparisonSchema, ScmComparisonSourceSchema, buildScmComparisonIdentity, classifyScmChangePath } from '@happier-dev/protocol/scm/comparison';
-import type { ScmComparison, ScmComparisonFile, ScmComparisonSource, ScmDiffSummaryMetadata } from '@happier-dev/protocol';
+import type { ScmComparison, ScmComparisonFile, ScmComparisonSource, ScmDiffArea, ScmDiffSummaryMetadata } from '@happier-dev/protocol';
 import type { ScmDiffSummaryTurnEvidenceMode } from '@happier-dev/protocol/scm';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
@@ -564,9 +564,12 @@ async function readWorkingTreeComparisonIndex(rootPath: string): Promise<string>
   return index.stdout.trim();
 }
 
-/** Observe the full working-tree identity without enumerating diffs or retaining a comparison. */
+/**
+ * The identity a comparison of this area has when it ends at the files in the checkout now, without enumerating
+ * diffs or retaining a comparison. A staged comparison ends there only when nothing else is pending.
+ */
 export async function readCurrentWholeWorkingTreeComparisonId(input: Readonly<{
-  cwd: string; registry?: ScmBackendRegistry;
+  cwd: string; area?: ScmDiffArea; registry?: ScmBackendRegistry;
 }>): Promise<string | undefined> {
   const context = await resolveGitCheckpointBackendContext({ cwd: input.cwd });
   const rootPath = context?.detection.rootPath;
@@ -577,8 +580,8 @@ export async function readCurrentWholeWorkingTreeComparisonId(input: Readonly<{
   const indexOid = await readWorkingTreeComparisonIndex(rootPath);
   const pending = await gitCheckpointAdapter.readTree(context);
   if (!pending.success) throw new Error(pending.error);
-  return buildScmComparisonIdentity({ source: { kind: 'workingTree' }, repositoryRootPath: rootPath,
-    beforeOid: before, afterOid: pending.treeSha, indexOid });
+  return buildScmComparisonIdentity({ source: { kind: 'workingTree', ...(input.area ? { area: input.area } : {}) },
+    repositoryRootPath: rootPath, beforeOid: input.area === 'pending' ? indexOid : before, afterOid: pending.treeSha, indexOid });
 }
 
 export async function captureScmComparison(input: CaptureScmComparisonInput): Promise<CapturedScmComparison> {

@@ -74,7 +74,8 @@ export const ReviewScmScopeV1Schema = lazyZodSchema(() => z.looseObject({
   comparison: z.optional(z.strictObject({ id: ScmComparisonSchema.shape.id,
     source: ScmComparisonSchema.shape.source, endpoints: ScmComparisonSchema.shape.endpoints })),
   revisionRange: z.optional(ScmRevisionRangeV1Schema),
-  // Host-observed compatibility with the native engine's current-checkout input.
+  // Whether the files in the checkout are the ones this comparison ends with, for engines that read them there.
+  // `hasTrackedChanges` covers the selected files only.
   checkout: z.optional(z.discriminatedUnion('status', [
     z.strictObject({ status: z.literal('mismatch') }),
     z.strictObject({ status: z.literal('working_tree') }),

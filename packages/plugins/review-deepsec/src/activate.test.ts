@@ -1246,7 +1246,7 @@ describe('activate', () => {
     const events = await watchToTerminal(opened);
     await opened.dispose();
     expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_scope_failed',
-      message: state === 'dirty' ? expect.stringMatching(/tracked|clean/) : expect.stringMatching(/checkout|SCM/),
+      message: state === 'dirty' ? expect.stringMatching(/uncommitted/) : expect.stringMatching(/checked out|checkout/),
     } });
     expect(fixture.run).not.toHaveBeenCalled();
   });

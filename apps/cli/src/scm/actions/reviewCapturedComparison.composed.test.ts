@@ -594,7 +594,7 @@ describe('Review captured comparison transport', () => {
           try {
             opened.watch(event => events.push(event));
             await vi.waitFor(() => expect(['run-complete', 'run-failed']).toContain(events.at(-1)?.kind));
-            if (scenario === 'movedHead' || scenario === 'included') {
+            if (scenario === 'movedHead') {
               expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'coderabbit_scope_unsupported' } });
               expect(spawn).not.toHaveBeenCalled();
             } else {
@@ -603,7 +603,7 @@ describe('Review captured comparison transport', () => {
               expect(JSON.parse(output)).toMatchObject({ reviewOutcome: 'complete', findings: [] });
               expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ args: [
                 'review', '--agent', '--dir', fixture.rootPath,
-                ...(committed ? ['--committed', '--base-commit', fixture.headCommit] : ['--uncommitted']),
+                ...(committed ? ['--committed', '--base-commit', fixture.headCommit] : ['--uncommitted', '--include-untracked']),
                 '--gate', 'major', '--config', ...configFiles,
               ] }), expect.anything());
             }

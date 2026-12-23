@@ -170,9 +170,12 @@ async function resolveSelectedScopePaths(params: Readonly<{
   if (params.context.services.availability('fs').status !== 'available') {
     return selectedScopeUnavailable();
   }
-  if (scope.selectedPaths.length === 0) return selectedScopeUnavailable();
+  // DeepSec reads files, so a deleted one has nothing for it to review.
+  const deleted = new Set(scope.changedPaths.filter(change => change.kind === 'deleted').map(change => change.path));
+  const readablePaths = scope.selectedPaths.filter(path => !deleted.has(path));
+  if (readablePaths.length === 0) return selectedScopeUnavailable();
 
-  const selected = await Promise.all(scope.selectedPaths.map(async (selectedPath): Promise<SelectedScopeResolution> => {
+  const selected = await Promise.all(readablePaths.map(async (selectedPath): Promise<SelectedScopeResolution> => {
     if (params.signal.aborted) throw params.signal.reason;
     const relativePath = relative(cwd, resolve(worktreeRoot, selectedPath));
     // DeepSec treats every backslash as a separator. On POSIX it can instead
@@ -400,7 +403,9 @@ function createRuntime(
           channel: 'assistant',
           text: createOutput({ runId: request.runId, findings: normalizeDeepSecFindings([]), runResult }),
         });
-        return { status: 'failed', diagnostic: { code: DEEPSEC_SCOPE_FAILED, severity: 'error' } };
+        const unreadable = selectedScope.diagnostics.find(diagnostic => diagnostic.path)?.path;
+        return { status: 'failed', diagnostic: { code: DEEPSEC_SCOPE_FAILED, severity: 'error', message: unreadable
+          ? `DeepSec cannot read ${unreadable} in this folder.` : 'There are no files for DeepSec to read in this change.' } };
       }
       const modelAccess = prepareDeepSecModelAccess(request, startInput.agentCli);
       const agentCli = await resolveAgentCliReadiness({
