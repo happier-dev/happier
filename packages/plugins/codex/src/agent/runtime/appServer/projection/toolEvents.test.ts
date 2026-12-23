@@ -78,7 +78,7 @@ describe('projectCodexAppServerToolEventsFromNotification', () => {
   it('settles a yielded Script with its wait output and nested native calls', () => {
     const projector = createCodexAppServerToolEventProjector();
     const project = (method: string, item?: Record<string, unknown>) => projector.project({
-      method, scopeId: 'turn', notificationParams: { item }, codeModeOnly: true,
+      method, scopeId: 'turn', notificationParams: { item },
     });
     const raw = (item: Record<string, unknown>) => project('rawResponseItem/completed', item);
     const input = 'const a = await tools.exec_command({cmd:"pwd"}); text(a.stdout.trim());';
@@ -99,14 +99,13 @@ describe('projectCodexAppServerToolEventsFromNotification', () => {
   });
 
   it.each([
-    { code: 'text(6 * 7);', native: false, only: true, names: ['Script'] },
-    { code: 'await tools.exec_command({cmd:"pwd"});', native: true, only: true, names: ['Bash'] },
-    { code: 'await tools.exec_command({cmd:"pwd"});', native: true, only: false, names: ['Script', 'Bash'] },
-    { code: 'const result = await tools.exec_command({cmd:"pwd"}); result.stdout.trim();', native: true, only: true, names: ['Script', 'Bash'] },
-  ])('projects $code using the model tool mode', ({ code, native, only, names }) => {
+    { code: 'text(6 * 7);', native: false, names: ['Script'] },
+    { code: 'await tools.exec_command({cmd:"pwd"});', native: true, names: ['Script', 'Bash'] },
+    { code: 'const result = await tools.exec_command({cmd:"pwd"}); result.stdout.trim();', native: true, names: ['Script', 'Bash'] },
+  ])('projects $code with its Script card', ({ code, native, names }) => {
     const projector = createCodexAppServerToolEventProjector();
     const project = (method: string, item?: Record<string, unknown>) => projector.project({
-      method, scopeId: 'turn', notificationParams: { item }, codeModeOnly: only,
+      method, scopeId: 'turn', notificationParams: { item },
     });
     const events = [
       ...project('rawResponseItem/completed', { type: 'custom_tool_call', call_id: 'exec', name: 'exec', input: code }),
@@ -118,17 +117,16 @@ describe('projectCodexAppServerToolEventsFromNotification', () => {
   });
 
   it.each([
-    { status: 'completed', codeModeOnly: true, settled: true, output: '', names: ['Bash'] },
-    { status: 'completed', codeModeOnly: false, settled: true, output: '', names: ['Bash'] },
-    { status: 'failed', codeModeOnly: true, settled: true, output: '', names: ['Bash', 'Script'] },
-    { status: 'completed', codeModeOnly: true, settled: false, output: '', names: ['Bash', 'Script'] },
-    { status: 'completed', codeModeOnly: true, settled: true, output: '\nextra script output', names: ['Bash', 'Script'] },
+    { status: 'completed', settled: true, output: '', names: ['Bash'] },
+    { status: 'failed', settled: true, output: '', names: ['Bash', 'Script'] },
+    { status: 'completed', settled: false, output: '', names: ['Bash', 'Script'] },
+    { status: 'completed', settled: true, output: '\nextra script output', names: ['Bash', 'Script'] },
   ])('preserves a yielded command-output relay according to $status and its native result ($names)', ({
-    status, codeModeOnly, settled, output, names,
+    status, settled, output, names,
   }) => {
     const projector = createCodexAppServerToolEventProjector();
     const project = (method: string, notificationParams: object) => projector.project({
-      method, scopeId: 'turn', notificationParams, codeModeOnly,
+      method, scopeId: 'turn', notificationParams,
     });
     const raw = (item: Record<string, unknown>) => project('rawResponseItem/completed', { item });
     const command = { id: 'command', type: 'commandExecution', command: 'pwd' };
@@ -160,7 +158,7 @@ describe('projectCodexAppServerToolEventsFromNotification', () => {
   it('parents each call across exec and wait without retaining a second top-level copy', () => {
     const projector = createCodexAppServerToolEventProjector();
     const project = (method: string, item?: Record<string, unknown>) => projector.project({
-      method, scopeId: 'turn', notificationParams: { item }, codeModeOnly: true,
+      method, scopeId: 'turn', notificationParams: { item },
     });
     const raw = (item: Record<string, unknown>) => project('rawResponseItem/completed', item);
     const children = (start: number) => Array.from({ length: 10 }, (_, idx) => {
@@ -184,10 +182,10 @@ describe('projectCodexAppServerToolEventsFromNotification', () => {
     expect(events.filter(event => event.callId !== 'exec')).toHaveLength(40);
   });
 
-  it('flushes completed non-yielding Script before the next script and streams passThrough inner calls live before turn/completed', () => {
+  it('flushes completed non-yielding Script before the next script and streams a relayed command live before turn/completed', () => {
     const projector = createCodexAppServerToolEventProjector();
     const project = (method: string, item?: Record<string, unknown>) => projector.project({
-      method, scopeId: 'turn', notificationParams: { item }, codeModeOnly: true,
+      method, scopeId: 'turn', notificationParams: { item },
     });
     const raw = (item: Record<string, unknown>) => project('rawResponseItem/completed', item);
 
@@ -199,8 +197,8 @@ describe('projectCodexAppServerToolEventsFromNotification', () => {
       { type: 'tool-result', callId: 'exec-1', output: { output: 'Script completed\n42' } },
     ]);
 
-    // 2. Single-call passThrough script emits its inner tool-call immediately on item/started so live approvals render.
-    expect(raw({ type: 'custom_tool_call', call_id: 'exec-2', name: 'exec', input: 'await tools.exec_command({cmd:"pwd"});' })).toEqual([]);
+    // 2. A command-output relay emits its inner tool-call immediately on item/started so live approvals render.
+    expect(raw({ type: 'custom_tool_call', call_id: 'exec-2', name: 'exec', input: 'const r = await tools.exec_command({cmd:"pwd"}); text(r.output);' })).toEqual([]);
     const liveInner = project('item/started', { id: 'cmd-live', type: 'commandExecution', command: 'pwd' });
     expect(liveInner).toMatchObject([{ type: 'tool-call', callId: 'cmd-live', name: 'Bash', sidechainId: null }]);
     const liveResult = project('item/completed', { id: 'cmd-live', type: 'commandExecution', command: 'pwd', exitCode: 0 });
@@ -594,13 +592,11 @@ describe('projectCodexAppServerToolEventsFromNotification', () => {
     expect(projector.project({
       method: 'rawResponseItem/completed',
       scopeId: 'turn-2',
-      codeModeOnly: true,
       notificationParams: { item: { type: 'custom_tool_call', call_id: 'exec-1', name: 'exec', input: 'const a = await tools.exec_command({cmd:"pwd"}); text(a);' } },
     })).toEqual([]);
     expect(projector.project({
       method: 'item/started',
       scopeId: 'turn-2',
-      codeModeOnly: true,
       notificationParams: { item: { id: 'late-child', type: 'commandExecution', command: 'pwd' } },
     })).toMatchObject([
       { type: 'tool-call', callId: 'exec-1', name: 'Script' },
