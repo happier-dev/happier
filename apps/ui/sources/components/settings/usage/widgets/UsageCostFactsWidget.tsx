@@ -124,7 +124,8 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   const leadAbove = useWidgetFrameBodySummary(leadFigureText !== null && leadKind ? {
     figure: leadFigureText,
     unit: t('usage.cost'),
-    sentence: joinUsageCaption(usageCostKindPhrase(leadKind, appCalls), bound === 'partial' ? usagePartialHistoryLabel() : null,
+    // The basis chip says what the money is; only a card without one says it here.
+    sentence: joinUsageCaption(basisOnPage || props.inlineModelPrices ? usageCostKindPhrase(leadKind, appCalls) : null, bound === 'partial' ? usagePartialHistoryLabel() : null,
       invoice?.amountUsd != null ? `${t('usage.board.page.youPaid')} ${formatUsageCost(invoice.amountUsd, invoice.currency)}` : null) || undefined,
   } : null);
   if (!props.slice.accounting)

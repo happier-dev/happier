@@ -283,7 +283,7 @@ describe('Home catalogue frame summaries', () => {
     const common = { ...props, query: displayedQuery, testID: 'usage' };
     const [renderBody, bodyTestId, expected] = ({
       cost: [(result: UsageQueryResultSlice) => <UsageCostFactsWidget {...common} slice={result} id="usage_cost_facts" />,
-        'usage.costFacts', [formatUsageCost(9, 'USD'), usageCostKindPhrase('reported')]],
+        'usage.costFacts', [formatUsageCost(9, 'USD')]],
       shipped: [(result: UsageQueryResultSlice) => <UsageOutcomesWidget {...common} slice={result} id="usage_outcomes" presentation={{ style: 'shipped' }} />,
         'usage.shipped', ['1', t('usage.board.page.mergedPrsUnit', { count: 1 })]],
       week: [(result: UsageQueryResultSlice) => <UsagePeriodSummaryWidget {...common} slice={result} id="usage_period_summary" />,
@@ -301,6 +301,8 @@ describe('Home catalogue frame summaries', () => {
       typeof node.type === 'string' && typeof node.props.accessibilityLabel === 'string')
       .map(node => node.props.accessibilityLabel as string).join(' ');
     for (const phrase of expected) expect.soft(reading).toContain(phrase);
+    // The body's own basis chip says how the cost is known; the headline does not repeat it.
+    if (card === 'cost') expect.soft(reading).not.toContain(usageCostKindPhrase('reported'));
     expect.soft(drawn()).toBe(1);
     await screen.update(renderFrame('home', absent));
     expect(screen.findByTestId(bodyTestId)).toBeFalsy();

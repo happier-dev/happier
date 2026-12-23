@@ -148,32 +148,25 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
         caption: streak && streak.days > 0 ? [streak.bound === 'at_least' ? t('usage.board.page.atLeast') : null,
           t('usage.board.page.longestStreak', { count: streak.days })].filter(Boolean).join(' ') : undefined });
   }
+  const hero: UsageSummaryMetric = {
+    id: 'total',
+    label: cost ? t('usage.cost') : t('usage.tokens'),
+    value: current ?? UNKNOWN_VALUE,
+    caption: cost ? costFigureCaption : current === null ? t('common.unavailable') : undefined,
+    ...(cost && costBasisChip ? { basis: costBasisChip } : {}),
+    ...(current !== null && qualifier(cost ? 'cost' : 'tokens') ? { qualifier: qualifier(cost ? 'cost' : 'tokens') } : {}),
+    // A total the read could not establish is the quiet dash alone: "— tokens" would read as a measured figure.
+    unit: cost || current === null ? undefined : t('usage.board.page.tokensUnit'),
+    valueFormatter: cost ? formatCost : formatTokenCount,
+    ...(comparison !== null ? { comparison: { value: comparison.value, label: subline, meaning: 'neutral' as const } } : {}),
+  };
+  // One figure leads a card. Under the card's own headline the metric's total is the first of the facts, named by its label.
+  const facts = usageKnownStats<UsageSummaryMetric>(stats);
   return (
-    <UsagePeriodSummaryBody theme={chartTheme} testID={props.testID} stats={usageKnownStats<UsageSummaryMetric>(stats)}
+    <UsagePeriodSummaryBody theme={chartTheme} testID={props.testID}
+      stats={agentTimeAbove ? [{ ...hero, unit: undefined, caption: hero.caption ?? (comparison === null ? subline : undefined) }, ...facts] : facts}
       spacing={{ body: theme.space.s20, statColumns: theme.space.s24, statRows: theme.space.s16 }}
-      subline={subline} sublineStyle={usagePeriodSummaryStyles.subline} hero={{
-          id: 'total',
-          label: cost ? t('usage.cost') : t('usage.tokens'),
-          value: current ?? UNKNOWN_VALUE,
-          caption: cost ? costFigureCaption : current === null ? t('common.unavailable') : undefined,
-          ...(cost && costBasisChip ? { basis: costBasisChip } : {}),
-          ...(current !== null && qualifier(cost ? 'cost' : 'tokens') ? { qualifier: qualifier(cost ? 'cost' : 'tokens') } : {}),
-          // A total the read could not establish is the quiet dash alone: "— tokens" would read as a measured figure.
-          unit: cost || current === null ? undefined : t('usage.board.page.tokensUnit'),
-          valueFormatter:
-            cost
-              ? formatCost
-              : formatTokenCount,
-          ...(comparison !== null
-            ? {
-                comparison: {
-                  value: comparison.value,
-                  label: subline,
-                  meaning: 'neutral' as const,
-                },
-              }
-            : {})
-      }} coverage={<UsageCoverageLine
+      subline={subline} sublineStyle={usagePeriodSummaryStyles.subline} {...(agentTimeAbove ? {} : { hero })} coverage={<UsageCoverageLine
         slice={props.slice}
         sources={['accounting', 'comparison']}
         onRetry={props.model.refresh}

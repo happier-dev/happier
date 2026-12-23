@@ -369,9 +369,9 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
       ? null : t('usage.board.plans.capacityResets', { time: formatMoment(depleting.window.resetAtMs, projectionNowMs) })) || undefined,
     tone: 'danger',
   } : focus && focusName && forecast?.kind === 'at_reset' ? {
-    figure: t('common.yes'),
-    unit: t('usage.board.plans.burnProjected'),
-    sentence: joinUsageCaption(focusName.title, focus.window.label, forecast.text, focus.window.resetAtMs === null
+    figure: `~${formatPlanPercent(focus.window.pace!.projectedRemainingFraction)}`,
+    unit: t('usage.board.plans.projectionLeftUnit'),
+    sentence: joinUsageCaption(focusName.title, focus.window.label, focus.window.resetAtMs === null
       ? null : t('usage.board.plans.capacityResets', { time: formatMoment(focus.window.resetAtMs, projectionNowMs) })) || undefined,
   } : null);
   if (accounts.length === 0) {
