@@ -2,4 +2,4 @@ export {
     QUALIFIED_CONNECTED_ACCOUNT_MATERIAL_FAILURE_CODES,
     QualifiedConnectedAccountMaterialError,
     type QualifiedConnectedAccountMaterialFailureCode,
-} from '@happier-dev/cli-common/connectedAccounts';
+} from '@happier-dev/cli-common/connectedAccounts/materialError';

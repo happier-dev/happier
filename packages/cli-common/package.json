@@ -78,6 +78,12 @@
       "import": "./dist/connectedAccounts/establishedRuntimeTypes.js",
       "default": "./dist/connectedAccounts/establishedRuntimeTypes.js"
     },
+    "./connectedAccounts/materialError": {
+      "happier-source": "./src/connectedAccounts/materialError.ts",
+      "types": "./dist/connectedAccounts/materialError.d.ts",
+      "import": "./dist/connectedAccounts/materialError.js",
+      "default": "./dist/connectedAccounts/materialError.js"
+    },
     "./connectedAccounts/tokenEndpointFailure": {
       "happier-source": "./src/connectedAccounts/tokenEndpointFailure.ts",
       "types": "./dist/connectedAccounts/tokenEndpointFailure.d.ts",
