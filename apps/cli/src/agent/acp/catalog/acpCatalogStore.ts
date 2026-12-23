@@ -129,7 +129,7 @@ export function createCliAcpCatalogStore(input: Readonly<{
   };
   const writeRecord = async (value: Readonly<{
     record: AcpCatalogRecordV1; expectedRevision: number | 'absent'; sourceSettingsVersion?: number; source?: 'fresh' | 'predecessor';
-  }>) => {
+  }>): Promise<ReturnType<typeof AcpCatalogRowMutationResponseV1Schema.parse> & Readonly<{ cleanup?: AcpCatalogCleanupV1 }>> => {
     const record = AcpCatalogRecordV1Schema.parse(value.record);
     const refs = [...new Set(listAcpCatalogSavedSecretRefsV1(record).map(reference => reference.secretId))];
     const proofs = await captureSavedSecretReferencesForOperation({ expectedScopeKey: scopeKey, references: refs,

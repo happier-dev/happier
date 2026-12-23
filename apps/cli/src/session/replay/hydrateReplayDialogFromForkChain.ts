@@ -199,7 +199,7 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   credentials: StoredCredentials;
   /** A fork's history lease, for Sessions in the chain written before a recovery-key replacement. */
   history?: ResourceDataKeyHistory;
-  resolveAuthorizationHeaders?: Parameters<typeof fetchForkTranscriptSegments>[0]['resolveAuthorizationHeaders'];
+  resolveAuthorizationHeaders?: Parameters<typeof fetchEncryptedTranscriptMessagesPage>[0]['resolveAuthorizationHeaders'];
   startingSessionId: string;
   sourceKind?: string;
   /** Transcript page size. The server caps a single request at 500 rows. */

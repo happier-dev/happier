@@ -364,7 +364,8 @@ const TurnContributionsResolveOperationSchema = z.strictObject({
 const SessionInputAdmitRequestSchema: z.ZodMiniType<
   SessionPendingEnqueueByMachineRequestV1 | SessionPendingExecutionRunEnqueueByMachineRequestV2
 > = z.union([asHostProtocolZod(SessionPendingEnqueueByMachineRequestV1Schema), asHostProtocolZod(SessionPendingExecutionRunEnqueueByMachineRequestV2Schema)]);
-const SessionInputAdmitOperationSchema = z.strictObject({
+const SessionInputAdmitOperationSchema: KindSchema<'session.input.admit', {
+  requestId: typeof OpaqueIdSchema; request: typeof SessionInputAdmitRequestSchema }> = z.strictObject({
   kind: z.literal('session.input.admit'),
   requestId: OpaqueIdSchema,
   request: SessionInputAdmitRequestSchema,
@@ -547,17 +548,17 @@ export const AgentRuntimeDaemonServiceRequestV1Schema: z.ZodMiniType<AgentRuntim
   ]),
 }));
 
-type SessionIdentityResultSchema<Kind extends string, Fields extends z.core.$ZodShape = Record<never, never>> =
+type KindSchema<Kind extends string, Fields extends z.core.$ZodShape = Record<never, never>> =
   z.ZodMiniObject<{ kind: z.ZodMiniLiteral<Kind> } & Fields, z.core.$strict>;
 
 export type AgentRuntimeDaemonServiceSessionIdentityResultSchemas = readonly [
-  SessionIdentityResultSchema<'admitted_facts', { facts: typeof AdmittedFactsSchema }>,
-  SessionIdentityResultSchema<'admitted_facts.released'>,
-  SessionIdentityResultSchema<'workflow_origin.delivery', { delivery: typeof WorkflowOriginDaemonResultSchema }>,
-  SessionIdentityResultSchema<'connected_account.identity.observed'>,
-  SessionIdentityResultSchema<'native_realtime.input.admission', { admission: typeof NativeRealtimeInputAdmissionV1Schema }>,
-  SessionIdentityResultSchema<'native_realtime.input.retired'>,
-  SessionIdentityResultSchema<'agent_start.policy', { policy: typeof AgentStartPolicyV1Schema }>,
+  KindSchema<'admitted_facts', { facts: typeof AdmittedFactsSchema }>,
+  KindSchema<'admitted_facts.released'>,
+  KindSchema<'workflow_origin.delivery', { delivery: typeof WorkflowOriginDaemonResultSchema }>,
+  KindSchema<'connected_account.identity.observed'>,
+  KindSchema<'native_realtime.input.admission', { admission: typeof NativeRealtimeInputAdmissionV1Schema }>,
+  KindSchema<'native_realtime.input.retired'>,
+  KindSchema<'agent_start.policy', { policy: typeof AgentStartPolicyV1Schema }>,
   ...typeof RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS,
   typeof McpRequestAuthResultV1Schema,
   typeof McpRequestAuthClosedV1Schema,

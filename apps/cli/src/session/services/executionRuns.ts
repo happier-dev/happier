@@ -1042,7 +1042,7 @@ export async function waitForExecutionRun(
                 const matchesRequest = disposition === 'observation_timeout'
                     || condition === disposition
                     || condition === 'change' && disposition === 'snapshot'
-                    || condition === 'needs_attention' && disposition === 'terminal'
+                    || condition === 'needs_attention' && !('disposition' in value)
                         && executionRunAttentionWaitEndsAtTerminal(value.result, observationTimeoutMs)
                     || condition === 'terminal_or_needs_attention' && (disposition === 'terminal' || disposition === 'needs_attention');
                 if (!matchesRequest) return { ok: false, code: 'execution_run_wait_result_invalid',

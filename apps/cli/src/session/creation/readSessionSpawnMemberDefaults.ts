@@ -22,6 +22,7 @@ export function readSessionSpawnMemberDefaults(target: PersistedBackendTargetRef
   return {
     ...(permission ? { permissionModeByAgentTargetKey: { [key]: permission } } : {}),
     ...(model ? { modelByAgentTargetKey: { [key]: model } } : {}),
-    connectedServicesByAgentTargetKey: { [key]: readAgentPurposeDefaults({ ...params, accountSettings: settings, onlySavedDefaults: true }) },
+    connectedServicesByAgentTargetKey: { [key]: readAgentPurposeDefaults({
+      agentId: params.agentId, sessionSource: params.sessionSource, purposeCatalog: params.purposeCatalog, onlySavedDefaults: true }) },
   };
 }

@@ -7,7 +7,7 @@ import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConne
 import {
   GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS,
 } from '../../agents/generated/externalSession/sources.js';
-import { assertBackendExternalSessionSourceReferences } from '../../plugins/backendExternalSessionSourceReferences.js';
+import { assertBackendExternalSessionSourceReferences, type BackendExternalSessionSourceReferenceDeclaration } from '../../plugins/backendExternalSessionSourceReferences.js';
 import type { PluginBackendExternalSessionSourceDeclarationV1, PluginBackendExternalSessionSourceInstanceV1 } from '../../plugins/backendDefinitionV1.js';
 import {
   PluginAgentExternalSessionLinkDataSchema,
@@ -48,7 +48,6 @@ type ExternalSessionKeySegmentDeclaration =
     profileField: string;
     when: ExternalSessionWhenDeclaration;
   }>;
-type ExternalSessionInstanceDeclaration = Readonly<PluginBackendExternalSessionSourceInstanceV1>;
 type ExternalSessionSourceDeclaration = Readonly<{
   sourceKind: string;
   transcriptPaging?: PluginBackendExternalSessionSourceDeclarationV1['transcriptPaging'];
@@ -59,7 +58,8 @@ type ExternalSessionSourceDeclaration = Readonly<{
   key: Readonly<{
     segments: readonly ExternalSessionKeySegmentDeclaration[];
   }>;
-  instances?: readonly ExternalSessionInstanceDeclaration[];
+  // Parsing and keys use the authored declaration; only the Account source reads a parsed instance.
+  instances?: BackendExternalSessionSourceReferenceDeclaration['instances'];
 }>;
 type GeneratedExternalSessionSourceDeclaration =
   ExternalSessionSourceDeclaration & Readonly<{ agentId: string }>;
@@ -302,7 +302,8 @@ export function requestsExternalSessionCloudAccountV1(input: unknown): boolean {
 
 /** Source authentication is declared together with its required exact Account selector. */
 export function readExternalSessionCloudAccountSource(
-  declaration: ExternalSessionSourceDeclaration,
+  declaration: Omit<ExternalSessionSourceDeclaration, 'instances'>
+    & Readonly<{ instances?: readonly Readonly<PluginBackendExternalSessionSourceInstanceV1>[] }>,
   raw: unknown,
 ) {
   const instance = declaration.instances?.[0];

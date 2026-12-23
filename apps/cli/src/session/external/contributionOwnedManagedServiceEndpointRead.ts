@@ -9,6 +9,7 @@ import type {
     ManagedServiceHandle,
 } from '@happier-dev/plugin-sdk/managed-services';
 
+import { isSpawnManagedServiceSpec } from '@/plugins/runtime/invocation/services/managedServiceSpecNormalization';
 import type { CreateAgentInvocationServices } from '@/plugins/runtime/invocation/services/types';
 
 import type { AgentExternalSessionsManagedEndpointReadHost, AgentLocalHistoryManagedEndpointDeleteHost } from './agentExternalSessionsInvocation';
@@ -165,7 +166,7 @@ export function createContributionOwnedManagedServiceEndpointReadHost(params: Re
             );
         }
         if (admit === 'attachedOnly' && spec.mode.kind !== 'attach') return null;
-        if (nativeHome && spec.mode.kind === 'spawn') {
+        if (nativeHome && isSpawnManagedServiceSpec(spec)) {
             if (!retainCleanup) throw new Error('Retained native endpoint lacks operation custody');
             const retainedServices = await createServices(randomUUID(), signal);
             const handle = await retainedServices.managedServices.supervise({

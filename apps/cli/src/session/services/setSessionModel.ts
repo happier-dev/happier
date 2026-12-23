@@ -441,7 +441,7 @@ export async function setSessionModel(params: Readonly<{
         requestedSelection, reason: 'model_mutation_owner_changed' };
       const qualifiedSelection = 'source' in request.selection
         ? { v: 2 as const, ref: request.selection, updatedAt: 0 } : null;
-      const candidate = qualifiedSelection ? createModelIntentV2MetadataCasCandidate({ selection: qualifiedSelection })
+      const candidate: ReturnType<typeof createModelIntentMetadataCasCandidate> = qualifiedSelection ? createModelIntentV2MetadataCasCandidate({ selection: qualifiedSelection })
         : createModelIntentMetadataCasCandidate({
         selection: requestedSelection,
         captureBefore: params.captureBefore,
@@ -462,7 +462,7 @@ export async function setSessionModel(params: Readonly<{
       if (!candidateState.accepted || candidateState.updatedAt === null) {
         return {
           ok: false as const,
-          status: 'refusal' in candidateState && candidateState.refusal === 'unsupported' ? 'unsupported' as const : 'superseded' as const,
+          status: candidateState.refusal === 'unsupported' ? 'unsupported' as const : 'superseded' as const,
           sessionId: sessionTarget.sessionId,
           activeSelection: request.currentSelection,
           requestedSelection,
@@ -483,7 +483,7 @@ export async function setSessionModel(params: Readonly<{
       return {
         ...updated,
         selection: requestedSelection,
-        ...('reversal' in candidateState && candidateState.reversal ? { reversal: candidateState.reversal } : {}),
+        ...(candidateState.reversal ? { reversal: candidateState.reversal } : {}),
       };
     },
     resolveAndInvokeActiveOwnerAfterConflict: async () => {

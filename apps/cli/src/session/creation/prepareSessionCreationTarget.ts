@@ -41,12 +41,11 @@ async function createSessionCheckoutWithScm(input: Parameters<CreateSessionCheck
         branchName: resolved.realization.branchName,
         sourceRootPath: resolved.sourceRootPath,
         created: resolved.realization.created,
+        reused: !resolved.realization.created,
         ...(resolved.realization.worktreeInclude ? { worktreeInclude: resolved.realization.worktreeInclude } : {}),
       }
     : {
         success: false as const,
-        worktreePath: '',
-        branchName: '',
         errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED,
       };
   return result;

@@ -756,6 +756,7 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
    */
   acpConfigOptionsV1?: SessionOwnerCompatibilityViewV1['acpConfigOptionsV1'],
   sessionConfigOptionsV1?: SessionOwnerCompatibilityViewV1['sessionConfigOptionsV1'],
+  providerBindingV1?: SessionOwnerCompatibilityViewV1['providerBindingV1'],
   /**
    * Desired ACP session mode override selected by the user (UI/CLI).
    *

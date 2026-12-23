@@ -28,7 +28,7 @@ export function createCliAgentCatalogActionDeps(
           // Publication may retire after acknowledgement; the durable row receipt still succeeds.
           if (result.status === 'updated') return { ok: true as const,
             revision: result.revision,
-            ...('cleanup' in result ? { cleanup: result.cleanup } : {}),
+            ...('cleanup' in result && result.cleanup ? { cleanup: result.cleanup } : {}),
           };
           if (result.status === 'unchanged') return { ok: false as const,
             errorCode: 'acp_catalog_unavailable', error: 'acp_catalog_unavailable',

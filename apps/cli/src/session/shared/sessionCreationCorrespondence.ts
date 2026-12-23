@@ -16,7 +16,7 @@ export function projectSessionBirthRole(role: ResolvedRoleV1): Pick<SpawnSession
 export function bindRawSpawnStartCorrespondence(input: Readonly<{
   recipe: Omit<SessionCreationRecipeInputV1, 'execution' | 'organization'>;
   execution: SessionCreationRecipeInputV1['execution'];
-  sessionCreationTag?: string | undefined;
+  sessionCreationTag?: SpawnSessionOptions['sessionCreationTag'];
 }>) {
   return buildSessionCreationCorrespondence({
     identity: input.sessionCreationTag ? { sessionCreationTag: input.sessionCreationTag }

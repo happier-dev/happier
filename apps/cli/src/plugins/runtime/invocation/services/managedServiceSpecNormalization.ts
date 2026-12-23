@@ -87,6 +87,10 @@ type NormalizeManagedServiceVariant<Spec extends ManagedServiceSpec> =
 export type NormalizedManagedServiceSpec =
     NormalizeManagedServiceVariant<ManagedServiceSpec>;
 
+export function isSpawnManagedServiceSpec(spec: ManagedServiceSpec): spec is Extract<ManagedServiceSpec, { mode: { kind: 'spawn' } }> {
+    return spec.mode.kind === 'spawn';
+}
+
 function isNativeManagedServiceSpec(
     spec: ManagedServiceSpec,
 ): spec is Extract<ManagedServiceSpec, { mode: { kind: 'native' } }> {

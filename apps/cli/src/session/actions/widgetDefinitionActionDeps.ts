@@ -10,7 +10,7 @@ export function createCliWidgetDefinitionActionDepsV1(input: Readonly<{
     transport: WidgetDefinitionArtifactTransportV1; accountId: string; serverHttpBaseUrl?: string;
     getDeps(): ActionExecutorDeps;
     readCandidates(signal?: AbortSignal, session?: Readonly<{ serverId: string; sessionId: string }>, requiredPluginId?: string): Promise<readonly (WidgetInputDescriptorV1 & WidgetCandidateIdentityV1)[]>;
-}>): Pick<ActionExecutorDeps, 'widgetDefinitionArtifacts' | 'widgetLayoutFragmentArtifacts' | 'readSessionWidgetDefinitionSource'> {
+}>): Required<Pick<ActionExecutorDeps, 'widgetDefinitionArtifacts' | 'widgetLayoutFragmentArtifacts' | 'readSessionWidgetDefinitionSource'>> {
     const run = <T>(operation: () => Promise<T>) => input.serverHttpBaseUrl ? runWithServerHttpBaseUrl(input.serverHttpBaseUrl, operation) : operation();
     const transport: WidgetDefinitionArtifactTransportV1 = {
         read: (id, options) => run(() => input.transport.read(id, options)),

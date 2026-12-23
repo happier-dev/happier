@@ -15,7 +15,7 @@ import { resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 export type CliWorkflowRequestHeaders = (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
 export type CliWorkflowCurrentSessionValue = (key: 'path' | 'host' | 'machineId', signal?: AbortSignal) => Promise<string | null>;
 export type CliWorkflowRunStorageFactory = (caller?: Readonly<{ actionId: string; context: ActionExecutorContext }>
-  | Pick<WorkflowCombinedRunStartV1, 'parent' | 'context'> | WorkflowCombinedRunStartV1,
+  | (Pick<WorkflowCombinedRunStartV1, 'parent' | 'context'> & Readonly<{ start?: undefined }>) | WorkflowCombinedRunStartV1,
   retainedRequesterContext?: ActionExecutorContext, readHost?: ReadCombinedRunHostV1) => WorkflowAccountRunActionDeps['storage'];
 export type CliWorkflowRunStorage = Readonly<{
   workflowRunServerHttpBaseUrl: string;
@@ -36,7 +36,7 @@ export function createCliWorkflowRunStorage(
     // Private Account custody retains ordinary Run access. HTTP-only callers
     // spend their admitted signed parent rather than the installed Account.
     const combined = caller && 'parent' in caller ? caller : undefined;
-    const readCombinedPlacement = combined && 'start' in combined
+    const readCombinedPlacement = combined?.start
       ? async () => (await import('@happier-dev/protocol/actions/executor/workflowRunActions')).resolveWorkflowCombinedRunPlacementV1(
         combined, combined.start.runId, readHost, directory => resolveCanonicalAbsolutePath(directory)?.path ?? null)
       : undefined;

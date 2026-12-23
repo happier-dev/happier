@@ -1,4 +1,5 @@
 import { readTeamCredentialLaunchReadinessRefusal } from '@happier-dev/protocol/teams/credentials/readTeamCredentialLaunchReadinessV1';
+import type { TeamCredentialRouteV1 } from '@happier-dev/protocol/teams';
 
 import { createTeamCredentialLaunchFailureCause } from './sessionTeamCredentialLaunchError';
 

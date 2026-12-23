@@ -729,11 +729,11 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
   const events = params.events ?? openSessionEventSource({ ...params, watch });
   if (!ownsEvents) events.setWatch(watch);
   const readTerminalReply = async () => {
-    if (!params.replyCredentials) return;
+    if (!params.replyCredentials) return undefined;
     try {
       const original = await readOriginalReply({ ...params, credentials: params.replyCredentials });
       params.signal?.throwIfAborted();
-      if (original.status !== 'available' || isPublishedWorkflowDiscussionAnswer(original.progress)) return;
+      if (original.status !== 'available' || isPublishedWorkflowDiscussionAnswer(original.progress)) return undefined;
       const { outcome, acceptedTurnId } = original.progress;
       if (outcome && !('result' in outcome)) {
         return { observation: { kind: 'fulfilled', outcome } as const, acceptedTurnId };
@@ -742,6 +742,7 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
       // Unavailable custody is not completion; the original input remains observable.
       params.signal?.throwIfAborted();
     }
+    return undefined;
   };
   try {
     while (!params.signal?.aborted) {

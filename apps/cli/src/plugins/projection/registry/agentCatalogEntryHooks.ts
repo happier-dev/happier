@@ -9,7 +9,7 @@ import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runt
 import { createPreflightCatalogCleanupScope, type PreflightCatalogCleanupScope } from '@/capabilities/probes/preflightCatalogCleanupScope';
 import { AgentPreflightDeadlineError, isAgentPreflightDeadlineAbort } from '@/capabilities/probes/preflightDeadline';
 
-import type { ManagedServiceSpec, ManagedServices } from '@happier-dev/plugin-sdk/managed-services';
+import type { ManagedServices } from '@happier-dev/plugin-sdk/managed-services';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { JsonValue, PluginPath } from '@happier-dev/plugin-sdk';
 import type { AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
@@ -55,6 +55,7 @@ import type {
     ManagedServiceSessionBaseUrlResolver,
     ManagedServiceSessionClientAccessResolver,
 } from '@/plugins/runtime/invocation/services/managedServiceEndpointProjection';
+import { isSpawnManagedServiceSpec } from '@/plugins/runtime/invocation/services/managedServiceSpecNormalization';
 import type {
     ConnectedServiceProviderRuntimeAuthAdapter,
     ConnectedServiceRuntimeAuthAdapterResult,
@@ -938,10 +939,6 @@ async function withPreparedPreflightCommand<T>(
 }
 
 type PreflightCommandRequest = Parameters<AgentPreflightSessionControlsProbeContextV1['withDeclaredJsonRpcClient']>[0];
-
-function isSpawnManagedServiceSpec(spec: ManagedServiceSpec): spec is Extract<ManagedServiceSpec, { mode: { kind: 'spawn' } }> {
-    return spec.mode.kind === 'spawn';
-}
 
 function isExactPreflightCommand(
     command: AgentPreflightSessionControlsCommandV1,

@@ -126,6 +126,15 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
       }));
     }
   }
+  const configuration: AgentStartContextV1['baseline']['configuration'] = applied ? {
+    agentTarget: input.backendTarget, permissionMode: ceiling,
+    modelSelection: model && 'source' in model ? createPersonalSessionModelSelection(model, 0) : model,
+    agentModeId: mode, configOptions,
+    ...(typeof metadata.profileId === 'string' ? { profileId: metadata.profileId } : {}),
+    connectedServices: applied.teamCredentialModel ? undefined : applied.connectedServices,
+    capabilitySelection: readSessionCapabilitySelectionFromMetadataV1(metadata),
+    ...(metadata.transcriptStorage === 'direct' || metadata.transcriptStorage === 'persisted' ? { transcriptStorage: metadata.transcriptStorage } : {}),
+  } : undefined;
   return {
     caller: workflowRun
       ? { kind: 'originless', runId: workflowRun.runId, runDepth: workflowRun.runDepth,
@@ -135,15 +144,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
     baseline: { machineId: input.machineId, directory: input.directory,
       ...(input.directParentCustody && !workflowRun ? { directParentCustody: true } : {}),
       ...(appliedTeamModelSelection ? { appliedTeamModelSelection } : {}),
-      ...(applied ? { configuration: {
-      agentTarget: input.backendTarget, permissionMode: ceiling,
-      modelSelection: model && 'source' in model ? createPersonalSessionModelSelection(model, 0) : model,
-      agentModeId: mode, configOptions,
-      ...(typeof metadata.profileId === 'string' ? { profileId: metadata.profileId } : {}),
-      connectedServices: applied.teamCredentialModel ? undefined : applied.connectedServices,
-      capabilitySelection: readSessionCapabilitySelectionFromMetadataV1(metadata),
-      ...(metadata.transcriptStorage === 'direct' || metadata.transcriptStorage === 'persisted' ? { transcriptStorage: metadata.transcriptStorage } : {}),
-    } } : {}) },
+      ...(configuration ? { configuration } : {}) },
     ledSubtreeSessionIds: [], roles, crew: sessionRoles?.crew, callerPermissionCeiling: ceiling,
     availableAgentTargetKeys: input.availableAgentTargetKeys,
     workDepthLimit: input.settings?.workDepthLimit ?? 4,

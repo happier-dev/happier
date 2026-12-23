@@ -3,7 +3,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
 import { readSessionSetupConnectedResourceIdsV1, usesRequesterSessionSetupConnectedAccountsV1, type SessionSetupConnectedAccountsV1,
   type SessionStartConnectedServiceFactsV1, type SessionStartConnectedServiceOverridesV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
-import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { createAccountServerActionDeps, type AccountServerActionFixedHome } from '@/api/accountServerActionDeps';
 import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readSessionTeamCredentialResourceCatalog } from '@/session/services/sessionTeamCredentialCatalog';
@@ -20,7 +20,7 @@ export async function readSessionStartConnectedServiceFacts(input: Readonly<{
   context: ActionExecutorContext;
   executionMachineId?: string;
 }> & Pick<Parameters<typeof createAccountServerActionDeps>[0],
-  'serverId' | 'serverHttpBaseUrl' | 'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'>):
+  'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'> & AccountServerActionFixedHome):
 Promise<SessionStartConnectedServiceFactsV1> {
   const { choices, agentId, credentials, operationContext, context } = input;
   const signal = context.signal;
@@ -43,8 +43,10 @@ Promise<SessionStartConnectedServiceFactsV1> {
   })();
   const resourceIds = readSessionSetupConnectedResourceIdsV1(choices, purposes, input.overrides);
   if (!resourceIds.length) return { purposes };
+  const fixedHome: AccountServerActionFixedHome = input.serverId === undefined ? {}
+    : { serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl };
   const { homeDomainAction } = createAccountServerActionDeps({ credentials, token: credentials.token,
-    serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl, serverIdentityId: input.serverIdentityId,
+    ...fixedHome, serverIdentityId: input.serverIdentityId,
     externalActionMachineInstallationId: input.externalActionMachineInstallationId,
     externalActionMachineRequestPrivateKey: input.externalActionMachineRequestPrivateKey,
   });

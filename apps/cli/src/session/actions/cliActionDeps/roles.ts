@@ -25,6 +25,7 @@ import { getActiveAccountSettingsSnapshotLifetimeToken, isActiveAccountSettingsS
 import { readPreparedAccountRoleOverrides } from '@/session/roles/sessionRoleContext';
 import type { readSessionPreparationFailureDiagnostic } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { hasReceivedWorkflowSessionRoleAuthority } from '../sessionRoleRpcOrigin';
 export function createCliRolesActionDeps(
   params: Pick<CliActionDepsParams, 'token' | 'credentials' | 'getCurrentResolvedRoles' | 'getCurrentSessionMetadata' | 'getCurrentSessionBackendTarget' | 'getCurrentAppliedChildSelection' | 'getSessionRoleContext' | 'getCurrentWorkspaceWrites' | 'prepareWorkspaceWritesPolicy' | 'readPluginRoles' | 'savedSecretOperationContext' | 'serverHttpBaseUrl' | 'sessionActionRpcTransport' | 'sessionId' | 'stageSessionStateMutation'>,
@@ -163,12 +164,9 @@ export function createCliRolesActionDeps(
         if (!target) throw new RoleActionRefusalV1('target_unavailable');
         const baselineModel = baseline?.modelSelection && ('ref' in baseline.modelSelection
           ? baseline.modelSelection.ref : baseline.modelSelection);
-        // A Team model stays with its launch owner; Role engines name personal models only.
-        const modelSelection = baselineModel && 'source' in baselineModel && baselineModel.source === 'team_resource'
-          ? undefined : baselineModel;
         const appliedChildSelection = readAppliedSelection ? await readAppliedSelection() : baseline ? {
-          status: 'applied' as const, modelId: modelSelection?.modelId ?? null,
-          ...(modelSelection ? { modelSelection } : {}),
+          status: 'applied' as const, modelId: baselineModel?.modelId ?? null,
+          ...(baselineModel ? projectSessionModelRefToExecutionModelSelection(baselineModel) : {}),
         } : undefined;
         if (appliedChildSelection?.status !== 'applied') throw new RoleActionRefusalV1('target_unavailable');
         const { readCliSessionEngineBaselineV1 } = await import('../resolveCliAgentStartContextV1');

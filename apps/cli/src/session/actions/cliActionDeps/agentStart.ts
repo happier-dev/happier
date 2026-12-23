@@ -13,6 +13,7 @@ import { resolveCliActionCallerSession } from '../resolveCliActionCallerSession'
 import type { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { readPreparedAccountRoleOverrides } from '@/session/roles/sessionRoleContext';
+import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 export function createCliAgentStartContext(
@@ -136,9 +137,9 @@ export function createCliAgentStartContext(
             return await readCurrentRunnerAgentStartPolicyV1(session.sessionId, context.signal, environment);
           }
           const currentSettings = params.actionsSettingsProvider?.getAccountSettings?.();
-          if (currentSettings || !params.credentials) return currentSettings ?? null;
+          if (currentSettings || !params.credentials) return currentSettings ? projectRequesterAgentStartPolicyV1(currentSettings) : null;
           const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
-          return (await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking' })).settings;
+          return projectRequesterAgentStartPolicyV1((await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking' })).settings);
         }) : null,
         readsRoles ? measureActionStartPhaseV1(context, 'agent_inventory',
           async () => readEffectiveDeps().agentsBackendsList?.({ includeDisabled: false })) : undefined,
@@ -205,7 +206,7 @@ export function createCliAgentStartContext(
         return refuse('engine_unavailable', appliedChildSelection?.status === 'unavailable' ? appliedChildSelection.failureCause : undefined);
       }
     }
-    return { ...resolved, ...(settings && 'machineDriveReach' in settings ? { machineDriveReach: settings.machineDriveReach } : {}),
+    return { ...resolved, ...(settings?.machineDriveReach ? { machineDriveReach: settings.machineDriveReach } : {}),
       botPausedAt: session.botPausedAt, ...(scopeOnly ? { baseline: {
       machineId: resolved.baseline.machineId, directory: resolved.baseline.directory,
     } } : {}) };

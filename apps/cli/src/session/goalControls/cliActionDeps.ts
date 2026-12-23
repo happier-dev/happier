@@ -1,7 +1,7 @@
 import type { CliActionDepsParams, CurrentMachineControlIdentity } from '../actions/cliActionDeps/types';
 import type { logger } from '@/ui/logger';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
+import type { ActionExecutorDeps, ActionExecutorContext, SessionGoalSetRequestV1 } from '@happier-dev/protocol';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import type { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -34,7 +34,7 @@ export function createCliGoalActionDeps(
   const callRoutedSessionGoalControl = async (
     sessionId: string,
     operation: 'get' | 'set' | 'clear',
-    request: Record<string, unknown>,
+    request: SessionGoalSetRequestV1,
     options?: Readonly<{ resumeInactiveWithInitialGoal?: boolean; context?: RpcActionExecutorContext; signal?: AbortSignal; actionRequestId?: string; serverId?: string | null }>,
   ): Promise<unknown> => {
     const preparationStartedAt = performance.now();
@@ -176,7 +176,7 @@ export function createCliGoalActionDeps(
     sessionGoalSet: async ({ sessionId, objective, status, tokenBudget, ...options }) => {
       return await callRoutedSessionGoalControl(sessionId, 'set', {
         ...(typeof objective === 'string' ? { objective } : {}),
-        ...(typeof status === 'string' && status.trim().length > 0 ? { status: status.trim() } : {}),
+        ...(status ? { status } : {}),
         ...(typeof tokenBudget !== 'undefined' ? { tokenBudget: tokenBudget ?? null } : {}),
       }, options);
     },
