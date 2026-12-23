@@ -162,11 +162,11 @@ describe('approval principal names', () => {
     });
 
     it.each([
-        { operation: 'Group override', change: { managedGroupDefaults: { teamGroupId: groupId, defaults: { approvalProfileId: null } } }, choice: true },
-        { operation: 'Team default', change: { managedDefaults: { team: { approvalProfileId: null }, groups: {} } }, choice: true },
-        { operation: 'Group override without a profile field', change: { managedGroupDefaults: { teamGroupId: groupId, defaults: {} } }, choice: false },
-        { operation: 'Team defaults clear', change: { managedDefaults: null }, choice: false },
-    ])('reads an explicit no-profile choice in a $operation approval', async ({ change, choice }) => {
+        { operation: 'Group override', change: { managedGroupDefaults: { teamGroupId: groupId, defaults: { approvalProfileId: null } } }, reads: 'approvals.projectFields.profileEachAccount' as const },
+        { operation: 'Team default', change: { managedDefaults: { team: { approvalProfileId: null }, groups: {} } }, reads: 'approvals.projectFields.profileEachAccount' as const },
+        { operation: 'Group override without a profile field', change: { managedGroupDefaults: { teamGroupId: groupId, defaults: {} } }, reads: 'approvals.projectFields.profileNotSet' as const },
+        { operation: 'Team defaults clear', change: { managedDefaults: null }, reads: 'approvals.projectFields.profileNotSet' as const },
+    ])('reads what applies without a profile in a $operation approval, never a bare None (SEC-REVIEW F1, F2)', async ({ change, reads }) => {
         const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://builtin-policy-review.test', accountId: 'viewer' });
         harness.answer(home, 'POST /v1/session-access/principals/resolve', {
             select: input => ({ body: { v: 1, principals: (input as { subjects: { kind: string }[] }).subjects
@@ -177,10 +177,7 @@ describe('approval principal names', () => {
         try {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(team.name));
             const label = t('teams.settings.memberDefaults.approvalProfile');
-            const none = t('teams.settings.memberDefaults.approvalProfileNone');
-            const text = screen.getTextContent();
-            if (choice) expect(text).toContain(`${label} ${none}`);
-            else expect(text).not.toContain(label);
+            expect(screen.getTextContent()).toContain(`${label} ${t(reads)}`);
             expect(harness.requestsFor('/v1/artifacts/read')).toHaveLength(0);
         } finally { await screen.unmount(); }
     });

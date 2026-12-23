@@ -1,5 +1,14 @@
 import { readRecord } from '../../inputs/inputRecords.js';
-import type { ApprovalActionReference } from '../actionApprovalPresentation.js';
+import type { ApprovalActionReference, ApprovalProfileUnsetReading } from '../actionApprovalPresentation.js';
+
+/**
+ * Home, Team and Group defaults are replaced whole and shared: a null profile falls back to each person's own Account
+ * settings, a left-out one to the next defaults in line, which `leftOut` names.
+ */
+export function readDefaultsProfileApprovalReference(value: unknown, leftOut: ApprovalProfileUnsetReading): ApprovalActionReference | undefined {
+  if (value === undefined) return { kind: 'approvalProfile', id: null, unset: leftOut };
+  return value === null || typeof value === 'string' && value.trim() ? { kind: 'approvalProfile', id: value, unset: 'eachAccountSettings' } : undefined;
+}
 
 /** Home, Team, and Group defaults share the same placement document. */
 export function readDefaultsPlacementApprovalReference(

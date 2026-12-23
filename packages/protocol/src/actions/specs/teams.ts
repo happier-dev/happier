@@ -115,7 +115,7 @@ import { redactObservationInputPaths } from './observationRedaction.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { teamCredentialMutationRequiresUiConfirmation, teamCredentialNativeDisclosureApprovalSummary } from './teamCredentialApproval.js';
 import { formatGovernanceApprovalSummary, type ApprovalPresentationContext } from './definition.js';
-import { readDefaultsPlacementApprovalReference } from './governanceDefaultsApproval.js';
+import { readDefaultsPlacementApprovalReference, readDefaultsProfileApprovalReference } from './governanceDefaultsApproval.js';
 import { TeamMembershipHistoryInputV1Schema, TeamMembershipHistoryReadinessV1Schema,
   TeamMembershipHistoryPreparationResultV1Schema } from '../../teams/membershipHistoryPreparationV1.js';
 
@@ -135,6 +135,19 @@ const TEAM_POLICY_INPUT_HINTS = {
   approvalField('managedDefaults', 'Team member defaults', { widget: 'json' }),
   approvalField('managedGroupDefaults', 'Group member defaults', { widget: 'json' }),
 ] };
+/** The review reads the replaced defaults by the words the Team page uses. */
+const TEAM_POLICY_DEFAULTS_TITLES: Readonly<Record<string, string>> = {
+  managedDefaults: 'teams.settings.memberDefaults.title',
+  'managedDefaults.team': 'teams.settings.memberDefaults.teamDefault',
+  'managedDefaults.groups': 'teams.groups.title',
+  'managedDefaults.groups.[].defaults': 'teams.settings.memberDefaults.groupDefault',
+  managedGroupDefaults: 'teams.settings.memberDefaults.title',
+  'managedGroupDefaults.defaults': 'teams.settings.memberDefaults.groupDefault',
+};
+const TEAM_POLICY_REVIEW_FIELDS = [
+  ...TEAM_POLICY_INPUT_HINTS.fields.filter(field => !Object.hasOwn(TEAM_POLICY_DEFAULTS_TITLES, field.path)),
+  ...Object.entries(TEAM_POLICY_DEFAULTS_TITLES).map(([path, title]) => approvalField(path, title, { widget: 'json' })),
+];
 const TEAM_ARCHIVE_INPUT_HINTS = {
   description: 'Waiting invitations are permanently revoked. Restoring the Team does not restore them.',
   fields: [TEAM_ID_FIELD],
@@ -964,13 +977,22 @@ function createTeamActionSpecs(): TeamActionSpecs {
     voiceClientToolName: 'teams_policy_set',
     approvalPolicy: { uiConfirmation: 'direct' },
     approvalPresentation: {
-      inputHints: TEAM_POLICY_INPUT_HINTS,
+      inputHints: { ...TEAM_POLICY_INPUT_HINTS, fields: TEAM_POLICY_REVIEW_FIELDS },
+      clearInputPaths: ['managedDefaults', 'managedGroupDefaults.defaults'],
+      // These saves replace the stored defaults: a profile left out goes, and so does a Group left out of the list.
+      // A Group's name is always there; declared, it stays ahead of the defaults it names.
+      absentInputPaths: [
+        'managedDefaults.team.approvalProfileId',
+        'managedDefaults.groups.[]', 'managedDefaults.groups.[].teamGroupId', 'managedDefaults.groups.[].defaults.approvalProfileId',
+        'managedGroupDefaults.teamGroupId', 'managedGroupDefaults.defaults.approvalProfileId',
+      ],
       referenceForField: (path, value, input, parent) => {
-        if (path === 'managedDefaults.team.approvalProfileId' || path === 'managedGroupDefaults.defaults.approvalProfileId'
-          || path === 'managedDefaults.groups.[].defaults.approvalProfileId') {
-          if (value === null || (typeof value === 'string' && value.trim())) return { kind: 'approvalProfile', id: value };
-          return undefined;
+        if (path === 'managedDefaults.team.approvalProfileId') return readDefaultsProfileApprovalReference(value, 'notSetForTeam');
+        if (path === 'managedGroupDefaults.defaults.approvalProfileId' || path === 'managedDefaults.groups.[].defaults.approvalProfileId') {
+          return readDefaultsProfileApprovalReference(value, 'notSetForGroup');
         }
+        if (path === 'managedDefaults.groups.[]') return value === undefined
+          ? { kind: 'approvalProfile', id: null, unset: 'unlistedGroups' } : undefined;
         if (typeof value !== 'string' || !value.trim()) return undefined;
         if (path === 'managedGroupDefaults.teamGroupId' || path === 'managedDefaults.groups.[].teamGroupId') {
           const teamId = readRecord(input).teamId;

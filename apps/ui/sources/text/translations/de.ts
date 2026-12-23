@@ -2590,6 +2590,7 @@ export const de: TranslationStructure = {
   approvals: {
     publicLinkFields: { document: "Dokument", audience: "Zielgruppe", anonymous: "Alle mit dem Link", signedIn: "Angemeldete Personen", consent: "Einwilligung verlangen", networkOff: "Netzwerkzugriff deaktivieren", preserveExisting: "Bestehende Veröffentlichung behalten" },
     projectFields: { project: "Projekt", yourDefaults: "Deine Standards", sharedDefaults: "Gemeinsame Standards", profileNotSet: "Hier ist keins festgelegt. Falls hier zuvor ein Profil festgelegt war, wird es entfernt.", profileEachAccount: "Die eigenen Kontoeinstellungen jeder Person" },
+    defaultsFields: { thenAccount: "Danach gelten die eigenen Kontoeinstellungen jeder Person.", thenHome: "Danach gilt der Home-Standard, sonst die eigenen Kontoeinstellungen jeder Person.", thenTeam: "Danach gilt ein Standard einer anderen Gruppe, des Teams oder der Home, sonst die eigenen Kontoeinstellungen jeder Person.", unlistedGroups: "Jede Gruppe, die hier nicht aufgeführt ist, verliert alle ihre Standards, auch ihr Freigabeprofil." },
     requesterRunsAs: "Ausführung als",
     requesterWritesWith: "Schreibzugriff über",
     requesterAction: "Aktion",

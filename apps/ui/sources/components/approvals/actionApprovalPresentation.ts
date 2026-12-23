@@ -165,7 +165,7 @@ export function readActionApprovalSubject(input: ActionApprovalPresentationInput
     if (input.actionId === HOME_HUB_LAYOUT_UPDATE_ACTION_ID) return undefined;
     const references = describeApprovalActionFields({ ...input, actionArgs: input.actionArgs }).rows.flatMap(row => row.kind === 'value'
         ? [...(row.reference ? [row.reference] : []), ...(row.entries?.flatMap(entry => entry.reference ? [entry.reference] : []) ?? [])]
-        : []);
+        : []).filter(reference => !(reference.kind === 'approvalProfile' && reference.id === null)); // A null profile names nothing.
     // The catalog row owns naming. The header only names the Action.
     if (references.some(reference => reference.kind === 'machinePreset' || reference.kind === 'machinePool'
         || reference.kind === 'teamCredentialResource')) return undefined;

@@ -887,6 +887,24 @@ function readSessionTagName(state: ReturnType<typeof storage.getState>, referenc
     return tag && tag.archivedAt === null ? readSessionOrganizationTagLabel(tag) : null;
 }
 
+/**
+ * A null profile says what applies instead (the person's own, or each person's own, Account settings); a profile left
+ * out of replaced defaults says it goes and, for a Home, Team or Group, what applies next; a default picker's null is
+ * its None choice.
+ */
+function readUnsetApprovalProfile(unset: Extract<ApprovalReference, { kind: 'approvalProfile' }>['unset']): string {
+    switch (unset) {
+        case undefined: return approvalProfileDefaultNoneTitle();
+        case 'accountSettings': return t('approvalProfilePage.startAccount');
+        case 'eachAccountSettings': return t('approvals.projectFields.profileEachAccount');
+        case 'notSet': return t('approvals.projectFields.profileNotSet');
+        case 'notSetForHome': return `${t('approvals.projectFields.profileNotSet')} ${t('approvals.defaultsFields.thenAccount')}`;
+        case 'notSetForTeam': return `${t('approvals.projectFields.profileNotSet')} ${t('approvals.defaultsFields.thenHome')}`;
+        case 'notSetForGroup': return `${t('approvals.projectFields.profileNotSet')} ${t('approvals.defaultsFields.thenTeam')}`;
+        case 'unlistedGroups': return t('approvals.defaultsFields.unlistedGroups');
+    }
+}
+
 function resolveApprovalReferenceReading(reference: ApprovalReference | undefined, literal: string, approvalServerId: string | null, sources: ApprovalReferenceSources): ApprovalReferenceReading {
     const { serverId, sessionReading, viewer, ownHome, artifact, machine, sessionMachine, mcp, registries, agents, declarations } = sources;
     if (reference?.kind === 'sessionTag') return { text: sources.sessionTagName ?? '', named: Boolean(sources.sessionTagName) };
@@ -1094,11 +1112,7 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
     }
     if (reference?.kind === 'approvalProfile') {
         const label = t('teams.settings.memberDefaults.approvalProfile');
-        // A null profile says what applies instead (the person's own, or each person's own, Account settings); a
-        // profile left out of replaced defaults says it goes; a default picker's null is its None choice.
-        if (reference.id === null) return { text: reference.unset === 'accountSettings' ? t('approvalProfilePage.startAccount')
-            : reference.unset === 'eachAccountSettings' ? t('approvals.projectFields.profileEachAccount')
-            : reference.unset === 'notSet' ? t('approvals.projectFields.profileNotSet') : approvalProfileDefaultNoneTitle(), named: true, label };
+        if (reference.id === null) return { text: readUnsetApprovalProfile(reference.unset), named: true, label };
         // A built-in profile is not an Artifact; it reads by its one translated name.
         const builtInName = builtInApprovalProfileTitle(reference.id);
         if (builtInName) return { text: builtInName, named: true, label };

@@ -221,8 +221,11 @@ export type ApprovalStructuredAnswersProjection =
 /**
  * What a null profile falls back to: the person's own Account settings (`accountSettings`), each person's own when
  * the choice is shared (`eachAccountSettings`), or, left out of a replaced group (`notSet`), whatever other defaults apply.
+ * Home, Team and Group defaults name those (`notSetForHome`, `notSetForTeam`, `notSetForGroup`); `unlistedGroups` says
+ * that a replaced list of Group defaults drops every Group it leaves out.
  */
-export type ApprovalProfileUnsetReading = 'accountSettings' | 'eachAccountSettings' | 'notSet';
+export type ApprovalProfileUnsetReading = 'accountSettings' | 'eachAccountSettings' | 'notSet'
+  | 'notSetForHome' | 'notSetForTeam' | 'notSetForGroup' | 'unlistedGroups';
 
 export type ApprovalStructuredValueEntry = Readonly<{
   label: string; value: string | null; depth: number;
@@ -1000,24 +1003,29 @@ function appendApprovalStructuredMembers(value: unknown, depth: number, output: 
   const members: [string | undefined, string, unknown][] = Array.isArray(value)
     ? value.map((item, index) => [undefined, String(index + 1), item])
     : Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, humanizeApprovalKey(key), item]);
-  const absent = references?.absentPaths;
-  const leads = (key: string | undefined) => key !== undefined && absent !== undefined && absent.some(path =>
-    path === `${references!.path}.${key}` || path.startsWith(`${references!.path}.${key}.`));
-  // A declared member, or the group that holds it, reads first, so a long sibling can't push it down.
-  const ordered = absent ? [...members.filter(([key]) => leads(key)), ...members.filter(([key]) => !leads(key))] : members;
-  if (references && isRecord(value)) appendAbsentApprovalMembers(value, depth, output, references);
+  const absent = references?.absentPaths ?? [];
+  const declaredAt = (key: string | undefined) => absent.findIndex(path => key !== undefined
+    && (path === `${references!.path}.${key}` || path.startsWith(`${references!.path}.${key}.`)));
+  // A declared member, or the group that holds it, reads first and in the declared order, so neither a long sibling nor
+  // the order of the request can push it down.
+  const ordered = [...members.filter(([key]) => declaredAt(key) >= 0).sort(([left], [right]) => declaredAt(left) - declaredAt(right)),
+    ...members.filter(([key]) => declaredAt(key) < 0)];
+  if (references && (isRecord(value) || Array.isArray(value))) appendAbsentApprovalMembers(value, depth, output, references);
   for (const [key, label, item] of ordered) appendApprovalStructuredEntries(key, label, item, depth, output, widgetStructure,
     references ? { ...references, path: `${references.path}.${key ?? '[]'}`, parent: value } : undefined);
 }
 
-/** A declared member the request leaves out of the group it replaces (or clears) reads as what that removes. */
-function appendAbsentApprovalMembers(group: Record<string, unknown> | null, depth: number, output: ApprovalStructuredValueEntry[],
+/**
+ * A declared member the request leaves out of the group it replaces (or clears) reads as what that removes. A list's
+ * declared `[]` stands for the items it doesn't name; a cleared group also drops what its own groups held.
+ */
+function appendAbsentApprovalMembers(group: Record<string, unknown> | readonly unknown[] | null, depth: number, output: ApprovalStructuredValueEntry[],
   references: ApprovalStructuredReferences): void {
   for (const path of references.absentPaths ?? []) {
     const key = path.slice(references.path.length + 1);
-    if (!path.startsWith(`${references.path}.`) || key.includes('.') || group !== null && Object.hasOwn(group, key)) continue;
+    if (!path.startsWith(`${references.path}.`) || (group === null ? key.includes('[].') : key.includes('.') || Object.hasOwn(group, key))) continue;
     const reference = references.referenceForField?.(path, undefined, references.input, group ?? undefined);
-    if (reference) output.push({ label: references.fields.get(path)?.title ?? humanizeApprovalKey(key), value: '', depth, reference });
+    if (reference) output.push({ label: references.fields.get(path)?.title ?? humanizeApprovalKey(key.split('.').at(-1)!), value: '', depth, reference });
   }
 }
 
@@ -1550,7 +1558,8 @@ export function describeApprovalActionFields(input: Readonly<{
   // no populated child field, so give the explicit null its own review row.
   const clearedHomePolicyFields = spec.inputSchema === HomeGovernancePolicySetInputV1Schema
     ? Object.keys(HomeGovernancePolicySetInputV1Schema.shape).filter(path =>
-      getApprovalFieldValues(presentationInput, path)[0] === null && actionInputFieldAcceptsNull(spec, path))
+      getApprovalFieldValues(presentationInput, path)[0] === null && actionInputFieldAcceptsNull(spec, path)
+      && !review?.clearInputPaths?.includes(path))
     : [];
   const rows: ApprovalActionFieldRow[] = clearedHomePolicyFields.map(path => ({
     kind: 'value', path, title: humanizeApprovalKey(path), value: 'null',
@@ -1575,7 +1584,12 @@ export function describeApprovalActionFields(input: Readonly<{
       continue;
     }
     if (values.length === 1 && values[0] === null && review?.clearInputPaths?.includes(field.path)) {
-      rows.push({ kind: 'value', path: field.path, title: field.title, value: 'null', valueFormat: 'clear' });
+      // Declared members the clear drops read beside it, as they do for a cleared group inside a value.
+      const entries: ApprovalStructuredValueEntry[] = [];
+      appendApprovalStructuredEntries(undefined, field.title, null, 0, entries, false, { path: field.path, fields: referenceFields,
+        input: presentationInput, referenceForField, clearPaths: review.clearInputPaths, absentPaths: review.absentInputPaths });
+      rows.push({ kind: 'value', path: field.path, title: field.title, value: 'null', valueFormat: 'clear',
+        ...(entries.length > 1 ? { entries } : {}) });
       continue;
     }
     // Text the Action declares for full review reads exactly as it will apply: indentation and last line included.
@@ -1687,7 +1701,9 @@ export function describeApprovalActionFields(input: Readonly<{
       || !reference && (isTechnicalApprovalKey(field.path.split('.').at(-1))
       // An operand that carries nothing (`savedSecretId: null`) is no reading; its exact literal stays in Details.
       || values.length > 0 && values.every(value => value === null)
+      // Emptied defaults still read what they drop.
       || values.length > 0 && values.every(isEmptyApprovalValue) && !(rulesAction && field.path === 'change.rules')
+        && !entries?.some(entry => entry.reference)
       // The visual summary already names this item. Preserve its exact identity
       // in Details, rather than adding an opaque id to that first reading.
       || field.path === 'itemId' && Boolean(readApprovalVisualItem(input.actionId, presentationInput)?.title?.trim())

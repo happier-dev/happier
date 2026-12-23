@@ -97,7 +97,7 @@ import { HomePlansEditorReadInputV1Schema, HomePlansEditorReadV1Schema, HomePlan
   HomePlansEditorPreviewV1Schema, HomePlansEditorApplyInputV1Schema } from '../../home/governance/plansEditor.js';
 import { SERVER_CONFIG_REGISTRY_BASE } from '../../serverConfig/registry.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
-import { readDefaultsPlacementApprovalReference } from './governanceDefaultsApproval.js';
+import { readDefaultsPlacementApprovalReference, readDefaultsProfileApprovalReference } from './governanceDefaultsApproval.js';
 
 const ACCOUNT_ID_FIELD = approvalField('accountId', 'Account ID', { required: true });
 const HOME_ACCOUNT_APPROVAL = { referenceForField: homeAccountApprovalReferenceForField(ACCOUNT_ID_FIELD.path) };
@@ -584,16 +584,18 @@ function createHomeGovernanceActionSpecs() {
     inputHints: { description: 'Save the reviewed changes to this Home’s policies.', fields: HOME_POLICY_FIELDS },
     approvalPresentation: {
       summary: () => null,
+      clearInputPaths: ['sessionDefaults'],
+      // The save replaces the stored defaults, so a profile it leaves out goes.
+      absentInputPaths: ['sessionDefaults.approvalProfileId'],
       inputHints: { fields: HOME_POLICY_FIELDS.map(field => {
+        if (field.path === 'sessionDefaults') return { ...field, title: 'settingsAgents.detailPage.sessionDefaultsTitle' };
         if (field.path !== TEAM_PROVIDER_KINDS_PATH) return field;
         const { listSeparator: _listSeparator, ...reviewField } = field;
         return { ...reviewField, widget: 'multiselect', options: Object.entries(MANAGED_IDENTITY_PROVIDER_KIND_LABELS)
           .map(([value, label]) => ({ value, label })) };
       }) },
       referenceForField: (path, value, _input, parent) => {
-        if (path === 'sessionDefaults.approvalProfileId' && (value === null || typeof value === 'string' && value.trim())) {
-          return { kind: 'approvalProfile', id: value };
-        }
+        if (path === 'sessionDefaults.approvalProfileId') return readDefaultsProfileApprovalReference(value, 'notSetForHome');
         return readDefaultsPlacementApprovalReference(path, value, parent);
       },
     },

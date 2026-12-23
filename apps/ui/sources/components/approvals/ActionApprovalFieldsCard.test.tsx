@@ -17,6 +17,7 @@ import { t } from '@/text';
 import { HappierApprovalPromptChrome } from '@happier-dev/plugin-ui/presentation';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { getActionSpec } from '@happier-dev/protocol/actions';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -30,7 +31,7 @@ import { DeploymentReviewConflictFailureDetailsV1Schema } from '@happier-dev/pro
 import { presentApprovalFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { DiscussionReplyDestinationResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { presentActionApproval, readApprovalPreviewSummary } from './actionApprovalPresentation';
+import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary } from './actionApprovalPresentation';
 
 it.each([
     { actionId: 'machines.managed.delete', actionArgs: { homeId: 'home-a', managedId: 'managed-a', expectedRevision: 2,
@@ -1390,6 +1391,64 @@ it('reads a shared Source default\'s null profile as each person\'s own Account 
     expect(describeApprovalActionFields({ actionId: 'projects.sources.update', actionArgs: { serverId: 'home-a', sourceId: 'source',
         expectedRevision: 4, patch: { sessionDefaults: { expectedRevision: 2, defaults: null } } } }).rows
         .find(row => row.path === 'expectedRevision')).toMatchObject({ value: '4' });
+});
+
+// Team, Group and Home defaults are replaced whole too: leaving the profile out removes it, and so does leaving a Group
+// out of the Team's list (SEC-REVIEW-UISYS-J12-APPROVAL-CARD-1222, "Other Actions that replace a group").
+const POLICY_GROUP_ID = 'f20c797b-449f-4aa6-8b89-01fcfcaed022';
+const POLICY_PLACEMENT = { placement: { kind: 'preset', homeId: 'home-a', presetId: '67cffe92-bd4e-4b28-8512-706b1cc4ab77' } } as const;
+const dropped = (then: 'thenAccount' | 'thenHome' | 'thenTeam') => () =>
+    `${t('approvals.projectFields.profileNotSet')} ${t(`approvals.defaultsFields.${then}`)}`;
+const unlistedGroups = () => t('approvals.defaultsFields.unlistedGroups');
+const clears = (field: 'settingsAgents.detailPage.sessionDefaultsTitle' | 'teams.settings.memberDefaults.title' | 'teams.settings.memberDefaults.groupDefault') =>
+    () => t('approvals.clearsField', { field: t(field) });
+const homeDefaults = (sessionDefaults: unknown) => ({ actionId: 'home.policy.set' as const, actionArgs: { expectedRevision: 2, sessionDefaults } });
+const teamDefaults = (change: object) => ({ actionId: 'teams.policy.set' as const, actionArgs: { v: 1, teamId: '3d703df7-5a51-4be7-91ec-dc877ae861ab', ...change } });
+it.each([
+    { name: 'Home, placement only', request: homeDefaults(POLICY_PLACEMENT), reads: [dropped('thenAccount')] },
+    { name: 'Home, emptied', request: homeDefaults({}), reads: [dropped('thenAccount')] },
+    { name: 'Home, cleared', request: homeDefaults(null), reads: [dropped('thenAccount'), clears('settingsAgents.detailPage.sessionDefaultsTitle')] },
+    { name: 'Home, null profile', request: homeDefaults({ approvalProfileId: null }), reads: [() => t('approvals.projectFields.profileEachAccount')] },
+    { name: 'Team, placement only and every Group left out', request: teamDefaults({ managedDefaults: { team: POLICY_PLACEMENT, groups: {} } }),
+        reads: [dropped('thenHome'), unlistedGroups] },
+    { name: 'Team kept, a listed Group without its profile', reads: [dropped('thenTeam'), unlistedGroups], request: teamDefaults({ managedDefaults: {
+        team: { approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID }, groups: { [POLICY_GROUP_ID]: POLICY_PLACEMENT } } }) },
+    { name: 'Team, cleared', request: teamDefaults({ managedDefaults: null }),
+        reads: [dropped('thenHome'), unlistedGroups, clears('teams.settings.memberDefaults.title')] },
+    { name: 'Team, null profile', request: teamDefaults({ managedDefaults: { team: { approvalProfileId: null }, groups: {} } }),
+        reads: [() => t('approvals.projectFields.profileEachAccount'), unlistedGroups] },
+    { name: 'one Group, placement only', request: teamDefaults({ managedGroupDefaults: { teamGroupId: POLICY_GROUP_ID, defaults: POLICY_PLACEMENT } }),
+        reads: [dropped('thenTeam')] },
+    { name: 'one Group, emptied', request: teamDefaults({ managedGroupDefaults: { teamGroupId: POLICY_GROUP_ID, defaults: {} } }), reads: [dropped('thenTeam')] },
+    { name: 'one Group, cleared', request: teamDefaults({ managedGroupDefaults: { teamGroupId: POLICY_GROUP_ID, defaults: null } }),
+        reads: [dropped('thenTeam'), clears('teams.settings.memberDefaults.groupDefault')] },
+])('says what replaced Home, Team or Group defaults remove, ahead of the fold: $name', async ({ request, reads }) => {
+    expect(getActionSpec(request.actionId).inputSchema.safeParse(request.actionArgs).success).toBe(true);
+    for (const collapsed of [true, false]) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard collapsed={collapsed} serverId="home-a"
+            presentation={describeApprovalActionFields(request)} />);
+        const text = screen.getTextContent();
+        const folds = [t('approvals.details'), t('approvals.technicalDetails')].map(label => text.indexOf(label)).filter(at => at >= 0);
+        for (const read of reads) {
+            expect(text).toContain(read());
+            for (const fold of folds) expect(text.indexOf(read())).toBeLessThan(fold);
+        }
+        expect(text).not.toMatch(/(approvals|teams|settingsAgents)\.\w+\.|\[\]/);
+        await screen.unmount();
+    }
+});
+
+it('says nothing about defaults a Home or Team policy request leaves alone', async () => {
+    for (const request of [{ actionId: 'home.policy.set' as const, actionArgs: { expectedRevision: 2, teamsVisibleToMembers: true } },
+        teamDefaults({ admissionMode: 'invite_only' })]) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard serverId="home-a" presentation={describeApprovalActionFields(request)} />);
+        expect(screen.getTextContent()).not.toContain(t('teams.settings.memberDefaults.approvalProfile'));
+        await screen.unmount();
+    }
+});
+
+it('does not take a profile left out of Home defaults for the thing the request acts on', () => {
+    expect(readActionApprovalSubject(homeDefaults({}))).toBeUndefined();
 });
 
 it('labels a grouped value by its declared words, never its translation key (VC p73)', async () => {

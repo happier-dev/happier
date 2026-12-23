@@ -331,6 +331,31 @@ describe('Home runtime Action parity', () => {
     expect(buildApprovalPreviewSummary(spec, actionArgs)).toMatch(summary);
   });
 
+  const placementOnly = { placement: { kind: 'preset', homeId: 'home-a', presetId: '67cffe92-bd4e-4b28-8512-706b1cc4ab77' } };
+  it.each([
+    ['home.policy.set', 'sessionDefaults', { expectedRevision: 1, sessionDefaults: placementOnly }, ['notSetForHome']],
+    ['home.policy.set', 'sessionDefaults', { expectedRevision: 1, sessionDefaults: {} }, ['notSetForHome']],
+    ['home.policy.set', 'sessionDefaults', { expectedRevision: 1, sessionDefaults: null }, ['notSetForHome']],
+    ['home.policy.set', 'sessionDefaults', { expectedRevision: 1, sessionDefaults: { approvalProfileId: null } }, ['eachAccountSettings']],
+    ['teams.policy.set', 'managedDefaults', { managedDefaults: { team: placementOnly, groups: {} } }, ['notSetForTeam', 'unlistedGroups']],
+    ['teams.policy.set', 'managedDefaults', { managedDefaults: { team: {}, groups: { 'group-a': {} } } }, ['notSetForTeam', 'unlistedGroups', 'notSetForGroup']],
+    // The request names its Groups first: the Team's own line still leads.
+    ['teams.policy.set', 'managedDefaults', { managedDefaults: { groups: { 'group-a': placementOnly, 'group-b': {} }, team: {} } },
+      ['notSetForTeam', 'unlistedGroups', 'notSetForGroup', 'notSetForGroup']],
+    ['teams.policy.set', 'managedDefaults', { managedDefaults: null }, ['notSetForTeam', 'unlistedGroups']],
+    ['teams.policy.set', 'managedGroupDefaults', { managedGroupDefaults: { teamGroupId: 'group-a', defaults: placementOnly } }, ['notSetForGroup']],
+    ['teams.policy.set', 'managedGroupDefaults', { managedGroupDefaults: { teamGroupId: 'group-a', defaults: null } }, ['notSetForGroup']],
+  ] as const)('reads the approval profiles %s drops from %s (%j) without changing the request', (actionId, path, change, unset) => {
+    // These saves replace the stored defaults (SEC-REVIEW-UISYS-J12-APPROVAL-CARD-1222): what they leave out goes.
+    const actionArgs = actionId === 'home.policy.set' ? change : { v: 1, teamId: 'team-a', ...change };
+    expect(getActionSpec(actionId).inputSchema.safeParse(actionArgs).success).toBe(true);
+    const before = structuredClone(actionArgs);
+    const row = describeApprovalActionFields({ actionId, actionArgs }).rows.find(row => row.path === path);
+    expect(row).not.toHaveProperty('technical');
+    expect(row?.kind === 'value' ? row.entries?.flatMap(entry => entry.reference?.kind === 'approvalProfile' ? [entry.reference.unset] : []) : null).toEqual(unset);
+    expect(actionArgs).toEqual(before);
+  });
+
   it('exposes invitation admission and Team selection to MCP while retaining dangerous Ask', () => {
     for (const id of ['teams.invitations.preview', 'teams.invitations.accept', 'teams.get', 'teams.list'] as const) {
       expect(getActionSpec(id).surfaces.mcp, id).toBe(true);
