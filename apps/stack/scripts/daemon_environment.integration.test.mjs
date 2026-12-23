@@ -19,6 +19,7 @@ const SERVER_SETTINGS = [
   'HAPPIER_AUTH_EMAIL_SMTP_HOST', 'HAPPIER_AUTH_EMAIL_SMTP_USERNAME', 'HAPPIER_AUTH_EMAIL_SMTP_PASSWORD',
   'GITHUB_CLIENT_SECRET', 'POLAR_ACCESS_TOKEN', 'HAPPIER_SENTRY_DSN',
   'HAPPIER_STACK_PG_PASSWORD', 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE',
+  'COMPANY_SIGN_IN_VALUE',
 ];
 // What a person's Agents and the daemon itself rely on.
 const DAEMON_SETTINGS = ['ANTHROPIC_API_KEY', 'AWS_REGION', 'HAPPIER_GITHUB_REPO', 'HAPPIER_FEATURE_FIXTURE__ENABLED'];
@@ -30,7 +31,10 @@ test('every daemon the Stack starts gets its own settings while the Server keeps
   const capturePath = join(fixture.root, 'marked-environments.jsonl');
   const value = name => name.endsWith('DATABASE_URL') || name === 'DIRECT_URL'
     ? `file:${join(fixture.stackDir, `${MARKED_ENVIRONMENT_VALUE}.sqlite`)}` : MARKED_ENVIRONMENT_VALUE;
+  const providersPath = join(fixture.root, 'auth-providers.json');
+  await writeFile(providersPath, JSON.stringify([{ id: 'company', clientSecretEnv: 'COMPANY_SIGN_IN_VALUE' }]));
   await appendFile(join(fixture.stackDir, 'env'), [
+    `AUTH_PROVIDERS_CONFIG_PATH=${providersPath}`,
     `HAPPIER_TEST_MARKED_ENV_CAPTURE_PATH=${capturePath}`,
     ...[...SERVER_SETTINGS, ...DAEMON_SETTINGS].map(name => `${name}=${value(name)}`), '',
   ].join('\n'));

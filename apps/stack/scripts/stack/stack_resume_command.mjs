@@ -6,7 +6,7 @@ import { run, runCapture } from '../utils/proc/proc.mjs';
 
 import { resolveStackRuntimeLaunchContext } from '../runtime/launch/resolveStackRuntimeLaunchContext.mjs';
 import { applyCliRuntimeLaunchProvenanceEnv, resolveCliRuntimeLaunchSpec } from '../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
-import { omitServerOnlyEnv } from '@happier-dev/protocol/serverConfig/serverOnlyEnvironment';
+import { omitServerOnlyEnv } from '@happier-dev/cli-common/service';
 import { withStackEnv } from './stack_environment.mjs';
 
 function supportsDaemonResume(helpText) {

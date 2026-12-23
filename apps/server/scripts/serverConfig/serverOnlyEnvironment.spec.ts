@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { DAEMON_SHARED_SERVER_ENV_NAMES, isServerOnlyEnvName, omitServerOnlyEnv } from '@happier-dev/protocol/serverConfig/serverOnlyEnvironment';
+import { DAEMON_SHARED_SERVER_ENV_NAMES, isServerOnlyEnvName } from '@happier-dev/protocol/serverConfig/serverOnlyEnvironment';
 import { describe, expect, it } from 'vitest';
 
 import { listServerSourceFiles, scanServerConfigReads } from './serverConfigCoverage';
@@ -21,8 +21,7 @@ describe('Server-only environment names', () => {
     });
 
     it('recognizes Windows spellings of a Server setting', () => {
-        expect(omitServerOnlyEnv({ Database_Url: 'fixture', Path: 'fixture', OPENAI_API_KEY: 'fixture' }))
-            .toEqual({ Path: 'fixture', OPENAI_API_KEY: 'fixture' });
+        expect(['Database_Url', 'Path', 'OPENAI_API_KEY'].filter(isServerOnlyEnvName)).toEqual(['Database_Url']);
     });
 
     it('loads without the Protocol root or its schemas', () => {

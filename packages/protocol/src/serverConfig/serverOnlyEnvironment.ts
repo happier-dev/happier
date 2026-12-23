@@ -67,8 +67,3 @@ export function isServerOnlyEnvName(name: string): boolean {
     if (shared.has(key) || key.startsWith(DAEMON_SHARED_PREFIX)) return false;
     return serverNames.has(key) || SERVER_ROUTE_LIMIT_NAME.test(key) || SERVER_ENV_PREFIXES.some(prefix => key.startsWith(prefix));
 }
-
-/** The environment for a daemon, or for any CLI command that can start one. */
-export function omitServerOnlyEnv(env: Readonly<Record<string, string | undefined>>): Record<string, string | undefined> {
-    return Object.fromEntries(Object.entries(env).filter(([name]) => !isServerOnlyEnvName(name)));
-}
