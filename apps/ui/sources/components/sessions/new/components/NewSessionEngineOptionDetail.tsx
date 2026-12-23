@@ -340,6 +340,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         return computeAcpConfigOptionControlsForProvider({
             providerId,
             configOptions: selectedModel.modelOptions,
+            modelScoped: true,
             overrides: Object.fromEntries(
                 Object.entries(selectedConfigOverrides).map(([optionId, value]) => [optionId, { value }]),
             ),

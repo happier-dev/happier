@@ -383,6 +383,7 @@ export function useSessionAuthoringControls(
             ? [...(computeAcpConfigOptionControlsFromOverride({
                 agentId,
                 configOptions: selectedModelForControls.modelOptions,
+                modelScoped: true,
                 overrides: acpConfigOptionOverridesOverride?.overrides ?? resolveSessionConfigOptionOverridesFromMetadata({
                     metadata: composerOptionsInput, configOptions: selectedModelForControls.modelOptions,
                 }),
@@ -409,10 +410,11 @@ export function useSessionAuthoringControls(
     const selectedEffortLabel = React.useMemo(() => {
         const control = [...(selectedModelOptionControls ?? []), ...(acpConfigOptionControls ?? [])]
             .find(candidate => candidate.option.id === PROVIDER_REASONING_EFFORT_OPTION_ID);
-        if (!control || control.disabled === true) return null;
+        if (control?.requestedValue === undefined || control.disabled === true) return null;
+        if (input.sessionActive === true && control.isPending) return null;
         const choices = control.option.groups?.flatMap(group => group.options) ?? control.option.options ?? [];
         return choices.find(choice => choice.value === control.effectiveValue)?.name ?? null;
-    }, [acpConfigOptionControls, selectedModelOptionControls]);
+    }, [acpConfigOptionControls, input.sessionActive, selectedModelOptionControls]);
 
     return {
         modelOptions,

@@ -1,4 +1,5 @@
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { areSameAgentRoutingIdentity } from '../../agentRoutingIdentity.js';
 import { readAcpConfigOptionIntentFromMetadata } from '../state/metadataReaders.js';
 import { LEGACY_ACP_CONFIG_OPTION_OVERRIDES_KEY, SESSION_CONFIG_OPTION_OVERRIDES_KEY } from '../state/bindings/metadataKeys.js';
@@ -358,6 +359,7 @@ function buildSessionConfigOptionControls(params: Readonly<{
     hideModeOption: boolean;
     hideModelOption: boolean;
     modelConfigOptionId?: string | null;
+    modelScoped?: boolean;
     modelDescriptors?: ReadonlyArray<ModelDescriptorWithConfigOptions> | null;
 }>): SessionConfigOptionControl[] | null {
     // Scope is a producer fact, not a category/name heuristic or the draft selection.
@@ -420,11 +422,15 @@ function buildSessionConfigOptionControls(params: Readonly<{
         };
 
         const requestedValue = resolveRequestedValue(option, params.overrides?.[id]?.value);
-        const effectiveValue = requestedValue ?? currentValue;
+        // Model descriptors can supply a catalog default. It is not a chosen effort.
+        const projectedOption = params.modelScoped && id === PROVIDER_REASONING_EFFORT_OPTION_ID && requestedValue === undefined
+            ? { ...option, currentValue: null }
+            : option;
+        const effectiveValue = requestedValue ?? projectedOption.currentValue;
         const isPending = requestedValue !== undefined && requestedValue !== currentValue;
 
         controls.push({
-            option,
+            option: projectedOption,
             ...(replacedSelectorId !== null && entry.category === 'model'
                 ? { modelPlacement: selectorPassed ? 'after' as const : 'before' as const }
                 : {}),
@@ -506,6 +512,7 @@ export function computeSessionConfigOptionControlsForProvider(params: Readonly<{
     hideModeOption?: boolean;
     hideModelOption?: boolean;
     modelConfigOptionId?: string | null;
+    modelScoped?: boolean;
     modelDescriptors?: ReadonlyArray<ModelDescriptorWithConfigOptions> | null;
 }>): SessionConfigOptionControl[] | null {
     if (!Array.isArray(params.configOptions) || params.configOptions.length === 0) return null;
@@ -515,6 +522,7 @@ export function computeSessionConfigOptionControlsForProvider(params: Readonly<{
         hideModeOption: params.hideModeOption ?? false,
         hideModelOption: params.hideModelOption ?? false,
         modelConfigOptionId: params.modelConfigOptionId,
+        modelScoped: params.modelScoped,
         modelDescriptors: params.modelDescriptors,
     });
 }
@@ -525,6 +533,7 @@ export function computeSessionConfigOptionControlsFromOverride(params: Readonly<
     overrides?: Readonly<Record<string, Readonly<{ value: unknown }>>> | null;
     hideModelOption?: boolean;
     modelConfigOptionId?: string | null;
+    modelScoped?: boolean;
     modelDescriptors?: ReadonlyArray<ModelDescriptorWithConfigOptions> | null;
 }>): SessionConfigOptionControl[] | null {
     return computeSessionConfigOptionControlsForProvider({
@@ -533,6 +542,7 @@ export function computeSessionConfigOptionControlsFromOverride(params: Readonly<
         overrides: params.overrides ?? null,
         hideModelOption: params.hideModelOption,
         modelConfigOptionId: params.modelConfigOptionId,
+        modelScoped: params.modelScoped,
         modelDescriptors: params.modelDescriptors,
     });
 }
