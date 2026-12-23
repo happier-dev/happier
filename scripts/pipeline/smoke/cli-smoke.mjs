@@ -164,7 +164,8 @@ function buildSmokePackage(opts, { absPkgDir, workspaceName, repoRoot }) {
     return;
   }
   for (const step of resolveCliPublicationBuildSteps({ packageRoot: absPkgDir })) {
-    run(opts, step.command, step.args, { cwd: step.cwd, env: step.env, timeoutMs: 30 * 60_000 });
+    // The caller's own job limit bounds a cold build of every plugin; a shorter one here stopped healthy builds.
+    run(opts, step.command, step.args, { cwd: step.cwd, env: step.env, timeoutMs: 0 });
   }
 }
 

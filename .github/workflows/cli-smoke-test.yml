@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   smoke-test-linux:
-    timeout-minutes: 60
+    timeout-minutes: 120
     runs-on: ubuntu-24.04
 
     steps:
@@ -33,8 +33,8 @@ jobs:
     - name: Install dependencies
       env:
         npm_config_production: "false"
-        # Speed up installs: CLI smoke tests do not require UI web-only vendored assets.
-        HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+        # The smoke builds the packages it ships. Building all of them here first took 23 minutes.
+        HAPPIER_INSTALL_SCOPE: cli
       uses: ./.github/actions/install-pnpm-dependencies
       with:
         args: --frozen-lockfile
@@ -43,7 +43,7 @@ jobs:
       run: node scripts/pipeline/run.mjs smoke-cli
 
   smoke-test-windows:
-    timeout-minutes: 60
+    timeout-minutes: 120
     runs-on: windows-2022
 
     steps:
@@ -58,18 +58,19 @@ jobs:
     - name: Install dependencies
       env:
         npm_config_production: "false"
-        # Speed up installs: CLI smoke tests do not require UI web-only vendored assets.
-        HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+        # The smoke builds the packages it ships. Building all of them here first took 23 minutes.
+        HAPPIER_INSTALL_SCOPE: cli
       uses: ./.github/actions/install-pnpm-dependencies
       with:
         args: --frozen-lockfile
 
-    - name: Transfer filesystem contracts (Windows)
-      run: |
-        pnpm --filter @happier-dev/cli exec vitest run --config vitest.config.ts src/machines/transfer/transferPayloadFileSink.test.ts src/machines/transfer/directTransferImportSession.test.ts src/transfers/core/transferSessionStore.test.ts
-
     - name: CLI smoke (pipeline)
       run: node scripts/pipeline/run.mjs smoke-cli
+
+    - name: Transfer filesystem contracts (Windows)
+      if: ${{ !cancelled() }}
+      run: |
+        pnpm --filter @happier-dev/cli exec vitest run --config vitest.config.ts src/machines/transfer/transferPayloadFileSink.test.ts src/machines/transfer/directTransferImportSession.test.ts src/transfers/core/transferSessionStore.test.ts
 
   # The Agents' own processes, paths and Stop behave differently per system; the vendor is simulated.
   agent-engines:
