@@ -17683,7 +17683,7 @@ settingsSession: {
     terminalAlreadyConnected: "Połączenie zostało już użyte",
     terminalConnectionAlreadyUsedDescription: "Jeśli to Ty, maszyna jest w Maszynach. Jeśli nie, usuń ją tam.",
     authRequestExpired: "Ten link wygasł",
-    authRequestExpiredDescription: "Uruchom ponownie happier auth login na maszynie, aby dostać nowy link.",
+    authRequestExpiredDescription: "Uruchom ponownie to samo polecenie na maszynie, aby dostać nowy link.",
     pleaseSignInFirst: "Najpierw zaloguj się (lub utwórz konto).",
     invalidAuthUrl: "Nieprawidłowy URL uwierzytelnienia",
     microphoneAccessRequiredTitle: "Wymagany dostęp do mikrofonu",

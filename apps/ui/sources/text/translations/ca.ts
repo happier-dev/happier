@@ -16925,7 +16925,7 @@ settingsSession: {
         terminalAlreadyConnected: 'Connexió Ja Utilitzada',
         terminalConnectionAlreadyUsedDescription: "Si has estat tu, la màquina és a Màquines. Si no, elimina-la des d’allà.",
         authRequestExpired: "Aquest enllaç ha caducat",
-        authRequestExpiredDescription: "Torna a executar happier auth login a la màquina per obtenir un enllaç nou.",
+        authRequestExpiredDescription: "Torna a executar la mateixa ordre a la màquina per obtenir un enllaç nou.",
         pleaseSignInFirst: 'Si us plau, inicia la sessió (o crea un compte) primer.',
         invalidAuthUrl: 'URL d\'autenticació no vàlida',
         microphoneAccessRequiredTitle: 'Cal accés al micròfon',

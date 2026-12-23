@@ -20183,7 +20183,7 @@ const enModals = {
   terminalAlreadyConnected: 'Connection already used',
   terminalConnectionAlreadyUsedDescription: "If that was you, the machine is in Machines. If it wasn’t, remove it there.",
   authRequestExpired: "This link has expired",
-  authRequestExpiredDescription: "Run happier auth login on the machine again for a new link.",
+  authRequestExpiredDescription: "Run the same command on that machine again for a new link.",
   pleaseSignInFirst:
     'Sign in or create an account to continue. If you already have a Happier account on another device, use that same account.',
   invalidAuthUrl: 'Invalid authentication URL',

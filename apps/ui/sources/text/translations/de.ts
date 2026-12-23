@@ -17957,7 +17957,7 @@ settingsSession: {
         terminalAlreadyConnected: 'Verbindung bereits genutzt',
         terminalConnectionAlreadyUsedDescription: "Wenn du das warst, findest du ihn unter „Rechner“. Wenn nicht, entferne ihn dort.",
         authRequestExpired: "Dieser Link ist abgelaufen",
-        authRequestExpiredDescription: "Führe happier auth login auf dem Rechner erneut aus, um einen neuen Link zu erhalten.",
+        authRequestExpiredDescription: "Führe denselben Befehl auf dem Rechner erneut aus, um einen neuen Link zu erhalten.",
         pleaseSignInFirst: 'Melde dich an oder leg ein Konto an, um weiterzumachen. Wenn du auf einem anderen Gerät schon ein Happier-Konto hast, nimm dasselbe.',
         invalidAuthUrl: 'Ungültige Authentifizierungs-URL',
         microphoneAccessRequiredTitle: 'Mikrofonzugriff erforderlich',

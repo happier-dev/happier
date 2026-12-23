@@ -18137,7 +18137,7 @@ settingsSession: {
     terminalAlreadyConnected: "接続は既に使用されています",
     terminalConnectionAlreadyUsedDescription: "あなたが使ったのなら、そのマシンはマシン一覧にあります。そうでなければ、そこから削除してください。",
     authRequestExpired: "このリンクは期限切れです",
-    authRequestExpiredDescription: "新しいリンクを得るには、マシンでもう一度 happier auth login を実行してください。",
+    authRequestExpiredDescription: "新しいリンクを得るには、マシンで同じコマンドをもう一度実行してください。",
     pleaseSignInFirst: "Please sign in (or create an account) first.",
     invalidAuthUrl: "無効な認証URL",
     microphoneAccessRequiredTitle: "マイクへのアクセスが必要です",

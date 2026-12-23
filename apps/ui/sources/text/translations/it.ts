@@ -18076,7 +18076,7 @@ settingsSession: {
     terminalAlreadyConnected: "Connessione già utilizzata",
     terminalConnectionAlreadyUsedDescription: "Se sei stato tu, la macchina è in Macchine. Altrimenti, rimuovila da lì.",
     authRequestExpired: "Questo link è scaduto",
-    authRequestExpiredDescription: "Esegui di nuovo happier auth login sulla macchina per un nuovo link.",
+    authRequestExpiredDescription: "Esegui di nuovo lo stesso comando sulla macchina per un nuovo link.",
     pleaseSignInFirst: "Please sign in (or create an account) first.",
     invalidAuthUrl: "URL di autenticazione non valido",
     microphoneAccessRequiredTitle: "Accesso al microfono richiesto",

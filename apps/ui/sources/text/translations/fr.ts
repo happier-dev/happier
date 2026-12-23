@@ -17728,7 +17728,7 @@ settingsSession: {
     terminalAlreadyConnected: "Connexion déjà utilisée",
     terminalConnectionAlreadyUsedDescription: "Si c’était toi, la machine est dans Machines. Sinon, retire-la depuis là.",
     authRequestExpired: "Ce lien a expiré",
-    authRequestExpiredDescription: "Relance happier auth login sur la machine pour obtenir un nouveau lien.",
+    authRequestExpiredDescription: "Relance la même commande sur la machine pour obtenir un nouveau lien.",
     pleaseSignInFirst: "Connecte-toi ou crée un compte pour continuer. Si tu as déjà un compte Happier sur un autre appareil, utilise ce même compte.",
     invalidAuthUrl: "URL d’authentification invalide",
     microphoneAccessRequiredTitle: "Accès au micro requis",

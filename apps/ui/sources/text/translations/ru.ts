@@ -17678,7 +17678,7 @@ settingsSession: {
     terminalAlreadyConnected: "Подключение уже использовано",
     terminalConnectionAlreadyUsedDescription: "Если это были вы, машина есть в разделе «Машины». Если нет, удалите её там.",
     authRequestExpired: "Срок действия ссылки истёк",
-    authRequestExpiredDescription: "Снова выполните happier auth login на машине, чтобы получить новую ссылку.",
+    authRequestExpiredDescription: "Снова выполните ту же команду на машине, чтобы получить новую ссылку.",
     pleaseSignInFirst: "Сначала войдите в аккаунт (или создайте новый).",
     invalidAuthUrl: "Неверный URL авторизации",
     microphoneAccessRequiredTitle: "Требуется доступ к микрофону",

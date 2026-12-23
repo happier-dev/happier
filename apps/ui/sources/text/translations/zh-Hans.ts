@@ -17366,7 +17366,7 @@ settingsSession: {
     terminalAlreadyConnected: "连接已使用",
     terminalConnectionAlreadyUsedDescription: "如果是你本人，该机器已在“机器”中。如果不是，请在那里移除它。",
     authRequestExpired: "此链接已过期",
-    authRequestExpiredDescription: "请在该机器上重新运行 happier auth login 以获取新链接。",
+    authRequestExpiredDescription: "请在该机器上重新运行同一条命令以获取新链接。",
     pleaseSignInFirst: "请先登录（或创建账户）。",
     invalidAuthUrl: "无效的认证 URL",
     microphoneAccessRequiredTitle: "需要麦克风权限",

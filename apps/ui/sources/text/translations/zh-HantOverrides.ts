@@ -14783,7 +14783,7 @@ settingsSession: {
         terminalAlreadyConnected: '連線已使用',
         terminalConnectionAlreadyUsedDescription: "如果是你本人，該機器已在「機器」中。如果不是，請在那裡移除它。",
         authRequestExpired: "此連結已過期",
-        authRequestExpiredDescription: "請在該機器上重新執行 happier auth login 以取得新連結。",
+        authRequestExpiredDescription: "請在該機器上重新執行同一條命令以取得新連結。",
         pleaseSignInFirst: '請先登入（或建立帳戶）。',
         invalidAuthUrl: '無效的驗證 URL',
         developerMode: '開發者模式',

@@ -17957,7 +17957,7 @@ settingsSession: {
     terminalAlreadyConnected: "Conexão Já Utilizada",
     terminalConnectionAlreadyUsedDescription: "Se foi você, a máquina está em Máquinas. Se não foi, remova-a lá.",
     authRequestExpired: "Este link expirou",
-    authRequestExpiredDescription: "Execute happier auth login na máquina novamente para obter um novo link.",
+    authRequestExpiredDescription: "Execute o mesmo comando na máquina novamente para obter um novo link.",
     pleaseSignInFirst: "Por favor, faça login (ou crie uma conta) primeiro.",
     invalidAuthUrl: "URL de autenticação inválida",
     microphoneAccessRequiredTitle: "É necessário acesso ao microfone",

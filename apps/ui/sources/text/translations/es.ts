@@ -17852,7 +17852,7 @@ settingsSession: {
     terminalAlreadyConnected: "Conexión Ya Utilizada",
     terminalConnectionAlreadyUsedDescription: "Si fuiste tú, la máquina está en Máquinas. Si no, quítala desde ahí.",
     authRequestExpired: "Este enlace ha caducado",
-    authRequestExpiredDescription: "Vuelve a ejecutar happier auth login en la máquina para obtener un enlace nuevo.",
+    authRequestExpiredDescription: "Vuelve a ejecutar el mismo comando en la máquina para obtener un enlace nuevo.",
     pleaseSignInFirst: "Please sign in (or create an account) first.",
     invalidAuthUrl: "URL de autenticación inválida",
     microphoneAccessRequiredTitle: "Se requiere acceso al micrófono",
