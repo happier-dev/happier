@@ -654,7 +654,14 @@ function createStepMotionStage(
                 }
                 return;
             }
-            if (pending.kind === 'step' || pending.kind === 'back') layer.focus(pending.returnTo?.testID, pending.kind === 'step');
+            const { kind, complete, returnTo } = pending;
+            if (Platform.OS !== 'web' && kind === 'back') {
+                // A phone's screen reader passes over a view that is still transparent: return focus once the step stands.
+                pending.complete = outcome => {
+                    complete?.(outcome);
+                    if (outcome === 'settled' && layers.has(layer)) layer.focus(returnTo?.testID);
+                };
+            } else if (kind === 'step' || kind === 'back') layer.focus(returnTo?.testID, kind === 'step');
             if (pending.freeze?.webBackdrop) {
                 const move = pending;
                 afterDestinationPaint(move, () => {

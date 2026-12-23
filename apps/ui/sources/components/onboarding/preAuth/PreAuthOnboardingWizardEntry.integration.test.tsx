@@ -805,6 +805,8 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
         reactNativeState.setAccessibilityFocus.mockClear();
         const { setReducedMotionPreferenceOverride } = await import('@/hooks/ui/useReducedMotionPreference');
         setReducedMotionPreferenceOverride(true);
+        const { Animated } = await import('react-native');
+        let timing: { mockRestore: () => void } | undefined;
         try {
             const { StepMotionStage } = await import('@/components/ui/motion/stepMotion/StepMotionStage');
             const { readHostActivelyFocused } = await import('@/utils/runtime/useHostActivelyViewed');
@@ -823,9 +825,18 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
             expect(screen.findHostByTestId(openerID)).toBeNull();
             expect(screen.findByTestId('unauth-shell-route-restore')).toBeTruthy();
 
+            // Android passes over a view that is still transparent, so the request waits until the step stands.
+            const arrivals: Array<() => void> = [];
+            timing = vi.spyOn(Animated, 'timing').mockImplementation(() => ({
+                start: (done) => { arrivals.push(() => done?.({ finished: true })); },
+                stop() {},
+                reset() {},
+            }));
             reactNativeState.setAccessibilityFocus.mockClear();
             await emitAndroidBack();
             expect(screen.findByTestId('unauth-shell-route-restore')).toBeNull();
+            expect(reactNativeState.setAccessibilityFocus).not.toHaveBeenCalled();
+            await act(async () => { for (const arrive of arrivals) arrive(); });
             const remounted = screen.findHostByTestId(openerID);
             expect(remounted).toBeTruthy();
             const destination = remounted!.instance as { reactTag: number };
@@ -834,6 +845,7 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
                 .toHaveBeenLastCalledWith(destination.reactTag);
         } finally {
             standardCleanup();
+            timing?.mockRestore();
             setReducedMotionPreferenceOverride(null);
             reactNativeState.platform = 'web';
         }
