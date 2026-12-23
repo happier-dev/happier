@@ -36,6 +36,16 @@ describe('normalizeClaudeUnifiedPromptIdentityText', () => {
       .not.toBe(normalizeClaudeUnifiedPromptIdentityText(injected));
   });
 
+  it('matches a paste whose invisible characters Claude dropped, and keeps joiners that carry meaning', () => {
+    // Claude Code 2.1.346 drops these characters from a paste before hooks and JSONL.
+    const injected = 'Compare A\u200bB A\u200cB A\u200dB A\u2060B A\ufeffB with 👩\u200d💻 and ک\u200cت';
+    const recorded = 'Compare AB AB AB AB AB with 👩\u200d💻 and ک\u200cت';
+
+    expect(normalizeClaudeUnifiedPromptIdentityText(recorded)).toBe(normalizeClaudeUnifiedPromptIdentityText(injected));
+    expect(normalizeClaudeUnifiedPromptIdentityText(recorded.replace('👩\u200d💻', '👩💻')))
+      .not.toBe(normalizeClaudeUnifiedPromptIdentityText(injected));
+  });
+
   it('keeps marker-looking prose that is not a standalone paste marker', () => {
     const prompt = `explain ${PASTE_OPEN} in the parser`;
 
