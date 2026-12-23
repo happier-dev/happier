@@ -539,3 +539,129 @@ it('reuses 1000 admitted warm displays and batches only changed document demand 
     await refresh(true);
     expect(batches).toEqual([]);
 });
+
+it('flushes held hydrated Sessions and stale renderable patches and rejects awaited hydration when a sibling row fails', async () => {
+    const serverId = 'catch-flush-awaited-home';
+    const loadedRow = createPlainSessionCurrentProjectionRecordFixture({ id: 'catch-awaited-loaded', updatedAt: 100 });
+    const staleRow = createPlainSessionCurrentProjectionRecordFixture({ id: 'catch-awaited-stale', updatedAt: 100 });
+    const failingRow = createPlainSessionCurrentProjectionRecordFixture({ id: 'catch-awaited-failing', updatedAt: 100 });
+    const byId = new Map([loadedRow, staleRow, failingRow].map((row) => [row.id, row]));
+
+    const renderablesById = new Map<string, ReturnType<typeof buildSessionListRenderableFromSession>>();
+    const patchedSessionIds: string[] = [];
+    const logLines: string[] = [];
+    let readBatchReturned = false;
+    const failure = new Error('synthetic_hydration_failure');
+
+    await expect(fetchAndApplySessions({
+        serverId,
+        credentials: { token: 'catch-flush-awaited-account' },
+        accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
+        encryption: null,
+        sessionDataKeys: new Map(),
+        contentDemand: 'list-projection',
+        requireListOwnerMetadata: true,
+        awaitSessionListHydration: true,
+        requiredHydrationSessionIds: [loadedRow.id, staleRow.id, failingRow.id],
+        sessionListBackgroundHydrationConcurrencyLimit: 1,
+        request: async (path, init) => {
+            if (path === '/v2/sessions/read-batch') {
+                const ids = (JSON.parse(String(init?.body)) as { sessionIds: string[] }).sessionIds;
+                readBatchReturned = true;
+                return Response.json({
+                    results: ids.map((id) => ({ sessionId: id, detail: { status: 200, body: { session: byId.get(id) } } })),
+                });
+            }
+            return Response.json(V2SessionListResponseSchema.parse({
+                sessions: [loadedRow, staleRow, failingRow].map(createCompactSessionListRowFixture),
+                nextCursor: null,
+                hasNext: false,
+            }));
+        },
+        applySessionListRenderables: (values) => {
+            for (const row of values) renderablesById.set(row.id, row);
+        },
+        getCurrentSessionListRenderable: (sessionId) => {
+            const existing = renderablesById.get(sessionId);
+            if (!readBatchReturned) return existing;
+            if (sessionId === staleRow.id && existing) return { ...existing, updatedAt: 200, metadata: null, metadataVersion: 0 };
+            if (sessionId === failingRow.id) throw failure;
+            return existing;
+        },
+        applySessions: () => {},
+        applySessionListRenderablePatches: (patches) => {
+            for (const patch of patches) patchedSessionIds.push(patch.sessionId);
+        },
+        log: { log(message: string) { logLines.push(String(message)); } },
+    })).rejects.toThrow('synthetic_hydration_failure');
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+
+    expect(patchedSessionIds).toContain(loadedRow.id);
+    expect(patchedSessionIds).toContain(staleRow.id);
+    expect(logLines.join('\n')).not.toContain('ReferenceError');
+});
+
+it('flushes held background hydrated Sessions and stale patches when publishHydrationWhenComplete is active and a sibling fails', async () => {
+    const serverId = 'catch-flush-bg-home';
+    const loadedRow = createPlainSessionCurrentProjectionRecordFixture({ id: 'catch-bg-loaded', updatedAt: 100 });
+    const staleRow = createPlainSessionCurrentProjectionRecordFixture({ id: 'catch-bg-stale', updatedAt: 100 });
+    const failingRow = createPlainSessionCurrentProjectionRecordFixture({ id: 'catch-bg-failing', updatedAt: 100 });
+    const byId = new Map([loadedRow, staleRow, failingRow].map((row) => [row.id, row]));
+
+    const renderablesById = new Map<string, ReturnType<typeof buildSessionListRenderableFromSession>>();
+    const appliedSessionIds: string[] = [];
+    const patchedSessionIds: string[] = [];
+    const logLines: string[] = [];
+    let readBatchReturned = false;
+    const failure = new Error('synthetic_bg_hydration_failure');
+
+    await fetchAndApplySessions({
+        serverId,
+        credentials: { token: 'catch-flush-bg-account' },
+        accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
+        encryption: null,
+        sessionDataKeys: new Map(),
+        publishHydrationWhenComplete: true,
+        sessionListBackgroundHydrationMaxRows: 3,
+        sessionListBackgroundHydrationConcurrencyLimit: 1,
+        sessionListBackgroundHydrationApplyBatchSize: 4,
+        request: async (path, init) => {
+            if (path === '/v2/sessions/read-batch') {
+                const ids = (JSON.parse(String(init?.body)) as { sessionIds: string[] }).sessionIds;
+                readBatchReturned = true;
+                return Response.json({
+                    results: ids.map((id) => ({ sessionId: id, detail: { status: 200, body: { session: byId.get(id) } } })),
+                });
+            }
+            return Response.json(V2SessionListResponseSchema.parse({
+                sessions: [loadedRow, staleRow, failingRow].map(createCompactSessionListRowFixture),
+                nextCursor: null,
+                hasNext: false,
+            }));
+        },
+        applySessionListRenderables: (values) => {
+            for (const row of values) renderablesById.set(row.id, row);
+        },
+        getCurrentSessionListRenderable: (sessionId) => {
+            const existing = renderablesById.get(sessionId);
+            if (!readBatchReturned) return existing;
+            if (sessionId === staleRow.id && existing) return { ...existing, updatedAt: 200, metadata: null, metadataVersion: 0 };
+            if (sessionId === failingRow.id) throw failure;
+            return existing;
+        },
+        applySessions: (values) => {
+            for (const session of values) appliedSessionIds.push(session.id);
+        },
+        applySessionListRenderablePatches: (patches) => {
+            for (const patch of patches) patchedSessionIds.push(patch.sessionId);
+        },
+        log: { log(message: string) { logLines.push(String(message)); } },
+    });
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+
+    expect(appliedSessionIds).toContain(loadedRow.id);
+    expect(patchedSessionIds).toContain(staleRow.id);
+    expect(logLines.join('\n')).not.toContain('ReferenceError');
+});

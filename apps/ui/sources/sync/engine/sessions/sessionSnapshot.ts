@@ -2589,6 +2589,19 @@ async function fetchAndApplySessionsWithOwnerContent(
                     && !(holdAwaitedListProjectionFlushes && pendingRequiredHydrationIds.size > 0),
             });
             const hydrationAttribution = createBackgroundHydrationAttribution();
+            const pendingStaleBeforeEnqueueSessions: HydratedSession[] = [];
+            const flushPendingStaleBeforeEnqueuePatches = (): void => {
+                if (pendingStaleBeforeEnqueueSessions.length === 0) return;
+                const batch = pendingStaleBeforeEnqueueSessions.splice(0, pendingStaleBeforeEnqueueSessions.length);
+                applyHydratedSessionRenderablePatches({
+                    sessions: batch,
+                    getCurrentSessionListRenderable: params.getCurrentSessionListRenderable,
+                    applySessionListRenderablePatches,
+                    phase: 'beforeEnqueue',
+                    batchSize: backgroundHydrationApplyBatchSize,
+                    flushDelayMs: backgroundHydrationApplyFlushDelayMs,
+                });
+            };
             const hydrationPromise = syncPerformanceTelemetry.measureAsync(
                 'sync.sessions.snapshot.backgroundHydration',
                 {
@@ -2613,19 +2626,6 @@ async function fetchAndApplySessionsWithOwnerContent(
                     };
                     const markBackgroundRowProcessed = (): void => {
                         backgroundRowsSinceLastYield += 1;
-                    };
-                    const pendingStaleBeforeEnqueueSessions: HydratedSession[] = [];
-                    const flushPendingStaleBeforeEnqueuePatches = (): void => {
-                        if (pendingStaleBeforeEnqueueSessions.length === 0) return;
-                        const batch = pendingStaleBeforeEnqueueSessions.splice(0, pendingStaleBeforeEnqueueSessions.length);
-                        applyHydratedSessionRenderablePatches({
-                            sessions: batch,
-                            getCurrentSessionListRenderable: params.getCurrentSessionListRenderable,
-                            applySessionListRenderablePatches,
-                            phase: 'beforeEnqueue',
-                            batchSize: backgroundHydrationApplyBatchSize,
-                            flushDelayMs: backgroundHydrationApplyFlushDelayMs,
-                        });
                     };
                     const results = await runTasksWithLimit(
                         rowsNeedingHydration.map((row) => async () => {

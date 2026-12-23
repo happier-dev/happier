@@ -1126,10 +1126,6 @@ function SelectionListBodyDirectVirtualizedSource(props: SelectionListBodyVirtua
     const reducedMotion = useReducedMotionPreference();
     const onSelect = useEventCallback(props.onSelect);
     const onPushStep = useEventCallback(props.onPushStep);
-    const handleVirtualizedLayout = useEventCallback((event: Parameters<typeof onViewportLayout>[0]) => {
-        onViewportLayout(event);
-        if (paneScrollsWhole) paneFades.onViewportLayout(event);
-    });
     const a11yPattern = React.useContext(SelectionListA11yPatternContext);
     const virtualizedListRef = React.useRef<VirtualizedListRef | null>(null);
     // The row the list keeps in view; the focused row's known index avoids a source lookup.
