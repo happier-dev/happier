@@ -1,10 +1,12 @@
 import fastify from 'fastify';
+import { resolve } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAuthoredAccountActionRelease } from './accountPluginActions.testkit';
+import { PLUGIN_MANIFEST as triage } from '../../../../../packages/plugins/triage/src/manifest';
 import { TESTKIT_SOURCE_INSTANCE_ID, testkitEntryRef } from '../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support';
 import { TriageRunConfiguredActionInputV1Schema } from '../../../../../packages/plugins/triage/src/actions/configuredActionRunProtocol';
 
@@ -85,17 +87,22 @@ it('lists the real Channels PR Watch through the finite Account Action host', as
             action: { pluginId: 'happier.channels', localId: 'session-pull-request-watch-v1' }, input: { kind: 'list' },
         }, { surface: 'cli', runtimeAccountId: accountId, serverId: 'channels-settings', serverIdentityId: 'srv_channels_settings' });
         expect(result, result.ok ? 'ok' : result.errorCode).toMatchObject({ ok: true, result: { sessions: [] } });
-        expect(recordReads).toBe(1);
+        // Without a watched pull request there is nothing the Settings would change.
+        expect(recordReads).toBe(0);
     } finally { restore(); await app.close(); }
 });
 
-it('lets a configured Triage CLI run resolve selected entries through its nested Account reads', async () => {
+it('lets a configured Triage run resolve selected entries through its nested Account reads', async () => {
     const app = fastify();
     const endpoint = 'http://triage-configured.test';
     const accountId = 'triage-configured-owner';
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
         encryption: null, credentialProvenance: 'stored_session' as const };
-    const { pluginId } = await registerAuthoredAccountActionRelease(app, accountId, { includeBundledPluginIds: ['happier.triage'] });
+    const triageRoot = resolve(import.meta.dirname, '../../../../../packages/plugins/triage');
+    const { pluginId } = await registerAuthoredAccountActionRelease(app, accountId, { additional: [{
+        manifest: triage, projectRoot: triageRoot, entryPath: resolve(triageRoot, 'src/accountRuntime.ts'),
+        artifactId: 'triage-account-runtime', manifestExport: null, activateExport: 'activate',
+    }] });
     const features = registerAccountHomeHttp(app, { accountId, serverId: 'srv_triage_configured' });
     app.post('/v1/plugins/data/query', async () => ({ rows: [], changeCursor: 0 }));
     await app.ready();
@@ -106,11 +113,13 @@ it('lets a configured Triage CLI run resolve selected entries through its nested
     const entry = { entryRef: testkitEntryRef(), sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID };
     try {
         const result = await executor.execute('action.invoke', {
+            // A run from the CLI itself asks the person first; another plugin's Action starts it without that question.
+            action: { pluginId, localId: 'invoke-contributed' }, input: {
             action: { pluginId: 'happier.triage', localId: 'sessions/run-configured-v1' }, input: TriageRunConfiguredActionInputV1Schema.parse({ v: 1, handoff: {
                 task: 'fix', configuredActionId: 'fix', context: { kind: 'entries', entries: [entry], destination: 'oneSessionPerEntry' },
                 evidence: [{ kind: 'entry', entry }], sessionChoice: { kind: 'configured' },
                 agentChoice: { kind: 'configured' }, delivery: 'configured',
-            } }),
+            } }) },
         }, { surface: 'cli', runtimeAccountId: accountId, serverId: 'triage-configured', serverIdentityId: 'srv_triage_configured' });
         // The real reobserve handler resolves an absent configured instance.
         // A plugin-surface refusal would instead fail the containing Action.
