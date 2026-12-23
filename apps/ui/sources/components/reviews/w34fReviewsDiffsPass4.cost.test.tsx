@@ -27,7 +27,8 @@ vi.mock('@/components/appShell/workspace/destinationRoute', () => ({
     usePathname: () => '/reviews',
     useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }));
-vi.mock('@/components/ui/presentation/PluginSurfaceFocusEligibility', () => ({
+vi.mock('@/components/ui/presentation/PluginSurfaceFocusEligibility', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/ui/presentation/PluginSurfaceFocusEligibility')>(),
     useLayoutPresentationActive: () => true,
 }));
 vi.mock('@/components/navigation/shell/appRail/appShellColumnContext', () => ({

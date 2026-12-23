@@ -31,6 +31,15 @@ function detailResponse(artifact: Extract<DecryptedArtifact, { isDecrypted: true
         contentArtifact: projectArtifactBoundaryReadRow(createPlainArtifactHttpFixture(artifact, 'alice')) };
 }
 
+/** The stored rows predate the page: the Account's standby catch-up has no Artifact change to publish while a Review opens. */
+function respondUnchangedAccount(path: string, searchParams: URLSearchParams): Response | null {
+    if (path === '/v2/cursor') return Response.json(CurrentCursorResponseSchema.parse({ cursor: 0, changesFloor: 0 }));
+    if (path === '/v2/changes') return Response.json(ChangesResponseSchema.parse({
+        changes: [], nextCursor: Number(searchParams.get('after') ?? 0),
+    }));
+    return null;
+}
+
 it('explains a body read refusal when opening a Review by id and opens its recovered content on retry', async () => {
     const artifact = reviewArtifact('review-id-body-retry');
     let refused = true;
@@ -154,7 +163,9 @@ it('publishes unrelated My Work rows while the selected Review body is held', as
     const reads: { projection?: string; artifactIds: string[] }[] = [];
     const reviewReads: string[] = [];
     fixture = await createSessionFilesViewFixture({ request: async (url, init) => {
-        const { pathname, search } = new URL(String(url));
+        const { pathname, search, searchParams } = new URL(String(url));
+        const unchanged = respondUnchangedAccount(pathname, searchParams);
+        if (unchanged) return unchanged;
         if (pathname === `/v1/artifacts/${artifact.id}`) {
             reads.push({ artifactIds: [artifact.id] });
             await releaseBody.promise;
@@ -235,6 +246,8 @@ it('revalidates the opened Review on a warm mount without reading its Artifact a
     let reopening = false;
     fixture = await createSessionFilesViewFixture({ request: async (url, init) => {
         const { pathname, searchParams } = new URL(String(url));
+        const unchanged = respondUnchangedAccount(pathname, searchParams);
+        if (unchanged) return unchanged;
         if (pathname === '/v1/reviews/get') {
             reads.push(searchParams.get('knownContentArtifactTag') ?? 'cold');
             if (searchParams.get('knownContentArtifactTag') === tag) {
@@ -351,12 +364,8 @@ async function renderLatestOpened(artifact: Extract<DecryptedArtifact, { isDecry
     const headerReads: string[] = [];
     fixture = await createSessionFilesViewFixture({ request: async (url, init) => {
         const { pathname: path, searchParams } = new URL(String(url));
-        // These are pre-existing, unchanged rows. The Account's standby catch-up
-        // has no Artifact changes to publish while the Review opens.
-        if (path === '/v2/cursor') return Response.json(CurrentCursorResponseSchema.parse({ cursor: 0, changesFloor: 0 }));
-        if (path === '/v2/changes') return Response.json(ChangesResponseSchema.parse({
-            changes: [], nextCursor: Number(searchParams.get('after') ?? 0),
-        }));
+        const unchanged = respondUnchangedAccount(path, searchParams);
+        if (unchanged) return unchanged;
         if (path === '/v1/artifacts/read') {
             headerReads.push(...((typeof init?.body === 'string' ? JSON.parse(init.body) : {}) as { artifactIds?: string[] }).artifactIds ?? []);
         }
