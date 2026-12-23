@@ -519,6 +519,9 @@ it('refuses an unknown recovery key on a signup-enabled Home and creates an Acco
     let creation!: Promise<unknown>;
     act(() => { creation = screen!.findByTestId('restore-manual-create-account')!.props.onPress(); });
     await act(async () => { await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledTimes(1)); });
+    // This device held no keys, so the question doesn't speak of keys or history on it.
+    expect(modal.confirm).toHaveBeenCalledWith(t('server.homes.accountModeDowngradeUnverifiedTitle'),
+        t('server.homes.unencryptedAccountSignInDescription'), expect.anything());
     expect(provisioned).toHaveLength(1);
     expect(onAuthenticated).not.toHaveBeenCalled();
     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: homeId })).toEqual(previous);

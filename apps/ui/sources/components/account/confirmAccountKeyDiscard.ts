@@ -60,8 +60,9 @@ export async function confirmAccountKeyReplacement(
     });
 }
 
-/** The Home reports a key's Account as unencrypted. Only the person can accept that; the words are the Home card's own. */
-export async function confirmUnencryptedAccountSignIn(): Promise<boolean> {
-    return await Modal.confirm(t('server.homes.accountModeDowngradeUnverifiedTitle'), t('server.homes.accountModeDowngradeUnverifiedDescription'),
-        { cancelText: t('common.cancel'), confirmText: t('settingsAccount.keepEncryptionKeyAction') });
+/** The Home reports a key's Account as unencrypted. Only the person can accept that. Held keys get the Home card's own words. */
+export async function confirmUnencryptedAccountSignIn({ deviceHoldsKeys }: Readonly<{ deviceHoldsKeys: boolean }>): Promise<boolean> {
+    return await Modal.confirm(t('server.homes.accountModeDowngradeUnverifiedTitle'),
+        t(deviceHoldsKeys ? 'server.homes.accountModeDowngradeUnverifiedDescription' : 'server.homes.unencryptedAccountSignInDescription'),
+        { cancelText: t('common.cancel'), confirmText: t(deviceHoldsKeys ? 'settingsAccount.keepEncryptionKeyAction' : 'common.continue') });
 }

@@ -84,6 +84,8 @@ export async function provisionFreshAccountInTx(tx: Tx, prepared: PreparedFreshA
             : randomUUID(),
         publicKey,
         encryptionMode: prepared.encryptionMode,
+        // This Home records every sign-in of a new Account, so none can be from before that.
+        legacySignInsRevoked: true,
         ...(prepared.contentKeyBinding ? {
             contentPublicKey: prepared.contentKeyBinding.contentPublicKey,
             contentPublicKeySig: prepared.contentKeyBinding.contentPublicKeySignature,

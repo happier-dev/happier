@@ -9,6 +9,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { prepareIdentityLink } from '@/app/auth/providers/accountIdentityLifecycle';
+import { listAccountSignIns } from './accountSignIns';
 import { provisionFreshAccountInTx } from './provisionFreshAccountInTx';
 import { prepareGithubConnect } from './providers/github/githubConnect';
 import { Context } from '@/context';
@@ -155,6 +156,18 @@ describe('fresh Account verified mailbox admission', () => {
         }))).rejects.toThrow();
         expect(await db.account.count()).toBe(1);
         expect(await db.account.findUnique({ where: { id: mustCreateId } })).toBeNull();
+    });
+
+    it('has no sign-in from before sign-ins were recorded, and leaves an older Account that may have one unchanged', async () => {
+        const fresh = await inTx((tx) => provisionFreshAccountInTx(tx, {
+            insertSemantics: { kind: 'must_create', accountId: randomUUID() }, publicKey: null, encryptionMode: 'plain',
+        }));
+        const older = await db.account.create({ data: { publicKey: '02'.repeat(32) } });
+        await inTx((tx) => provisionFreshAccountInTx(tx, {
+            insertSemantics: { kind: 'idempotent_verified_signing_identity', publicKey: older.publicKey! }, encryptionMode: 'e2ee',
+        }));
+        expect((await listAccountSignIns(fresh.id, 'current')).legacySignIns).toBe('none');
+        expect((await listAccountSignIns(older.id, 'current')).legacySignIns).toBe('possible');
     });
 
     it('persists proven evidence without merging Accounts or treating it as a login alias', async () => {

@@ -196,7 +196,7 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
                 const held = await TokenStorage.getCredentialsForServerUrl(home, { serverId: persistenceTarget.serverId });
                 const holdsAccountKeys = held !== null && holdsAccountE2eeMaterial(held)
                     && parseToken(held.token) === parseToken(authenticated.token);
-                if (!holdsAccountKeys && !await confirmUnencryptedAccountSignIn()) return { kind: 'cancelled' };
+                if (!holdsAccountKeys && !await confirmUnencryptedAccountSignIn({ deviceHoldsKeys: false })) return { kind: 'cancelled' };
                 if (!isCurrent()) return { kind: 'cancelled' };
             }
             let legacyContentKey: string | undefined;

@@ -262,7 +262,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             }) : false;
         if (verifiedPlainAccount) {
             const { confirmUnencryptedAccountSignIn } = await import('@/components/account/confirmAccountKeyDiscard');
-            if (!await confirmUnencryptedAccountSignIn()) return { kind: 'kept' };
+            if (!await confirmUnencryptedAccountSignIn({ deviceHoldsKeys: true })) return { kind: 'kept' };
         }
         // Bind persistence to the initiating Home before any guard/storage await.
         // The scoped setter fails closed if its identity no longer owns this URL.
