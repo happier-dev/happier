@@ -208,7 +208,7 @@ function createReviewActionSpecs(): readonly [
     approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
     executionChildEffects: [REVIEW_HUMAN_ACTION_IDS_V1.setReviewers],
     executionPlacements: ['session', 'machine'],
-    executionPlacementForInput: resolveReviewExecutionPlacementForInput,
+    executionPlacementForInput: input => resolveReviewExecutionPlacementForInput(input),
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     // Attached Start also persists a Review in the requester's Account.
     requesterAccountContentDemandForInput: input => resolveReviewExecutionPlacementForInput(input) === 'machine' ? true : 'own-account',
@@ -392,7 +392,7 @@ function createReviewActionSpecs(): readonly [
   {
     id: 'review.walkthrough', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     executionPlacements: ['session', 'machine'],
-    executionPlacementForInput: resolveReviewExecutionPlacementForInput,
+    executionPlacementForInput: input => resolveReviewExecutionPlacementForInput(input),
     requesterAccountContentDemandForInput: input => resolveReviewExecutionPlacementForInput(input) === 'machine',
     title: 'Walk through review',
     sideEffectClass: 'external',
@@ -417,7 +417,7 @@ function createReviewActionSpecs(): readonly [
   {
     id: 'review.explain_findings', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     executionPlacements: ['session', 'machine'],
-    executionPlacementForInput: resolveReviewExecutionPlacementForInput,
+    executionPlacementForInput: input => resolveReviewExecutionPlacementForInput(input),
     requesterAccountContentDemandForInput: input => resolveReviewExecutionPlacementForInput(input) === 'machine',
     title: 'Explain review findings',
     sideEffectClass: 'external',

@@ -932,7 +932,7 @@ export async function resolveInputOptions(params: Readonly<{
     const importMachineId = importing ? readNonEmptyString(readRecord(input.machine).machineId) : undefined;
     const target = resolveReviewEngineInventoryTarget(importing
       ? { ...input, sessionId: null, ...(importMachineId ? { machineId: importMachineId } : {}) }
-      : reviewActionEngineInventoryInput(input), ctx, params.resolveSessionId);
+      : reviewActionEngineInventoryInput(input, ctx), ctx, params.resolveSessionId);
     if (!target.ok) {
       return importing && target.errorCode === 'machine_not_selected'
         ? { ok: false, errorCode: 'missing_option_dependency', error: 'missing_option_dependency', details: { requiredDraftPath: 'machine' } }
