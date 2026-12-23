@@ -58,6 +58,7 @@ export type HostSessionInteractionOptions = Readonly<{
         causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1 | null;
         callerPermissionMode?: string | null;
         requireExplicitApproval?: AcpPermissionCallContext['requireExplicitApproval'];
+        followsSessionPolicy?: AcpPermissionCallContext['followsSessionPolicy'];
     }>;
 }>;
 

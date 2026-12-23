@@ -57,10 +57,15 @@ export function resolveCausalPermissionMode(params: Readonly<{
   }
 
   const authority = parsedCausal.data;
+  // The owner's own turn answers to the Session mode the owner sets, widening included.
+  // Input a mediated external source admitted keeps that source's ceiling.
+  const followsSessionPolicy = context.followsSessionPolicy === true && !authority.sourceAuthority;
 
   const resolved = resolveEffectivePermissionMode({
     currentMode: params.currentPermissionMode,
-    admittedPermissionCeiling: authority.admittedPermissionCeiling,
+    admittedPermissionCeiling: followsSessionPolicy
+      ? parseAgentPermissionIntentV1Alias(params.currentPermissionMode) ?? authority.admittedPermissionCeiling
+      : authority.admittedPermissionCeiling,
     supportedModes: params.supportedModes,
   });
   if (!resolved.ok) {

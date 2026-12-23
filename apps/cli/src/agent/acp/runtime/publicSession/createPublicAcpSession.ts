@@ -285,7 +285,7 @@ type ActiveTurn = {
   delivery: 'newTurn' | 'followUp';
   /** Immutable authority from the exact input that opened this turn. */
   causalPermissionAuthority?: AgentSessionSendRequest['causalPermissionAuthority'];
-  /** The user's own Session turn: its requests follow the Session's permission mode as the user changes it. */
+  /** Every input came from the present Session owner: requests follow the Session's permission mode as they change it. */
   followsSessionPolicy?: true;
   cancelCause: 'user' | 'hostShutdown' | 'sessionDispose' | 'runtimeRecovery' | null;
   submissionSettled: boolean;
@@ -306,6 +306,11 @@ type ActiveTurn = {
 function withoutSessionPolicyFollowing(turn: ActiveTurn): Omit<ActiveTurn, 'followsSessionPolicy'> {
   const { followsSessionPolicy: _followsSessionPolicy, ...rest } = turn;
   return rest;
+}
+/** A steer without the owner proof ends the turn's claim to follow the owner's Session mode. */
+function installSteerAuthority(turn: ActiveTurn, request: AgentSessionSendRequest): void {
+  turn.causalPermissionAuthority = request.causalPermissionAuthority;
+  if (request.verifiedPresentOwner !== true) delete turn.followsSessionPolicy;
 }
 type WithoutEventBase<T> = T extends unknown
   ? Omit<T, 'sequence' | 'sessionId' | 'emittedAtMs'>
@@ -2889,7 +2894,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           const receipt = { publication, observed };
           receipts.add(receipt);
           // Install the input's authority before the vendor can request permission during delivery.
-          turn.causalPermissionAuthority = sendRequest.causalPermissionAuthority;
+          installSteerAuthority(turn, sendRequest);
           try {
             await publication;
           } finally {
@@ -2901,7 +2906,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         // transport call, because ACP may request permission while that call is
         // still awaiting its prompt acknowledgement. Earlier requests already
         // hold their own copied context at the permission owner.
-        turn.causalPermissionAuthority = sendRequest.causalPermissionAuthority;
+        installSteerAuthority(turn, sendRequest);
         try {
           await backend.sendSteerPrompt(steerProviderSessionId, promptContent);
         } catch (error) {
@@ -2957,8 +2962,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         ...(sendRequest.causalPermissionAuthority
           ? { causalPermissionAuthority: sendRequest.causalPermissionAuthority }
           : {}),
-        // An Execution Run keeps its own admitted policy; the parent Session's mode never flows into it.
-        ...(executionRunRequest || dependencies.attachedRunPermissionMode !== undefined
+        // Another Session's Agent, a Team member or a Workflow keeps the ceiling it was admitted under, and so does an
+        // Execution Run: the parent Session's mode never flows into it.
+        ...(sendRequest.verifiedPresentOwner !== true || executionRunRequest || dependencies.attachedRunPermissionMode !== undefined
           ? {} : { followsSessionPolicy: true as const }),
         cancelCause: null,
         submissionSettled: false,

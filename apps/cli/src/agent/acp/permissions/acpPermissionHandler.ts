@@ -57,7 +57,7 @@ export type AcpPermissionCallContext = Readonly<{
   /** True admits unattributed native work. A provider prompt still uses the turn's causal authority. */
   requireExplicitApproval?: true | 'provider';
   /**
-   * Host-only: the request belongs to the user's own Session turn, so it answers to the Session's permission mode as
+   * Host-only: the request belongs to a turn the present Session owner sent, so it answers to the Session's permission mode as
    * the user changes it, pending requests included. Background, continuation and Execution Run work never carries it
    * and keeps the ceiling it was admitted under.
    */

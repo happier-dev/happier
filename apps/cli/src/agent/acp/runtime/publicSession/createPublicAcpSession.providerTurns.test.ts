@@ -345,7 +345,7 @@ it('routes autonomous live updates through the admitted provider turn under the 
 
 it('lets the user\'s own turn follow the session mode while provider continuations keep their admitted policy', async () => {
   await withPublicContinuation(async ({ runtime, host, events, requestInteraction }) => {
-    await runtime.send({ inputIds: ['input-held'], input: { text: 'HOLD_TURN' }, delivery: { kind: 'newTurn', turnId: 'held' },
+    await runtime.send({ inputIds: ['input-held'], input: { text: 'HOLD_TURN' }, delivery: { kind: 'newTurn', turnId: 'held' }, verifiedPresentOwner: true,
       causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } });
     await expect(runtime.requestExtension('test/permission', { toolCallId: '1:foreground' }))
       .resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } });
@@ -362,6 +362,18 @@ it('lets the user\'s own turn follow the session mode while provider continuatio
     });
     expect(requestInteraction.mock.calls[1]?.[1]?.permissionContext).not.toHaveProperty('followsSessionPolicy');
     await sink.finish({ kind: 'completed' });
+  });
+});
+
+it('keeps the admitted policy for a turn the Session owner did not send', async () => {
+  await withPublicContinuation(async ({ runtime, requestInteraction }) => {
+    // Another Session's Agent, a Team member and a Workflow all arrive without the owner proof.
+    await runtime.send({ inputIds: ['input-held'], input: { text: 'HOLD_TURN' }, delivery: { kind: 'newTurn', turnId: 'held' },
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } });
+    await expect(runtime.requestExtension('test/permission', { toolCallId: '1:foreground' }))
+      .resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } });
+    expect(requestInteraction.mock.calls[0]?.[1]?.permissionContext).not.toHaveProperty('followsSessionPolicy');
+    await runtime.requestExtension('test/end-turn', {});
   });
 });
 

@@ -5703,6 +5703,7 @@ describe('createPublicAcpSession', () => {
           inputIds: ['input-permission'],
           input: { text: 'run pwd' },
           delivery: { kind: 'newTurn', turnId: 'turn-permission' },
+          verifiedPresentOwner: true,
           causalPermissionAuthority: {
             kind: 'admittedSessionInputV1',
             admittedPermissionCeiling: 'read-only',
@@ -6302,11 +6303,13 @@ describe('createPublicAcpSession', () => {
           inputIds: ['input-primary'],
           input: { text: 'primary' },
           delivery: { kind: 'newTurn', turnId: 'turn-primary' },
+          verifiedPresentOwner: true,
           causalPermissionAuthority: {
             kind: 'admittedSessionInputV1',
             admittedPermissionCeiling: 'safe-yolo',
           },
         });
+        // This input carries no owner proof, so the turn stops following the Session mode.
         await hanging.send({
           inputIds: ['input-steer'],
           input: { text: 'steer' },
@@ -6338,7 +6341,6 @@ describe('createPublicAcpSession', () => {
               kind: 'admittedSessionInputV1',
               admittedPermissionCeiling: 'read-only',
             },
-            followsSessionPolicy: true,
           },
         }));
         await waitForCondition(
@@ -6501,6 +6503,7 @@ describe('createPublicAcpSession', () => {
       }, fixture.dependencies);
       try {
         await session.send({ inputIds: ['primary'], input: { text: 'primary' }, delivery: { kind: 'newTurn', turnId: 'turn-primary' },
+          verifiedPresentOwner: true,
           causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' } });
         await expect(session.send({ inputIds: ['unrepresentable'], input: { text: 'steer' }, delivery: { kind: 'steer', turnId: 'turn-primary' },
           causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' } })).resolves.toMatchObject({ status: 'unsupported' });

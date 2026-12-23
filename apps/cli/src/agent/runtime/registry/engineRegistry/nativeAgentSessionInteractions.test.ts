@@ -126,6 +126,25 @@ const questionsRequest: HostSessionQuestionsRequest = {
 };
 
 describe('native Agent current-session interactions', () => {
+    it.each([
+        ['settles', "the owner's own turn", true],
+        ['keeps', 'a turn admitted under its own ceiling', undefined],
+    ] as const)('%s a pending request of %s when the Session switches to yolo', async (outcome, _turn, followsSessionPolicy) => {
+        const fixture = createFixture({ interactionDeadlineMs: undefined });
+        const pending = fixture.current.request(approvalRequest, { permissionContext: {
+            turnId: 'turn-1', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+            ...(followsSessionPolicy ? { followsSessionPolicy } : {}),
+        } });
+        const { id } = await fixture.publishedRequest();
+        fixture.handler.setPermissionMode('yolo');
+        if (outcome === 'keeps') {
+            expect(Object.keys(fixture.session.__getAgentState().requests ?? {})).toEqual([id]);
+            await fixture.respond({ id, turnId: 'turn-1', approved: false, decision: 'denied' }, 'permission');
+        }
+        await expect(pending).resolves.toMatchObject({ kind: 'approval', status: outcome === 'keeps' ? 'declined' : 'approved' });
+        expect(Object.keys(fixture.session.__getAgentState().requests ?? {})).toEqual([]);
+    });
+
     it('projects and remotely settles native tool IDs across a completed turn and its follow-up', async () => {
         const sourceAuthority = { kind: 'mediatedExternal', mediatorPluginId: 'happier.channels',
             sourceRef: 'channels:binding:router-child', sourceRevisionOrEpoch: '1:1',
