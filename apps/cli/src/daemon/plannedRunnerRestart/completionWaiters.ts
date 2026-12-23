@@ -1,8 +1,10 @@
 import { isSameConnectedServiceSwitchTarget } from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
+import type { TrackedSession } from '@/daemon/types';
 import type { PlannedRunnerRestartIntent } from './types';
 import type { RestartSessionRunnerCompletion } from './restartSessionRunnerOnCurrentRuntime';
 
 export type RestartCompletionWaiter = Readonly<{
+  tracked: TrackedSession;
   promise: Promise<RestartSessionRunnerCompletion>;
   cancel: () => void;
 }>;
@@ -12,16 +14,18 @@ export type RestartCompletionWaiters = Readonly<{
   create: (sessionId: string, previousPid: number, intent: PlannedRunnerRestartIntent) => RestartCompletionWaiter;
   /** Returns the in-flight completion for a restart of `previousPid`, if one is pending. */
   join: (sessionId: string, previousPid: number, intent?: PlannedRunnerRestartIntent) => Promise<RestartSessionRunnerCompletion> | null;
+  transferPid: (sessionId: string, previous: TrackedSession, promoted: TrackedSession) => void;
   settle: (sessionId: string, previousPid: number, completion: RestartSessionRunnerCompletion) => void;
   /** True while any restart completion is still pending (signalled runner not yet respawned or timed out). */
   hasPending: () => boolean;
 }>;
 
-type PendingWaiter = Readonly<{
+type PendingWaiter = {
+  key: string;
   intent: PlannedRunnerRestartIntent;
   promise: Promise<RestartSessionRunnerCompletion>;
   settle: (completion: RestartSessionRunnerCompletion) => void;
-}>;
+};
 
 const CANCELLED_BEFORE_SIGNAL_REASON = 'cancelled_before_signal';
 
@@ -50,23 +54,18 @@ export function createRestartCompletionWaiters(params: Readonly<{ timeoutMs: num
   const waiters = new Map<string, PendingWaiter>();
 
   const settle = (sessionId: string, previousPid: number, completion: RestartSessionRunnerCompletion): void => {
-    const key = waiterKey(sessionId, previousPid);
-    const waiter = waiters.get(key);
-    if (!waiter) return;
-    waiters.delete(key);
-    waiter.settle(completion);
+    waiters.get(waiterKey(sessionId, previousPid))?.settle(completion);
   };
 
   const create = (sessionId: string, previousPid: number, intent: PlannedRunnerRestartIntent): RestartCompletionWaiter => {
     const key = waiterKey(sessionId, previousPid);
     if (waiters.has(key)) throw new Error('Restart completion is already pending for this runner');
-    let resolved = false;
     let resolveCompletion!: (completion: RestartSessionRunnerCompletion) => void;
     const promise = new Promise<RestartSessionRunnerCompletion>((resolve) => {
       resolveCompletion = resolve;
     });
     const timer = setTimeout(() => {
-      settle(sessionId, previousPid, {
+      settleOnce({
         ok: false,
         status: 'partial_failure',
         diagnostics: { respawnTerminalReason: 'timeout', timeoutMs: params.timeoutMs },
@@ -74,18 +73,17 @@ export function createRestartCompletionWaiters(params: Readonly<{ timeoutMs: num
     }, params.timeoutMs) as NodeJS.Timeout & { unref?: () => void };
     timer.unref?.();
     const settleOnce = (completion: RestartSessionRunnerCompletion) => {
-      if (resolved) return;
-      resolved = true;
+      if (waiters.get(pending.key) !== pending) return;
+      waiters.delete(pending.key);
       clearTimeout(timer);
       resolveCompletion(completion);
     };
-    const pending: PendingWaiter = { promise, settle: settleOnce, intent };
+    const pending: PendingWaiter = { key, promise, settle: settleOnce, intent };
     waiters.set(key, pending);
     return {
+      get tracked() { return pending.intent.tracked; },
       promise,
       cancel: () => {
-        if (resolved) return;
-        if (waiters.get(key) === pending) waiters.delete(key);
         settleOnce({
           ok: false,
           status: 'partial_failure',
@@ -102,5 +100,19 @@ export function createRestartCompletionWaiters(params: Readonly<{ timeoutMs: num
     return pending.promise;
   };
 
-  return { create, join, settle, hasPending: () => waiters.size > 0 };
+  const transferPid: RestartCompletionWaiters['transferPid'] = (sessionId, previous, promoted) => {
+    const pending = waiters.get(waiterKey(sessionId, previous.pid));
+    if (!pending || pending.intent.tracked !== previous || previous.pid === promoted.pid) return;
+    settle(sessionId, promoted.pid, {
+      ok: false,
+      status: 'partial_failure',
+      diagnostics: { respawnTerminalReason: 'superseded_waiter' },
+    });
+    waiters.delete(pending.key);
+    pending.key = waiterKey(sessionId, promoted.pid);
+    pending.intent = { ...pending.intent, tracked: promoted };
+    waiters.set(pending.key, pending);
+  };
+
+  return { create, join, settle, transferPid, hasPending: () => waiters.size > 0 };
 }

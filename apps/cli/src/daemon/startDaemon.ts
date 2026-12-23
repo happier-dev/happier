@@ -417,7 +417,7 @@ import {
   type ConnectedServiceSwitchTarget,
 } from './connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { requestPlannedRunnerRestart } from './plannedRunnerRestart/requestPlannedRunnerRestart';
-import { createRestartCompletionWaiters } from './plannedRunnerRestart/completionWaiters';
+import { createRestartCompletionWaiters, type RestartCompletionWaiter } from './plannedRunnerRestart/completionWaiters';
 import type { PlannedRunnerRestartNotSignaledReason } from './plannedRunnerRestart/types';
 import {
   summarizeSessionRunnerEndpoint,
@@ -5369,7 +5369,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             : 0,
         });
 
-        const observePlannedRunnerRetirement = (tracked: TrackedSession, sessionId: string): void => {
+        const observePlannedRunnerRetirement = (waiter: RestartCompletionWaiter, sessionId: string): void => {
+          const { tracked } = waiter;
           if (tracked.childProcess?.pid === readTrackedSessionRunner(tracked).pid) return;
           void waitForExistingSessionExitIfStopRequested({
             sessionId,
@@ -5377,6 +5378,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             timeoutMs: sessionRunnerRestartCompletionTimeoutMs,
             pollIntervalMs: sessionRunnerRestartExitPollIntervalMs,
             trackedPids: [tracked.pid],
+            readCurrentTrackedSession: () => waiter.tracked,
             onExitObserved: (pid, exit) => onChildExited(pid, exit),
           }).catch((error) => {
             logger.warn('[DAEMON RUN] Failed to observe planned runner restart exit for reattached session', error);
@@ -5915,6 +5917,9 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           },
           onPidPromoted: ({ fromPid, toPid, previousTrackedSession, trackedSession }) => {
             sessionRunnerRespawnManager.transferReplacement(previousTrackedSession, trackedSession);
+            if (trackedSession.happySessionId) {
+              sessionRunnerRestartCompletionWaiters.transferPid(trackedSession.happySessionId, previousTrackedSession, trackedSession);
+            }
             connectedServiceRuntimeRegistry.transferPid(fromPid, toPid);
             if (connectedServicesRestartRequestedPids.delete(fromPid)) {
               connectedServicesRestartRequestedPids.add(toPid);

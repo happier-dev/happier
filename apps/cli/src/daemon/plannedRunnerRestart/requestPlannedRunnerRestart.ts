@@ -67,7 +67,7 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
   restartRequestedPids: Set<number>;
   completionWaiters: RestartCompletionWaiters;
   awaitCompletion?: boolean;
-  observeRunnerRetirement?: (tracked: TrackedSession, sessionId: string) => void | Promise<void>;
+  observeRunnerRetirement?: (waiter: RestartCompletionWaiter, sessionId: string) => void | Promise<void>;
   onRestartSignaled?: () => void;
   pidToTrackedSession: ReadonlyMap<number, TrackedSession>;
   requestSignal: (request: PlannedRunnerRestartSignalRequest) => Promise<PlannedRunnerRestartSignalResult>;
@@ -102,8 +102,9 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
     completionWaiter?.cancel();
     if (!ownsReservation) return;
     ownsReservation = false;
-    input.restartRequestedPids.delete(input.tracked.pid);
-    input.clearRestartIntentForPid?.(input.tracked.pid);
+    const trackingPid = completionWaiter?.tracked.pid ?? input.tracked.pid;
+    input.restartRequestedPids.delete(trackingPid);
+    input.clearRestartIntentForPid?.(trackingPid);
   };
   let notSignaledReason: PlannedRunnerRestartNotSignaledReason | undefined;
   let activityDisabledReason: SessionRunnerRestartDisabledReason | undefined;
@@ -239,7 +240,7 @@ export async function requestPlannedRunnerRestart(input: Readonly<{
         // Reattached runners have no child exit event. The daemon supplies the same physical-exit
         // observer for every planned restart, using the existing completion window.
         try {
-          const observation = input.observeRunnerRetirement?.(input.tracked, input.sessionId);
+          const observation = input.observeRunnerRetirement?.(completionWaiter, input.sessionId);
           if (observation) void observation.catch((error) => {
             input.logWarn?.('[DAEMON RUN] Failed to observe planned runner retirement', error);
           });
