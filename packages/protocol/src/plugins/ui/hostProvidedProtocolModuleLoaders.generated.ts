@@ -216,6 +216,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/actions/executionRunActionPermissionMode': () => require('@happier-dev/protocol/actions/executionRunActionPermissionMode'),
     '@happier-dev/protocol/actions/executionRunStartRpcPurpose': () => require('@happier-dev/protocol/actions/executionRunStartRpcPurpose'),
     '@happier-dev/protocol/actions/executor/account/security': () => require('@happier-dev/protocol/actions/executor/account/security'),
+    '@happier-dev/protocol/actions/executor/accountChangeRefusal': () => require('@happier-dev/protocol/actions/executor/accountChangeRefusal'),
     '@happier-dev/protocol/actions/executor/actionAutomationAdmission': () => require('@happier-dev/protocol/actions/executor/actionAutomationAdmission'),
     '@happier-dev/protocol/actions/executor/actionAutomationCompletion': () => require('@happier-dev/protocol/actions/executor/actionAutomationCompletion'),
     '@happier-dev/protocol/actions/executor/actionAutomationPrivateMatching': () => require('@happier-dev/protocol/actions/executor/actionAutomationPrivateMatching'),

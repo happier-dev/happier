@@ -217,6 +217,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/actions/executionRunActionPermissionMode': () => import('../../actions/executionRunActionPermissionMode.js'),
     '@happier-dev/protocol/actions/executionRunStartRpcPurpose': () => import('../../actions/executionRunStartRpcPurpose.js'),
     '@happier-dev/protocol/actions/executor/account/security': () => import('../../actions/executor/account/security.js'),
+    '@happier-dev/protocol/actions/executor/accountChangeRefusal': () => import('../../actions/executor/accountChangeRefusal.js'),
     '@happier-dev/protocol/actions/executor/actionAutomationAdmission': () => import('../../actions/executor/actionAutomationAdmission.js'),
     '@happier-dev/protocol/actions/executor/actionAutomationCompletion': () => import('../../actions/executor/actionAutomationCompletion.js'),
     '@happier-dev/protocol/actions/executor/actionAutomationPrivateMatching': () => import('../../actions/executor/actionAutomationPrivateMatching.js'),
