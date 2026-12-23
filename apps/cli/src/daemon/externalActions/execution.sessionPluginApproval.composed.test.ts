@@ -7,6 +7,7 @@ import {
   ExternalActionRequestEnvelopeSchema,
   projectExternalActionApprovalDecisionAdmissionV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
@@ -20,8 +21,10 @@ import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { logger } from '@/ui/logger';
 import { executeExternalAction } from './executeExternalAction';
 
@@ -215,7 +218,7 @@ it.each(['current', 'input_changed', 'authorization_withdrawn', 'no_input'] as c
     // The replay's closed stale reason, at whichever log level the replay writes it.
     for (const level of ['debug', 'warnLocalFile'] as const)
       vi.spyOn(logger, level).mockImplementation((...args: unknown[]) => {
-        if (args[0] === '[RPC] Contributed approval origin is stale')
+        if (args[0] === '[RPC] Contributed approval origin is not current')
           stale.push(args[1]);
       });
     const artifacts = new Map<string, Record<string, unknown>>();
@@ -251,6 +254,7 @@ it.each(['current', 'input_changed', 'authorization_withdrawn', 'no_input'] as c
       const existing = path.startsWith('/v1/artifacts/')
         ? artifacts.get(path.slice('/v1/artifacts/'.length))
         : undefined;
+      if (path === '/v1/artifacts/read') return artifactReadResponse(args[1], id => artifacts.get(id) ?? null);
       if (path === '/v1/artifacts' || existing) {
         const mutation = readCarrierMutation(args[1]);
         const version = Number(existing?.bodyVersion ?? 0) + 1;
@@ -308,6 +312,9 @@ it.each(['current', 'input_changed', 'authorization_withdrawn', 'no_input'] as c
             installationId: h.f.installation.installationId,
             admittedMachineRole: 'manage',
             actionId,
+            ...(actionId === 'action.invoke' ? { contributedActionId: formatQualifiedPluginActionId(
+              ActionInvokeInputSchema.parse(request.envelope.input).action,
+            ) } : {}),
             requestId: request.envelope.requestId,
             target: request.envelope.target,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(
