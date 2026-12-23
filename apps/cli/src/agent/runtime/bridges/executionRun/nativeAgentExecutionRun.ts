@@ -1695,7 +1695,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     start: params.options.start, agentId: params.lease.agentId, sessionUsage: sessionLease?.usagePublisher,
                 });
                 if (usagePublisher) {
-                    observeFiniteUsage = createNativeAgentSessionUsageObserver(usagePublisher,
+                    observeFiniteUsage = createNativeAgentSessionUsageObserver({
+                        ...usagePublisher,
+                        // A finite Agent names its own turns, so the host attributes this usage to its current input.
+                        onObservation: ({ observation }) => params.options.start?.observeWorkflowUsage?.({ turnId: null, observation }),
+                    },
                         () => !disposed && !signal.aborted && params.lease.isCurrent());
                 }
             }
