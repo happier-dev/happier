@@ -30,6 +30,8 @@ type AccountingJsonlFileFormat = Readonly<{
   logicalFilePath: LogicalFilePath;
   /** Open a seekable JSONL view for a physical file whose path differs from its logical name. */
   withReadView<T>(physicalPath: string, invocation: AgentExternalSessionsInvocation, read: (path: string) => Promise<T>): Promise<T>;
+  /** This format replaces plain JSONL with an archive at the same logical path. */
+  retainsPlainFrontierInReadView?: boolean;
 }>;
 const plainJsonlPath: LogicalFilePath = path => path.endsWith('.jsonl') ? path : null;
 export type AgentAccountingJsonlProjection = Readonly<{
@@ -348,17 +350,19 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
     for (const { path, logical, key, info: observedInfo } of files) {
       const interrupted = getAgentExternalSessionsInvocationFailure(params.invocation); if (interrupted) return interrupted;
       const info = observedInfo ?? await stat(path); const prior = cursor.files[key];
-      if (prior && prior.identity !== identity(info)) return ok({ outcome: 'source_replaced' });
       const format = path === logical ? undefined : fileFormat;
-      if (prior && Boolean(prior.view) !== Boolean(format)) return ok({ outcome: 'source_replaced' });
+      const archivedPlain = prior && !prior.view && format?.retainsPlainFrontierInReadView === true;
+      if (prior && !archivedPlain && (prior.identity !== identity(info) || Boolean(prior.view) !== Boolean(format))) {
+        return ok({ outcome: 'source_replaced' });
+      }
       if (prior?.view) {
         // Archived files are immutable. Compare physical metadata before making
         // a read view, and resume only if the previous page stopped early.
         if (info.size !== prior.view.physicalSize || info.mtimeMs !== prior.mtime) return ok({ outcome: 'gap_or_cursor_expired' });
         if (prior.size === prior.view.decodedSize) continue;
-      } else if (prior && (info.size < prior.size || (info.size === prior.size && info.mtimeMs !== prior.mtime))) {
+      } else if (prior && !archivedPlain && (info.size < prior.size || (info.size === prior.size && info.mtimeMs !== prior.mtime))) {
         return ok({ outcome: 'gap_or_cursor_expired' });
-      } else if (prior && info.size === prior.size && info.mtimeMs === prior.mtime) {
+      } else if (prior && !archivedPlain && info.size === prior.size && info.mtimeMs === prior.mtime) {
         continue;
       }
       const readFile = async (readPath: string): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult> | undefined> => {
@@ -367,6 +371,7 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
           const after = await stat(path);
           if (identity(after) !== identity(info)) return ok({ outcome: 'source_replaced' });
           if (after.size !== info.size || after.mtimeMs !== info.mtimeMs) return ok({ outcome: 'gap_or_cursor_expired' });
+          if (archivedPlain && size < prior.size) return ok({ outcome: 'gap_or_cursor_expired' });
         }
         // Only metadata changes require a content read. The exact retained final
         // record distinguishes append from a larger truncate/rewrite between scans.

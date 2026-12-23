@@ -76,13 +76,24 @@ it('resumes bounded archive pages using the plain rollout’s legacy observation
   const request = accountingRequest(homePath);
   const original = await contribution.readAccounting?.(request);
   if (!original?.ok || original.value.outcome !== 'advanced') throw new Error('Missing plain accounting cursor');
+  const maxSerializedBytes = Buffer.byteLength(JSON.stringify(original)) - 1;
+  const partial = await contribution.readAccounting?.({ ...request, maxSerializedBytes });
+  if (!partial?.ok || partial.value.outcome !== 'advanced') throw new Error('Missing partial plain accounting cursor');
+  expect(partial.value.coverage).toEqual({ complete: false, reason: 'reading' });
   await writeFile(`${file}.zst`, zstdCompressSync(records));
   await rm(file);
-  await expect(contribution.readAccounting?.({ ...request, cursor: original.value.nextCursor, changedFiles: [`${file}.zst`] }))
-    .resolves.toEqual({ ok: true, value: { outcome: 'source_replaced' } });
-  const maxSerializedBytes = Buffer.byteLength(JSON.stringify(original)) - 1;
   const writes = vi.mocked(createWriteStream);
   writes.mockClear();
+  const archived = await contribution.readAccounting?.({ ...request, cursor: original.value.nextCursor, changedFiles: [`${file}.zst`] });
+  expect(archived).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [], coverage: original.value.coverage } });
+  if (!archived?.ok || archived.value.outcome !== 'advanced') throw new Error('Missing converted accounting cursor');
+  for (let wake = 0; wake < 4; wake++) {
+    await expect(contribution.readAccounting?.({ ...request, cursor: archived.value.nextCursor, changedFiles: [`${file}.zst`] }))
+      .resolves.toEqual({ ok: true, value: { outcome: 'unchanged' } });
+  }
+  const continued = await contribution.readAccounting?.({ ...request, cursor: partial.value.nextCursor, changedFiles: [`${file}.zst`] });
+  if (!continued?.ok || continued.value.outcome !== 'advanced') throw new Error('Missing continued archive accounting cursor');
+  expect([...partial.value.observations, ...continued.value.observations]).toEqual(original.value.observations);
   const first = await contribution.readAccounting?.({ ...request, maxSerializedBytes });
   if (!first?.ok || first.value.outcome !== 'advanced') throw new Error('Missing bounded archive page');
   expect(first.value.coverage).toEqual({ complete: false, reason: 'reading' });
@@ -93,6 +104,9 @@ it('resumes bounded archive pages using the plain rollout’s legacy observation
   await expect(contribution.readAccounting?.({ ...request, cursor: last.value.nextCursor }))
     .resolves.toEqual({ ok: true, value: { outcome: 'unchanged' } });
   expect(writes.mock.results.map(result => result.value.bytesWritten)).toEqual([Buffer.byteLength(records)]);
+  await writeFile(`${file}.zst`, zstdCompressSync(records.replace('"input_tokens":120', '"input_tokens":121')));
+  await expect(contribution.readAccounting?.({ ...request, cursor: original.value.nextCursor, changedFiles: [`${file}.zst`] }))
+    .resolves.toMatchObject({ ok: true, value: { outcome: 'gap_or_cursor_expired' } });
 });
 
 it('collects every compressed accounting file while keeping only the last scratch view', async () => {
@@ -160,9 +174,7 @@ it('replays measured zero explicitly while preserving omitted native counters an
       usage: { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_input_tokens: 0,
         reasoning_output_tokens: 0, total_tokens: 0 } }, timestamp: '2026-01-01T00:00:02.000Z' },
   ].map(record => JSON.stringify(record) + '\n').join(''));
-  const result = await createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } }).readAccounting?.({
-    ...accountingRequest(homePath),
-  });
+  const result = await createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } }).readAccounting?.(accountingRequest(homePath));
   expect(result).toMatchObject({ ok: true, value: { observations: [
     { inferenceId: 'partial', observation: { tokens: { input: 0, output: null, cacheRead: null, cacheWrite: null, reasoning: null, total: null }, cost: null } },
     { inferenceId: 'zero', observation: { tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 0 },
@@ -203,9 +215,8 @@ it('rejects last-only active-context usage instead of treating it as a paid infe
     { type: 'session_meta', payload: { id: 'codex-native' }, timestamp: '2026-01-01T00:00:00.000Z' },
     { type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } } }, timestamp: '2026-01-01T00:00:02.000Z' },
   ].map((value) => JSON.stringify(value) + '\n').join(''));
-  expect(await createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } }).readAccounting?.({
-    ...accountingRequest(homePath),
-  })).toMatchObject({ ok: true, value: { coverage: { complete: false }, observations: [] } });
+  expect(await createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } }).readAccounting?.(accountingRequest(homePath)))
+    .toMatchObject({ ok: true, value: { coverage: { complete: false }, observations: [] } });
 });
 it('uses the pinned modern recorder native thread and response identities with its authoritative total', async () => {
   const homePath = await mkdtemp(join(tmpdir(), 'happier-codex-accounting-')); roots.push(homePath);
@@ -216,9 +227,8 @@ it('uses the pinned modern recorder native thread and response identities with i
     { type: 'token_usage_record', payload: { thread_id: 'paid-thread', session_id: 'root-native', response_id: 'resp_1', turn_id: 'turn_1',
       usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 20, reasoning_output_tokens: 5, total_tokens: 123 } }, timestamp: '2026-01-01T00:00:02.000Z' },
   ].map((value) => JSON.stringify(value) + '\n').join(''));
-  expect(await createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } }).readAccounting?.({
-    ...accountingRequest(homePath),
-  })).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: true }, observations: [
+  expect(await createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } }).readAccounting?.(accountingRequest(homePath)))
+    .toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: true }, observations: [
     { nativeSessionId: 'paid-thread', inferenceId: 'resp_1', accounting: { inputIncludesCache: true, outputIncludesReasoning: true },
       observation: { scope: 'turn_delta', key: 'resp_1', tokens: { input: 100, output: 20, cacheRead: 40, reasoning: 5, total: 123 } } },
   ] } });
@@ -232,9 +242,8 @@ it('retains a native paid record without assigning another turn or thread model'
     { type: 'token_usage_record', payload: { thread_id: 'other-thread', response_id: 'resp_other', turn_id: 'other-turn',
       usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } }, timestamp: '2026-01-01T00:00:02.000Z' },
   ].map((value) => JSON.stringify(value) + '\n').join(''));
-  expect(await createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } }).readAccounting?.({
-    ...accountingRequest(homePath),
-  })).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: false }, observations: [
+  expect(await createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } }).readAccounting?.(accountingRequest(homePath)))
+    .toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: false }, observations: [
     { nativeSessionId: 'other-thread', inferenceId: 'resp_other', observation: { modelId: null, cost: null, tokens: { total: 12 } } },
   ] } });
 });

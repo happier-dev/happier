@@ -15,6 +15,7 @@ import { resolveUsageTokenCategories } from '@happier-dev/plugin-sdk/agents/runt
 export const CODEX_NATIVE_ACCOUNTING_SOURCE = 'codex-native-accounting';
 
 const codexAccountingFileFormat = {
+  retainsPlainFrontierInReadView: true,
   logicalFilePath(path: string) {
     return isCodexRolloutFilePath(path) ? resolveCodexLogicalRolloutPath(path) : null;
   },
