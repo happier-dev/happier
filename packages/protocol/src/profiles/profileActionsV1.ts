@@ -8,6 +8,8 @@ import { ProfileRecordIdV1Schema, ProfileRecordV1Schema, ProfileReferenceGuardRe
   ProfileSecretBindingOverridesV1Schema, ProfileLegacyCloneSourceV1Schema } from './profileRecordSchemaV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { ArtifactCallerAccessV1Schema } from '../artifacts/artifactAccessV1.js';
+import { TeamPrincipalRefV1Schema } from '../teams/principal.js';
+import type { createTeamLaunchProfileV1 } from '../launchProfiles/publishLaunchProfile.js';
 import { readBuiltInSessionPresetOperationV1, type ProfileOperations } from './profileOperations.js';
 import { LaunchProfileListItemV1Schema } from './listProjection.js';
 import { AiLaunchProfileSaveV1Schema, AiLaunchProfileV1Schema, isHistoricalBuiltInAiLaunchProfileIdV1 } from './read.js';
@@ -41,6 +43,10 @@ const RefusalResult = lazyZodSchema(() => z.discriminatedUnion('status', [
   ]), id: z.optional(ProfileRecordIdV1Schema) }),
 ]));
 const MutationResult = lazyZodSchema(() => z.union([RowUpdatedResult, RefusalResult]));
+const CreateResult = lazyZodSchema(() => z.union([MutationResult,
+  z.strictObject({ ...RowUpdatedResult.shape, location: z.strictObject({ kind: z.literal('artifact'),
+    artifactId: z.string().check(z.minLength(1)), ...ArtifactRevisionV1Schema.shape }) }),
+]));
 const DeleteResult = lazyZodSchema(() => z.union([
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(RowUpdatedResult, { authoringMemoryCleanup: z.optional(z.strictObject({
     status: z.literal('unavailable'), reason: z.literal('authoring_memory_cleanup_failed'),
@@ -81,6 +87,8 @@ const SearchResult = lazyZodSchema(() => z.union([MutationResult,
 ]));
 const CreateInput = lazyZodSchema(() => z.strictObject({
   profile: LaunchProfileV2Schema, expectedRevision: z.literal('absent'),
+  /** Omitted keeps it in the Account. A Team's launch profile is a shared document, so its secrets stay out of it. */
+  owner: z.optional(TeamPrincipalRefV1Schema),
 }));
 const SaveInput = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(CapturedRowAddress, {
   profile: AiLaunchProfileSaveV1Schema,
@@ -158,7 +166,7 @@ export const PROFILE_ACTION_OUTPUT_SCHEMAS_V1 = {
   'launch_profiles.read': ReadResult,
   'launch_profiles.search': SearchResult,
   'launch_profiles.select': SelectResult,
-  'launch_profiles.create': MutationResult,
+  'launch_profiles.create': CreateResult,
   'launch_profiles.edit': EditorResult,
   'launch_profiles.save': MutationResult,
   'launch_profiles.duplicate': MutationResult,
@@ -208,6 +216,7 @@ type HostOperation<TId extends ProfileActionIdV1> = (input: ProfileActionInputBy
 export type ProfileActionHostPortsV1 = Readonly<{
   operations: ProfileOperations | (() => Promise<ProfileOperations>);
   read?: HostOperation<'launch_profiles.read'>;
+  createTeam?: (input: Parameters<typeof createTeamLaunchProfileV1>[0], context: ActionExecutorContext) => ReturnType<typeof createTeamLaunchProfileV1>;
   save?: HostOperation<'launch_profiles.save'>;
   select?: HostOperation<'launch_profiles.select'>;
   favorite?: HostOperation<'launch_profiles.favorite.set'>;
@@ -232,7 +241,15 @@ export function createProfileActionExecuteV1(ports: ProfileActionHostPortsV1) {
           ?? (ports.read ? await ports.read(request.input, context) : (await resolveOperations()).read(request.input));
         break;
       case 'launch_profiles.search': result = (await resolveOperations()).search(request.input); break;
-      case 'launch_profiles.create': result = await (await resolveOperations()).save(request.input); break;
+      case 'launch_profiles.create': {
+        const { owner, ...input } = request.input;
+        if (!owner) { result = await (await resolveOperations()).save(input); break; }
+        if (!ports.createTeam) return unsupported();
+        const { artifactId, revision } = await ports.createTeam({ owner, profile: input.profile }, context);
+        result = { status: 'updated', id: input.profile.id, revision: revision.bodyVersion,
+          location: { kind: 'artifact', artifactId, ...revision } };
+        break;
+      }
       case 'launch_profiles.save': result = ports.save ? await ports.save(request.input, context) : await (await resolveOperations()).save(request.input); break;
       case 'launch_profiles.duplicate': result = await (await resolveOperations()).duplicate(request.input); break;
       case 'launch_profiles.enabled.set': result = await (await resolveOperations()).setEnabled(request.input); break;

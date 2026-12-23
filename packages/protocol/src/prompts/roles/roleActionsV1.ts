@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { ArtifactOwnerV1Schema } from '../../artifacts/artifactOwnerV1.js';
 import { CrewRowDraftV1Schema } from '../../sessions/crews/crewArtifactV1.js';
 import type { RoleActionIdV1 } from './roleActionIdsV1.js';
 import { RoleArtifactV1Schema } from './roleArtifactV1.js';
@@ -63,7 +64,7 @@ export const RoleActionInputSchemasV1 = {
   'session.roles.apply_to_reports': z.strictObject({ sessionId: z.string().check(z.minLength(1)) }),
   'roles.list': z.strictObject({}),
   'roles.get': RoleIdentityV1Schema,
-  'roles.create': z.strictObject({ roleId: z.optional(z.string().check(z.minLength(1))), role: RoleArtifactV1Schema }),
+  'roles.create': z.strictObject({ roleId: z.optional(z.string().check(z.minLength(1))), owner: z.optional(ArtifactOwnerV1Schema), role: RoleArtifactV1Schema }),
   'roles.update': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(RoleIdentityV1Schema, { expectedRevision: RoleArtifactRevisionV1Schema, role: RoleArtifactV1Schema }))),
   'roles.delete': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(RoleIdentityV1Schema, { expectedRevision: RoleArtifactRevisionV1Schema }))),
   'roles.override.set': RoleInstructionsOverrideV1Schema,

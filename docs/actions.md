@@ -6333,6 +6333,15 @@ Voice and API tokens aren't covered. The kind policy (`typedWrite` in
 says which kinds these are. A person's own saves and restores, plugins and the
 Store copy are unchanged.
 
+`artifact.create`, `workflow.definition.create`, `roles.create`,
+`launch_profiles.create` and `crews.create` take an optional `owner`. Omitted
+keeps the item in the Account; `{kind: 'team', teamId}` creates it for that Team.
+The Home decides whether the caller may, and a refusal creates nothing: no
+caller falls back to a personal item. A Team's Preset is a shared document from
+the start. It has no private Preset row, so it never holds secret values, and
+the result's `location` names the document. The approval shows the Team beside
+the item.
+
 Host UI/Voice and the Account's own CLI, Agent and MCP callers share notice
 admission for `artifact.get` and `artifact.update`. Their captured Account may
 read its own private notice and dismiss it through the same revision-checked

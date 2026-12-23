@@ -1844,7 +1844,7 @@ export function createAccountArtifactStore(params: Readonly<{
       }
       // Home says why this Account may not create for the Team.
       const refused = input.owner ? ArtifactAccessErrorCodeV1Schema.safeParse(response.data?.error) : null;
-      if (refused?.success) throw createHttpStatusError(response.status, refused.data, refused.data);
+      if (refused?.success) throw createActionExecuteFailureError({ ok: false, errorCode: refused.data, error: refused.data, effectAttempted: false });
       // Only published storage codes may cross this boundary. Retain status
       // without carrying Axios request headers or arbitrary server content.
       const storageError = response.status === 503 ? readArtifactStorageFailureCode(response.data?.error) : null;

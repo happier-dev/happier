@@ -1337,7 +1337,7 @@ describe('Artifact composed view reads', () => {
         const pending = createDeferred<Response>();
         const { served, head, row } = await setup('document', undefined, false,
             request => request.path === '/v1/artifacts/document' ? pending.promise.then(response => response.clone()) : undefined, true);
-        const legacyHeader = { ...row.header, kind: 'document' };
+        const legacyHeader = { ...row.header!, kind: 'document' };
         await act(async () => { getStorage().getState().addArtifact({ ...row, header: legacyHeader }); });
         const screen = await renderScreen(<OpenView id="document" />);
         try {

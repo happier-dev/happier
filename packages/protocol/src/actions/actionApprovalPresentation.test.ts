@@ -1096,6 +1096,19 @@ describe('approval field presentation', () => {
     ]) });
   });
 
+  it('names the Team that gets a new item beside the item itself', () => {
+    const owner = { kind: 'team', teamId: 'release' };
+    const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'team-preset', name: 'Release preset', createdAt: 1, updatedAt: 1 };
+    for (const [actionId, content] of [['launch_profiles.create', { profile, expectedRevision: 'absent' }], ['roles.create', { role: { name: 'Release lead' } }],
+      ['crews.create', { crew: { name: 'Release crew' } }], ['workflow.definition.create', { definitionId: 'new', definition: { version: 1 } }]] as const) {
+      const { rows } = describeApprovalActionFields({ actionId, actionArgs: { ...content, owner } });
+      expect(rows, actionId).toEqual(expect.arrayContaining([
+        expect.objectContaining({ path: 'owner', reference: { kind: 'team', id: 'release' } }),
+        expect.objectContaining({ path: Object.keys(content).find(key => key !== 'definitionId') }),
+      ]));
+    }
+  });
+
   it('presents supplied operands even when an Action has no form field hints', () => {
     const presentation = describeApprovalActionFields({ actionId: 'launch_profiles.favorite.set',
       actionArgs: { id: 'profile-a', favorite: false } });

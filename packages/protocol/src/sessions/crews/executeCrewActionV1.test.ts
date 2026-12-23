@@ -23,3 +23,13 @@ it('says which Team owns a crew and what its manager may do, in the list and whe
   expect(CrewActionOutputSchemasV1['crews.get'].parse(await run({ actionId: 'crews.get', input: { crewId: 'release' } })))
     .toMatchObject({ crewId: 'release', ...ownership });
 });
+
+it('creates a Crew for the named Team through the ordinary document create', async () => {
+  const writes: unknown[] = [];
+  const result = await executeCrewActionV1({ actionId: 'crews.create', input: { crew, owner } }, {}, async ({ actionId, input }) => {
+    writes.push({ actionId, input });
+    return { artifactId: 'release', revision: { headerVersion: 1, bodyVersion: 1 } };
+  });
+  expect(result).toEqual({ ok: true, result: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 } } });
+  expect(writes).toEqual([{ actionId: 'artifact.create', input: expect.objectContaining({ owner, body: JSON.stringify(crew) }) }]);
+});

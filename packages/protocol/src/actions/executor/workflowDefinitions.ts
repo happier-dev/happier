@@ -25,7 +25,7 @@ import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1
 import type { WorkflowDefinitionV1, WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowActionExecuteArgs } from './types.js';
 import type { z } from '../../zodRuntimePolicy.js';
-import type { ArtifactCallerAccessV1 } from '../../artifacts/artifactAccessV1.js';
+import { canDeleteArtifactV1, type ArtifactCallerAccessV1 } from '../../artifacts/artifactAccessV1.js';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, type ArtifactListSelectionOptionsV1 } from '../../artifacts/artifactListSelectionV1.js';
 import type { ArtifactKindCoverageV1 } from '../../artifacts/artifactKindV1.js';
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
@@ -68,6 +68,7 @@ export type WorkflowDefinitionArtifactReadResult = Readonly<{
   artifactId: string; header: Readonly<Record<string, unknown>>; body: ArtifactBodyV1 | null; revision: WorkflowArtifactRevisionV1;
   /** A Team-owned row names its Team and has no owner Account. */
   ownerAccountId?: string; owner?: ArtifactOwnerV1; access: ArtifactCallerAccessV1;
+  canDelete?: boolean;
   sharedTeamIds?: readonly string[];
   shared?: boolean;
   othersCanWrite?: boolean;
@@ -85,7 +86,7 @@ export type WorkflowDefinitionArtifactOperations = Readonly<{
     coverage?: 'complete' | 'partial';
     kindCoverage?: ArtifactKindCoverageV1;
   }>>;
-  create: (input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal }>) => Promise<unknown>;
+  create: (input: Readonly<{ artifactId: string; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal }>) => Promise<unknown>;
   update: (input: Readonly<{ artifactId: string; expectedRevision: WorkflowArtifactRevisionV1; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal }>) => Promise<
     Readonly<{ ok: true; revision: WorkflowArtifactRevisionV1 }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
   delete: (artifactId: string, options?: Readonly<{ expectedRevision?: WorkflowArtifactRevisionV1; signal?: AbortSignal; onTransportIssued?: () => void }>) => Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
@@ -579,7 +580,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       const actor = savedBy(caller);
       let accepted;
       try {
-        await params.artifactStore.create({ artifactId: input.definitionId,
+        await params.artifactStore.create({ artifactId: input.definitionId, ...(input.owner ? { owner: input.owner } : {}),
           header: header(input.definitionId, initialRevision, input.metadata, definition),
           body: JSON.stringify({ kind: 'workflow-definition.v1', definition }), savedBy: actor });
         accepted = receipt({
@@ -587,7 +588,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           revision: initialRevision,
           definition,
           metadata: input.metadata,
-          access: 'owner',
+          access: input.owner?.kind === 'team' ? 'admin' : 'owner',
           ...(actor ? { savedBy: actor } : {}),
         });
       } catch (error) {
@@ -602,6 +603,9 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           }
           throw error;
         }
+        // The same content under another owner is not what was asked for.
+        const teamId = (owner: ArtifactOwnerV1 | undefined) => owner?.kind === 'team' ? owner.teamId : null;
+        if (teamId(committed.owner) !== teamId(input.owner)) throw error;
         const existing = parseReadArtifact(input.definitionId, committed);
         if (!sameWorkflowDefinitionAuthoringContentV1(existing.definition, definition)
           || !sameStrictJsonValue(existing.metadata, input.metadata)) {
@@ -661,14 +665,15 @@ export function createWorkflowDefinitionActions(params: Readonly<{
         throw Object.assign(new Error('workflow_definition_not_found'), { code: 'content_unavailable' });
       }
       // Shared read/edit/admin access never grants Artifact ownership.
-      if (artifact.access !== 'owner') {
+      if (!canDeleteArtifactV1(artifact)) {
         throw Object.assign(new Error('workflow_definition_delete_forbidden'), { code: 'artifact_access_forbidden' });
       }
       if (expectedRevision) {
         if (!artifact.revision) workflowPublicLinkCopyUnavailable();
         assertRevisionMatches(artifact.revision, expectedRevision);
       }
-      const copyIdentity = resource ? workflowPublicLinkCopyIdentityV1(resource) : undefined;
+      // Only an Account publishes an anonymous copy, so a Team's Workflow has none to remove.
+      const copyIdentity = resource && resource.owner?.kind !== 'team' ? workflowPublicLinkCopyIdentityV1(resource) : undefined;
       const copy = copyIdentity ? await params.artifactStore.read(copyIdentity.artifactId, options) : null;
       if (copy && (copy.access !== 'owner' || copy.ownerAccountId !== artifact.ownerAccountId
           || !isWorkflowPublicationHeaderV1(copy.header))) workflowPublicLinkCopyUnavailable();

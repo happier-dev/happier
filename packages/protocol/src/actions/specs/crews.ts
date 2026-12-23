@@ -2,6 +2,7 @@ import { CREW_ACTION_IDS_V1, type CrewActionIdV1 } from '../../sessions/crews/cr
 import { CrewActionInputSchemasV1, CrewActionOutputSchemasV1 } from '../../sessions/crews/crewActionsV1.js';
 import type { ActionInputFieldHint } from '../actionInputHints.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { ARTIFACT_OWNER_INPUT_HINT } from './artifactOwnerInputHint.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
 const copy = {
@@ -25,6 +26,7 @@ export const CREW_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze(CREW
   if (id === 'crews.create' || id === 'crews.update') {
     fields.push({ path: 'crew', title: 'Crew', widget: 'json', required: true });
   }
+  if (id === 'crews.create') fields.push(ARTIFACT_OWNER_INPUT_HINT);
   if (id === 'crews.update') {
     fields.push(
       { path: 'sessionId', title: 'Session', widget: 'select', optionsSourceId: 'sessions' },

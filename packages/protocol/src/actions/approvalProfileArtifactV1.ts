@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
-import { ArtifactCallerAccessV1Schema, ArtifactHttpReadV1Schema } from '../artifacts/artifactAccessV1.js';
+import { ArtifactCallerAccessV1Schema, ArtifactHttpReadV1Schema, canDeleteArtifactV1 } from '../artifacts/artifactAccessV1.js';
 import type { ArtifactCallerAccessV1 } from '../artifacts/artifactAccessV1.js';
 import { ArtifactOwnerV1Schema, type ArtifactOwnerV1 } from '../artifacts/artifactOwnerV1.js';
 import type { ArtifactListSelectionOptionsV1 } from '../artifacts/artifactListSelectionV1.js';
@@ -183,8 +183,7 @@ export async function executeApprovalProfileArtifactChangeV1(store: ApprovalProf
   }
   const current = await store.read(change.id, { signal });
   if (!current || current.header.kind !== APPROVAL_PROFILE_ARTIFACT_KIND_V1) return fail('not_found');
-  if (current.access === 'view' || (change.kind === 'delete'
-    && !(current.owner?.kind === 'team' ? current.canDelete === true : current.access === 'owner'))) return fail('forbidden');
+  if (current.access === 'view' || (change.kind === 'delete' && !canDeleteArtifactV1(current))) return fail('forbidden');
   if (!sameStrictJsonValue(current.revision, change.expectedRevision)) return fail('currentness_conflict');
   if (change.kind === 'delete') {
     const deleted = await store.delete(change.id, { expectedRevision: change.expectedRevision, signal });

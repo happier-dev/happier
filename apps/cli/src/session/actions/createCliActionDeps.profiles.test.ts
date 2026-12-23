@@ -10,6 +10,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { listBuiltInSessionPresets } from '@happier-dev/protocol/profiles/visibilityV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { createCliActionDeps } from './createCliActionDeps';
 import { reloadConfiguration } from '@/configuration';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -272,6 +273,52 @@ describe('CLI Profile entity Action front door', () => {
         secretBindings: { EXISTING: 'secret-kept', TOKEN: 'happier:shared-secret:v1:secret-selected' } } },
       savedSecretRevisions: [{ resourceId: 'secret-selected', expectedRevision: 7 }],
     });
+  });
+  it('creates a Role, a Workflow and a launch profile for the named Team, and passes the Home’s refusal on', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'profiles-account' })).toString('base64url')}.signature`;
+    const owner = { kind: 'team', teamId: 'release' } as const;
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+        contentKeyFingerprint: null, signingKeyFingerprint: null, updatedAt: 0 } };
+      if (path === '/v2/account/settings') return { status: 200, data: { version: 5, content: { t: 'plain', v: {} } } };
+      if (path === '/v1/features') return { status: 200, data: { features: {}, capabilities: {} } };
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), []) };
+      return { status: 404, data: { error: 'Artifact not found' } };
+    });
+    let refuse = false;
+    const created: unknown[] = [];
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+      expect(new URL(String(url)).pathname).toBe('/v1/artifacts');
+      if (!body || typeof body !== 'object' || !('id' in body)) throw new Error('invalid_artifact_create_fixture');
+      if (refuse) return { status: 403, data: { error: 'artifact_access_forbidden' } };
+      created.push(body);
+      return { status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1, owner, access: 'admin', canManageGrants: true, canDelete: true } };
+    });
+    // Each CLI command opens its own Account settings, so each gets its own executor.
+    const executor = () => createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
+      sessionId: 'cli-global', mode: 'plain', ctx: null, resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+        features: FeaturesResponseSchema.parse({ features: { workflows: { enabled: true } }, capabilities: {} }) }), serverId: 'profile-home', serverHttpBaseUrl: 'https://profile-home.test' }));
+    const context = { serverId: 'profile-home', surface: 'cli', bypassApprovals: true } as const;
+    const requests = [
+      ['roles.create', { owner, role: { name: 'Release lead', instructions: roleInstructionsFromTextV1('Lead the release'), runsAs: { kind: 'session' },
+        workspaceWrites: 'deny', secondOpinion: 'off', canDelegateToOtherRoles: true, enabled: true } }],
+      ['workflow.definition.create', { owner, definitionId: '11111111-1111-4111-8111-111111111111', metadata: { title: 'Release' },
+        definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] } }],
+      ['launch_profiles.create', { owner, expectedRevision: 'absent', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'team-preset', name: 'Team preset', createdAt: 1, updatedAt: 1 } }],
+    ] as const;
+    for (const [action, input] of requests) {
+      const result = await executor().execute(action, input, context);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    }
+    expect(created).toEqual(requests.map(() => expect.objectContaining({ owner })));
+    refuse = true;
+    for (const [action, input] of requests) {
+      // Workflow Actions have their own published code for a refused access.
+      expect(await executor().execute(action, input, context), action).toMatchObject({ ok: false,
+        errorCode: action === 'workflow.definition.create' ? 'run_access_denied' : 'artifact_access_forbidden' });
+    }
   });
   it('publishes the canonical private row without copying private metadata into the Artifact or writing a Settings mirror', async () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'profiles-account' })).toString('base64url')}.signature`;

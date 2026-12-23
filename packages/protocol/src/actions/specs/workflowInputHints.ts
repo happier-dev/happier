@@ -1,5 +1,6 @@
 import type { WorkflowActionIdV1 } from '../actionIds.js';
 import type { PreNormalizedActionSpec } from './definition.js';
+import { ARTIFACT_OWNER_INPUT_HINT } from './artifactOwnerInputHint.js';
 
 type WorkflowInputHints = NonNullable<PreNormalizedActionSpec['inputHints']>;
 type Field = WorkflowInputHints['fields'][number];
@@ -75,7 +76,8 @@ const administrativeFields: Readonly<Partial<Record<WorkflowActionIdV1, readonly
     { path: 'note', title: 'Reason', widget: 'textarea', description: 'With mode use_result, include a reason when the selected wait choice requires one.' },
     { path: 'followUp', title: 'Reviewed follow-up', widget: 'json', description: 'Optional canonical Workflow follow-up when accepting a result. Generate mode uses the held invocation instead.' }],
   'workflow.definition.create': [
-    { path: 'definitionId', title: 'New definition id', widget: 'text', required: true, description: 'Allocate a UUID for this new Artifact; reuse it only to reconcile the same create after an uncertain response.' }, definition],
+    { path: 'definitionId', title: 'New definition id', widget: 'text', required: true, description: 'Allocate a UUID for this new Artifact; reuse it only to reconcile the same create after an uncertain response.' }, definition,
+    ARTIFACT_OWNER_INPUT_HINT],
   'workflow.definition.update': [
     { path: 'title', title: 'Workflow title', widget: 'text',
       description: 'With a repository definition update, omit to keep the current title. Full YAML supplies its own authored details.' },

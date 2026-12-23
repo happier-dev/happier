@@ -1,5 +1,6 @@
 import { ArtifactCallerAccessV1Schema } from '../../artifacts/artifactAccessV1.js';
 import { ArtifactHeaderV1Schema, ArtifactListInputV1Schema } from '../../artifacts/artifactActionsV1.js';
+import { ArtifactOwnerV1Schema } from '../../artifacts/artifactOwnerV1.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -29,6 +30,7 @@ export const CrewActionInputSchemasV1 = {
   'crews.create': lazyZodSchema(() => z.strictObject({
     crew: CrewArtifactV1Schema,
     crewId: z.optional(z.uuid()),
+    owner: z.optional(ArtifactOwnerV1Schema),
     storeCopy: z.optional(CrewStoreCopyV1Schema),
   })),
   'crews.update': lazyZodSchema(() => z.strictObject({

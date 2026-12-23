@@ -213,6 +213,15 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
         const addressed = await (await resolveStore()).readProfile(id);
         return addressed ?? (await resolveOperations()).read({ id });
       },
+      createTeam: async (input, actionContext) => {
+        assertCurrent();
+        const [{ createCredentialedAccountArtifactStore }, { createTeamLaunchProfileV1 }] = await Promise.all([
+          import('@/api/artifacts/accountArtifactStore'), import('@happier-dev/protocol/launchProfiles/publishLaunchProfile')]);
+        return createTeamLaunchProfileV1(input, { context: actionContext, create: async artifact => {
+          assertCurrent();
+          return createCredentialedAccountArtifactStore(params.credentials).create(artifact);
+        } });
+      },
       favorite: async ({ id, favorite }) => {
         assertCurrent();
         const { updateAccountSettingsV2WithRetry, requireAccountSettingsMutationSuccess } = await import("@/settings/accountSettings/updateAccountSettingsV2WithRetry");

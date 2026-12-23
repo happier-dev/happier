@@ -313,7 +313,7 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
       const roleId = request.roleId ?? params.generateId();
       if (Object.hasOwn(BUILT_IN_ROLES_V1, roleId) || roleId.startsWith('plugin:')) refuse('role_read_only');
       try {
-        const created = await params.artifactStore.create({ artifactId: roleId,
+        const created = await params.artifactStore.create({ artifactId: roleId, ...(request.owner ? { owner: request.owner } : {}),
           header: buildRoleArtifactHeaderV1(request.role), body: JSON.stringify(request.role), savedBy: artifactSavedByFromActionContextV1(context), ...(context.signal ? { signal: context.signal } : {}) });
         return { roleId: created.artifactId, revision: created.revision };
       } catch (error) {

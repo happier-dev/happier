@@ -119,9 +119,11 @@ async function readWriteRefusal(response: Response, fallback: string): Promise<H
     }
     const code = sourceError.success ? sourceError.data
         : response.status === 403 && message === 'artifact_access_forbidden' ? message : undefined;
+    // Every Action that saves a document shows this refusal, not only the generic document Actions.
+    const cause = code === 'artifact_access_forbidden' ? { ok: false as const, errorCode: code, error: code, effectAttempted: false } : undefined;
     return new HappyError(response.status >= 500 && !code ? fallback : message,
         response.status === 408 || response.status === 429 || response.status >= 500,
-        { status: response.status, ...(code ? { code } : {}) });
+        { status: response.status, ...(code ? { code } : {}), ...(cause ? { cause } : {}) });
 }
 
 const artifactCreationProjectionSchema = pick(ArtifactCreateHttpResponseV1Schema, { created: true });

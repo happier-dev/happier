@@ -34,6 +34,11 @@ export function canWriteArtifactRevisionProvenanceV1(input: Readonly<{
   return input.mode !== 'e2ee' || input.owner?.kind !== 'team' || input.canManageGrants === true;
 }
 
+/** Who may delete an item: its owner Account, or for a Team's item whoever Home says may. Home decides again on the delete. */
+export function canDeleteArtifactV1(input: Readonly<{ owner?: ArtifactOwnerV1; access?: ArtifactCallerAccessV1; canDelete?: boolean }>): boolean {
+  return input.owner?.kind === 'team' ? input.canDelete === true : input.access === 'owner';
+}
+
 /** Authorized inventory metadata survives unavailable encryption material. */
 export const ArtifactLockedAvailabilityV1Schema = z.strictObject({ kind: z.literal('locked'),
   reason: z.literal('encryption_material_unavailable') });

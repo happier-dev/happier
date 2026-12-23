@@ -566,6 +566,23 @@ describe('shared workflow definition create', () => {
     await expect(actions.delete({ definitionId })).rejects.toMatchObject({ code: 'artifact_access_forbidden' });
     expect(writes).toEqual([]);
   });
+  it.each([true, false])('lets the Home decide who deletes a Team’s Workflow (allowed: %s)', async canDelete => {
+    const writes: string[] = [];
+    const row = { artifactId: definitionId, access: 'admin' as const, owner: { kind: 'team' as const, teamId: 'team' }, canManageGrants: canDelete, canDelete,
+      revision: { headerVersion: 1, bodyVersion: 1 }, publicAudience: 'none' as const, encryptionMode: 'plain' as const, dataKey: null,
+      header: { kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Review' } },
+      body: JSON.stringify({ kind: 'workflow-definition.v1', definition }) };
+    const artifactStore: WorkflowDefinitionArtifactOperations = { read: async () => { throw new Error('A Team Workflow has no public copy to read'); },
+      readPublicLinkResource: async () => row, list: async () => ({ items: [] }), create: async () => undefined,
+      update: async () => ({ ok: false, errorCode: 'not_found', error: 'not_found' }),
+      delete: async id => { writes.push(id); return { ok: true }; } };
+    const actions = createWorkflowDefinitionActions({ artifactStore, encodeListCursor: () => 'cursor',
+      assertDefinitionWriteAllowed: () => {}, removeWorkflowTriggers: async () => { writes.push('triggers'); return undefined; } });
+    const deleted = actions.delete({ definitionId });
+    if (canDelete) await expect(deleted).resolves.toEqual({ deleted: true, definitionId });
+    else await expect(deleted).rejects.toMatchObject({ code: 'artifact_access_forbidden' });
+    expect(writes).toEqual(canDelete ? ['triggers', definitionId] : []);
+  });
   it.each(['stale_revision', 'wrong_identity', 'other_kind'] as const)('allows only Workflow owner deletion of a damaged header (%s)', async damage => {
     const writes: string[] = [];
     const revision = { headerVersion: 2, bodyVersion: 2 };
@@ -840,6 +857,28 @@ describe('shared workflow definition create', () => {
     const actions = createWorkflowDefinitionActions({ artifactStore: store, encodeListCursor: () => 'cursor', assertDefinitionWriteAllowed: () => {} });
     await expect(actions.create({ definitionId, definition, metadata: { title: 'Review' } }, undefined, { surface: 'ui' }))
       .rejects.toMatchObject({ code: 'currentness_conflict' });
+  });
+
+  it('creates a Workflow for the named Team and never settles for a personal one', async () => {
+    const owner = { kind: 'team' as const, teamId: 'release' };
+    const input = { definitionId, owner, definition, metadata: { title: 'Review' } };
+    const created: unknown[] = [];
+    const lost = Object.assign(new Error('artifact_owner_mismatch'), { code: 'artifact_owner_mismatch' });
+    let stored: 'accepts' | 'ignores_owner' = 'accepts';
+    const store: WorkflowDefinitionArtifactOperations = {
+      read: async () => ({ artifactId: definitionId, ownerAccountId: 'owner', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
+        header: { kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Review' } },
+        body: JSON.stringify({ kind: 'workflow-definition.v1', definition }) }),
+      create: async row => { created.push(row.owner); if (stored === 'ignores_owner') throw lost; },
+      list: async () => ({ items: [] }),
+      update: async () => ({ ok: false, errorCode: 'not_found', error: 'not_found' }),
+      delete: async () => ({ ok: true }),
+    };
+    const actions = createWorkflowDefinitionActions({ artifactStore: store, encodeListCursor: () => 'cursor', assertDefinitionWriteAllowed: () => {} });
+    await expect(actions.create(input, undefined, { surface: 'ui' })).resolves.toMatchObject({ definitionId, access: 'admin' });
+    stored = 'ignores_owner';
+    await expect(actions.create(input, undefined, { surface: 'ui' })).rejects.toBe(lost);
+    expect(created).toEqual([owner, owner]);
   });
 
   it('retains the create failure when no same-id Artifact was committed', async () => {

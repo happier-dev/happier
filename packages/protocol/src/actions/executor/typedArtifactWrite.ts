@@ -1,5 +1,4 @@
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
-import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 import { getArtifactKindPolicyV1 } from '../../artifacts/artifactSharingV1.js';
 import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
@@ -9,15 +8,13 @@ import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } 
 const restoreActionId = 'artifact.revisions.restore';
 
 /** A Workflow, Role, Preset or Crew can start work, so automation saves it only through its own Action. */
-export function refuseGenericTypedArtifactWriteV1(actionId: string, kind: unknown, ctx: ActionExecutorContext,
-  owner?: ArtifactOwnerV1): ActionExecuteFailure | null {
+export function refuseGenericTypedArtifactWriteV1(actionId: string, kind: unknown, ctx: ActionExecutorContext): ActionExecuteFailure | null {
   if (!isAgentCaller(ctx) && ctx.surface !== 'mcp') return null;
   const typedWrite = getArtifactKindPolicyV1(kind).typedWrite;
   if (!typedWrite) return null;
   const useActionId = actionId === 'artifact.update' ? typedWrite.update : typedWrite.create;
-  // The typed Actions can't do these two yet, so say who can instead of sending the caller in a circle.
-  const limit = owner?.kind === 'team' ? ' It can’t create one for a Team yet; ask the person to do that.'
-    : useActionId === 'launch_profiles.save' ? ' It saves Presets in the person’s own list; for another person’s shared Preset, ask the person to save it.' : '';
+  // The typed Action can't do this yet, so say who can instead of sending the caller in a circle.
+  const limit = useActionId === 'launch_profiles.save' ? ' It saves Presets in the person’s own list; for another person’s shared Preset, ask the person to save it.' : '';
   return { ok: false, errorCode: 'artifact_typed_action_required',
     error: `Use ${useActionId} to save this kind of document.${limit}`,
     details: { kind, actionId: useActionId }, effectAttempted: false };
@@ -61,8 +58,7 @@ export async function prepareTypedArtifactWriteV1({ actionId, input, context, ar
 }>): Promise<ActionExecuteFailure | Readonly<{ personReviewRequired: boolean }>> {
   if (actionId === 'artifact.create' || actionId === 'artifact.update') {
     const write = ArtifactActionInputSchemasV1[actionId].safeParse(input);
-    return write.success && refuseGenericTypedArtifactWriteV1(actionId, write.data.header.kind, context,
-      'owner' in write.data ? write.data.owner : undefined) || { personReviewRequired: false };
+    return write.success && refuseGenericTypedArtifactWriteV1(actionId, write.data.header.kind, context) || { personReviewRequired: false };
   }
   if (actionId === 'artifact.publish_from_file') {
     const write = ArtifactActionInputSchemasV1[actionId].safeParse(input);

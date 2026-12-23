@@ -582,6 +582,26 @@ describe('Account Role artifact attribution', () => {
       expect(JSON.parse(String(row.body))).not.toHaveProperty('savedBy');
     }
   });
+
+  it('creates a Role for the named Team and passes the Home’s refusal on', async () => {
+    const owner = { kind: 'team' as const, teamId: 'release' };
+    const created: unknown[] = [];
+    let refusal: Error | undefined;
+    const artifactStore: RoleArtifactStoreV1 = {
+      read: async () => null, list: async () => ({ items: [] }),
+      create: async input => {
+        if (refusal) throw refusal;
+        created.push(input.owner); return { artifactId: input.artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
+      },
+      update: async () => ({ ok: false, errorCode: 'not_found', error: 'not_found' }), delete: async () => ({ ok: true }),
+    };
+    const execute = createAccountRoleActionExecutorV1({ accountId: 'account', artifactStore, generateId: () => 'role', readRawAccountSettings: async () => ({}) });
+    const context = { surface: 'cli' } satisfies ActionExecutorContext;
+    expect(await execute({ actionId: 'roles.create', input: { owner, role }, context })).toEqual({ roleId: 'role', revision: { headerVersion: 1, bodyVersion: 1 } });
+    refusal = Object.assign(new Error('artifact_access_forbidden'), { code: 'artifact_access_forbidden' });
+    await expect(execute({ actionId: 'roles.create', input: { owner, role }, context })).rejects.toBe(refusal);
+    expect(created).toEqual([owner]);
+  });
 });
 
 describe('an Agent changing a Role after the person turned off the Ask for that Action', () => {

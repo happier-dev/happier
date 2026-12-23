@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createProfileActionExecuteV1, parseProfileActionRequestV1, PROFILE_ACTION_INPUT_SCHEMAS_V1, PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from './profileActionsV1.js';
 import { createProfileOperations, createProfileDuplicateDraftV1 } from './profileOperations.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from './v2/schema.js';
+import { createTeamLaunchProfileV1 } from '../launchProfiles/publishLaunchProfile.js';
 import type { ProfileRecordV1 } from './profileRecordV1.js';
 import { ProfileRecordV1Schema } from './profileRecordSchemaV1.js';
 import { getBuiltInBackendProfile } from './builtInBackendProfiles.js';
@@ -379,5 +380,26 @@ describe('Profile Action host demand', () => {
     expect(await execute({ actionId: 'launch_profiles.create', input: { profile, expectedRevision: 'absent' } }, {}))
       .toEqual({ ok: true, result: { status: 'updated', id: profile.id, revision: 0 } });
     expect(stored?.definition).toEqual({ kind: 'inline', profile });
+  });
+
+  it('creates a launch profile for the named Team as a shared document, without a private row or secret values', async () => {
+    const owner = { kind: 'team' as const, teamId: 'release' };
+    const created: Parameters<Parameters<typeof createTeamLaunchProfileV1>[1]['create']>[0][] = [];
+    const execute = createProfileActionExecuteV1({
+      operations: async () => { throw new Error('A Team launch profile has no private row'); },
+      createTeam: (input, context) => createTeamLaunchProfileV1(input, { context, create: async artifact => {
+        created.push(artifact); return { artifactId: 'team-profile', revision: { headerVersion: 1, bodyVersion: 1 } };
+      } }),
+    });
+    const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'team-preset', name: 'Team preset', createdAt: 1, updatedAt: 1 });
+    const result = await execute(parseProfileActionRequestV1('launch_profiles.create', { profile, expectedRevision: 'absent', owner }), {});
+    expect(result).toEqual({ ok: true, result: { status: 'updated', id: profile.id, revision: 1,
+      location: { kind: 'artifact', artifactId: 'team-profile', headerVersion: 1, bodyVersion: 1 } } });
+    if (result.ok) expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(result.result)).toEqual(result.result);
+    expect(created).toEqual([expect.objectContaining({ owner, header: expect.objectContaining({ kind: 'launch-profile.v1', profileId: profile.id }) })]);
+    const secret = { ...profile, extraEnvironmentVariables: [{ name: 'TOKEN', value: 'private' }] };
+    await expect(execute(parseProfileActionRequestV1('launch_profiles.create', { profile: secret, expectedRevision: 'absent', owner }), {}))
+      .rejects.toMatchObject({ code: 'profile_contains_secret_values' });
+    expect(created).toHaveLength(1);
   });
 });

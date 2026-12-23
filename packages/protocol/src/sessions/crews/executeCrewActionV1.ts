@@ -57,9 +57,9 @@ export async function executeCrewActionV1(
   }
 
   if (actionId === 'crews.create') {
-    const { crew, crewId, storeCopy } = input;
+    const { crew, crewId, owner, storeCopy } = input;
     const result = await request('artifact.create', {
-      ...(crewId ? { artifactId: crewId } : {}),
+      ...(crewId ? { artifactId: crewId } : {}), ...(owner ? { owner } : {}),
       header: { ...buildCrewArtifactHeaderV1(crew), ...(storeCopy ? { storeCopy } : {}) },
       body: JSON.stringify(crew),
     });

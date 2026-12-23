@@ -2,6 +2,7 @@ import { lazyActionSpecArray , type ActionSpecArrayConcat } from '../lazyActionS
 import { ROLE_ACTION_IDS_V1, type RoleActionIdV1 } from '../../prompts/roles/roleActionIdsV1.js';
 import { RoleActionTargetInputSchemasV1, RoleActionOutputSchemasV1, isAccountRoleMutationV1 } from '../../prompts/roles/roleActionsV1.js';
 import { type ActionInputFieldHint } from '../actionInputHints.js';
+import { ARTIFACT_OWNER_INPUT_HINT } from './artifactOwnerInputHint.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
 
@@ -28,6 +29,7 @@ export const ROLE_ACTION_SPECS: ActionSpecArrayConcat<readonly [
     if (id === 'roles.create' || id === 'roles.update') {
       fields.push({ path: 'role', title: 'Role', widget: 'json', required: true });
     }
+    if (id === 'roles.create') fields.push(ARTIFACT_OWNER_INPUT_HINT);
     if (id === 'roles.update' || id === 'roles.delete') {
       fields.push({ path: 'expectedRevision', title: 'Expected role revision', widget: 'json', required: true });
     }

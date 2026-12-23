@@ -1,3 +1,4 @@
+import { ARTIFACT_OWNER_INPUT_HINT } from './artifactOwnerInputHint.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { LaunchProfilePublishInputV1Schema, LaunchProfilePublishOutputV1Schema } from '../../launchProfiles/publishLaunchProfile.js';
 import {
@@ -49,7 +50,8 @@ function profileSpec<TId extends ProfileActionIdV1>(id: TId, title: string, summ
     // Profile content is private: the authenticated approval reviews the exact saved definition,
     // while shared observers continue receiving only the identity/outcome projection above.
     approvalPresentation: { summary: () => null, projectInput: input => input },
-    inputHints: { description: summary, fields: [] },
+    // An explicit field would hide the rest of the definition from its approval, so the owner is described here.
+    inputHints: { description: id === 'launch_profiles.create' ? `${summary} owner: ${ARTIFACT_OWNER_INPUT_HINT.description}` : summary, fields: [] },
     ...(!client ? { cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' as const }],
     } } : {}),
   } satisfies ProfileActionSpec<TId>;

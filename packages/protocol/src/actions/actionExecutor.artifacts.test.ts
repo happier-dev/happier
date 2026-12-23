@@ -274,6 +274,14 @@ describe('ordinary Artifact Actions', () => {
           .toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
         expect(recipient.read()).toEqual(shared);
       }
+      const { ownerAccountId: _owner, ...unowned } = initial;
+      for (const canDelete of [true, false]) {
+        const team = openedArtifactBoundary({ ...unowned, access: 'admin', owner: { kind: 'team', teamId: 'team' }, canManageGrants: canDelete, canDelete });
+        const deleted = await createActionExecutor({ artifactAction: team.action })
+          .execute('artifact.delete', { artifactId: initial.artifactId, expectedRevision: initial.revision }, context);
+        expect(deleted).toMatchObject(canDelete ? { ok: true } : { ok: false, errorCode: 'artifact_kind_internal' });
+        expect(team.read() === null).toBe(canDelete);
+      }
     }
   });
 
@@ -807,7 +815,7 @@ describe('documents that can start work, saved by an Agent or an external MCP cl
       const header = { kind, title: 'Release' };
       expect(await run(caller, 'artifact.create', { header, body: '{}' })).toMatchObject({ ok: false, details: { kind, actionId: create } });
       expect(await run(caller, 'artifact.create', { header, body: '{}', owner: { kind: 'team', teamId: 'team-1' } }))
-        .toMatchObject({ ok: false, details: { actionId: create }, error: expect.stringContaining('for a Team') });
+        .toMatchObject({ ok: false, details: { actionId: create }, error: `Use ${create} to save this kind of document.` });
       expect(await run(caller, 'artifact.publish_from_file', { path: 'release.json', kind })).toMatchObject({ ok: false, details: { actionId: create } });
       expect(await run(caller, 'artifact.update', { artifactId, expectedRevision: revision, header, body: '{}' }))
         .toMatchObject({ ok: false, details: { actionId: update } });

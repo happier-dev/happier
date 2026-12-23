@@ -27,6 +27,7 @@ import { PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowReadR
     type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { SessionSkillSelectionAuthoringV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
@@ -283,7 +284,9 @@ async function fixture() {
             if (init?.method === 'POST') {
                 // The genuine HTTP boundary carries this incumbent typed Artifact create DTO.
                 const input = JSON.parse(String(init.body)) as ArtifactCreateRequest;
-                const stored: Artifact = { ...input, ...projectArtifactStoredKind(input.kind), ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
+                if (input.owner?.kind === 'team' && input.owner.teamId !== 'release') return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+                const stored: Artifact = { ...input, ...projectArtifactStoredKind(input.kind), encryptionMode: 'plain', ...(input.owner?.kind === 'team'
+                    ? { access: 'admin' as const, canManageGrants: true, canDelete: true } : { ownerAccountId: 'owner', access: 'owner' as const }),
                     headerVersion: 1, bodyVersion: 1, seq: artifacts.size + 1, createdAt: 1, updatedAt: 1 };
                 artifacts.set(stored.id, stored);
                 return Response.json(stored);
@@ -950,6 +953,28 @@ describe('UI Profile Action front door', () => {
         expect(f.settingsMutations).toEqual([]);
         expect(f.settings()).not.toHaveProperty('profiles');
         if (neighbor) expect(f.profileRows().find(row => row.id === neighbor.id)).toEqual(neighbor);
+    });
+    it('creates a launch profile for the named Team as its document, without a private row, and says when the Home refuses', async () => {
+        const f = await fixture();
+        const before = f.profileRows();
+        const owner = { kind: 'team', teamId: 'release' } as const;
+        const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'team-preset', name: 'Team preset', createdAt: 1, updatedAt: 1 };
+        const result = await f.executor.execute('launch_profiles.create', { profile, expectedRevision: 'absent', owner }, f.context);
+        const [artifact, ...others] = [...f.artifacts().values()];
+        expect(others).toEqual([]);
+        expect(result).toEqual({ ok: true, result: { status: 'updated', id: 'team-preset', revision: 1,
+            location: { kind: 'artifact', artifactId: artifact?.id, headerVersion: 1, bodyVersion: 1 } } });
+        expect(artifact).toMatchObject({ owner });
+        expect(decodePlainArtifactStoredContent(artifact!.header)).toMatchObject({ kind: 'launch-profile.v1', profileId: 'team-preset' });
+        const elsewhere = { kind: 'team', teamId: 'someone-elses' } as const;
+        const role = { name: 'Release lead', instructions: roleInstructionsFromTextV1('Lead the release'), runsAs: { kind: 'session' }, workspaceWrites: 'deny',
+            secondOpinion: 'off', canDelegateToOtherRoles: true, enabled: true };
+        for (const [action, input] of [['launch_profiles.create', { profile, expectedRevision: 'absent', owner: elsewhere }], ['roles.create', { role, owner: elsewhere }]] as const) {
+            expect(await f.executor.execute(action, input, f.context)).toMatchObject({ ok: false, errorCode: 'artifact_access_forbidden' });
+        }
+        expect(f.artifacts().size).toBe(1);
+        expect(f.profileRows()).toEqual(before);
+        expect(f.profileMutations).toEqual([]);
     });
     it('selects the machine environment through acknowledged captured-Home authoring memory, without a Settings write', async () => {
         const f = await fixture();
