@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions';
+import { ExternalActionExecutionAuthorizationV1Schema, type ActionId } from '@happier-dev/protocol/actions';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { Fastify as AppFastify } from '@/app/api/types';
@@ -27,7 +27,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
 
-async function fixture(accessLevel: 'view' | 'admin', actionId = 'machines.command.run', input: Record<string, unknown> = { command: 'printf replay' },
+async function fixture(accessLevel: 'view' | 'admin', actionId: ActionId = 'machines.command.run', input: Record<string, unknown> = { command: 'printf replay' },
   confirmation?: Readonly<{ runId: string }>) {
   const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
   const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
