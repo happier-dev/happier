@@ -375,9 +375,9 @@ describe('ApprovalPromptCard', () => {
             } },
         });
         const screen = await renderCard(request);
-        expect(screen.getTextContent()).toContain('External / Restricted');
+        expect(screen.getTextContent()).toContain('approvalProfilePage.externalRestrictedTitle');
         const ordinary = await renderCard({ ...request, approval: { result: 'required' } }, { serverId: headerHomeId });
-        expect(ordinary.getTextContent()).not.toContain('External / Restricted');
+        expect(ordinary.getTextContent()).not.toContain('approvalProfilePage.externalRestrictedTitle');
     });
 
     const WORKFLOW_RUN_ID = '00000000-0000-4000-8000-000000000001';
@@ -1458,12 +1458,12 @@ describe('ApprovalPromptCard', () => {
         expect(routerPushSpy).toHaveBeenCalledWith('/session/session-1?jumpSeq=10');
     });
 
-    it('places the primary approve action before the reject action', async () => {
+    it('places the primary approve action last, after the reject action', async () => {
         const screen = await renderCard(approvalRequest());
         const order = collectRenderedTestIds(screen.tree.toJSON());
         expect(order.indexOf('approval-prompt-approve')).toBeGreaterThanOrEqual(0);
         expect(order.indexOf('approval-prompt-reject')).toBeGreaterThanOrEqual(0);
-        expect(order.indexOf('approval-prompt-approve')).toBeLessThan(order.indexOf('approval-prompt-reject'));
+        expect(order.indexOf('approval-prompt-approve')).toBeGreaterThan(order.indexOf('approval-prompt-reject'));
     });
 
     it('approves through the real Action front door and Artifact decision owner', async () => {
@@ -1534,7 +1534,8 @@ describe('ApprovalPromptCard', () => {
             expect(envelope.input).toEqual({ artifactId: 'approval-1', decision: 'approve',
                 serverIdentityId: 'srv_stable-home-a', originServerId: 'local-A' });
             return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide',
-                requestId: envelope.requestId, execution: { ok: false, errorCode: 'approval_stale', error: 'approval_stale' } }) };
+                requestId: envelope.requestId, execution: { ok: false, errorCode: 'approval_stale', error: 'approval_stale',
+                    effectAttempted: false, details: { reason: 'home_changed' } } }) };
         } });
         const screen = await renderCard(daemonApprovalRequest());
         await screen.pressByTestIdAsync('approval-prompt-approve');
@@ -1542,8 +1543,9 @@ describe('ApprovalPromptCard', () => {
         expect(home.requestsFor('/v1/actions/approval.request.decide')[0]?.serverId).toBe(homeId);
         expect(daemonRpc).not.toHaveBeenCalled();
         expect(home.requests.filter(request => request.path.includes('/sessions/'))).toEqual([]);
-        const { Modal } = await import('@/modal');
-        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'approvals.staleFailure'));
+        // The refusal is recorded, so the card settles on it (owner ruling C3) and nothing is sent again.
+        await vi.waitFor(() => expect(screen.findByTestId('approval-prompt-approve')).toBeFalsy());
+        expect(home.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(1);
     });
 
     it('settles a recorded stale decision on the card itself, with no modal repeating it', async () => {
