@@ -11,6 +11,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { DaemonPluginInvocationLogReadRequestV1Schema, DaemonPluginInvocationLogReadResponseV1Schema } from '@happier-dev/protocol/daemon/plugin-invocation-logs';
+import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { InstalledPluginEntry } from '../model/pluginMarketplaceModel';
 import { readMachineAdministrationTargetPreferencesFixture, readPluginMachineExecutionTargetPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
@@ -18,6 +19,8 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => (await im
 
 const fixture = vi.hoisted(() => ({
     installedPluginById: new Map<string, InstalledPluginEntry>(),
+    pluginProjectionById: {} as Record<string, PluginProjectionEntry>,
+    pluginTruthSettled: true,
 }));
 const administrationTargetSelectorSpy = vi.hoisted(() => vi.fn());
 /** The plugins.home administration selection: a DIFFERENT fact from the origin. */
@@ -225,7 +228,8 @@ vi.mock('../model/usePluginSettingsScreenState', () => ({
         pluginActionApproval: { approvalId: null, approvalPending: false, serverId: null, approvalSummary: null },
         isDaemonSettingsTargetCurrent: () => true,
         administrationTargetSelection: { ...administrationTargetSelection, candidates },
-        pluginProjectionById: {},
+        pluginProjectionById: fixture.pluginProjectionById,
+        pluginTruthSettled: fixture.pluginTruthSettled,
         pluginProjectionV2: null,
         readOnlySnapshotNotice: null,
         refreshPluginTruth: vi.fn(),
@@ -261,6 +265,8 @@ describe('PluginDetailScreen execution-origin ownership', () => {
             compatibility: { status: 'compatible', diagnostics: [] },
             diagnostics: [],
         }]]);
+        fixture.pluginProjectionById = {};
+        fixture.pluginTruthSettled = true;
         administrationTargetSelectorSpy.mockClear();
     });
 
@@ -268,6 +274,32 @@ describe('PluginDetailScreen execution-origin ownership', () => {
         for (const deliver of logDeliveries.splice(0)) deliver(availableLogResponse());
         await standardCleanup();
         await account.reset();
+    });
+
+    it('opens with what stops the plugin above its settings, and not before that cause is known', async () => {
+        const { PluginDetailScreen } = await import('./PluginDetailScreen');
+        const noticeId = 'settings.plugins.detail.acme.plugin.diagnostic.collection_quota_incompatible';
+        fixture.pluginTruthSettled = false;
+        const screen = await renderScreen(<PluginDetailScreen pluginId="acme.plugin" />);
+        // Settings drawn now would be pushed down by the notice a moment later.
+        expect(screen.findAllByType('PluginDetailGenericSettingsSection')).toHaveLength(0);
+
+        fixture.pluginTruthSettled = true;
+        fixture.pluginProjectionById = { 'acme.plugin': {
+            pluginId: 'acme.plugin', title: 'Acme plugin', description: null, version: '1.0.0', enabled: true,
+            generation: 1, generationLabel: '1', status: null, provenance: null, actions: [], resources: [],
+            editableSettingsGroups: [], contributionKinds: [], diagnostics: [
+                { code: 'collection_quota_incompatible', message: 'Go back to the earlier version.', severity: 'error', stage: 'recovery' },
+                { code: 'target_semantics_unavailable', message: 'Authoring problem.', severity: 'error', stage: 'runtime' },
+            ],
+        } };
+        await screen.update(<PluginDetailScreen key="settled" pluginId="acme.plugin" />);
+        const order = screen.root.findAll((node: { type: unknown; props: { testID?: string } }) =>
+            node.type === 'PluginDetailGenericSettingsSection' || node.props.testID === noticeId)
+            .map((node: { type: unknown }) => node.type === 'PluginDetailGenericSettingsSection' ? 'settings' : 'notice');
+        expect([order[0], order.at(-1)]).toEqual(['notice', 'settings']);
+        expect(screen.getTextContent()).toContain('Go back to the earlier version.');
+        expect(screen.getTextContent()).not.toContain('Authoring problem.');
     });
 
     it('shows the no-runnable-machine message once and reports logs as unavailable', async () => {

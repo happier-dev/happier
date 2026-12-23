@@ -18,7 +18,8 @@ import type {
 import type {
     PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
 import type {
-    PluginDiagnosticDataV1} from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
+    PluginDiagnosticDataV1,
+    PluginDiagnosticStageV1} from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { AGENT_IDS, type AgentId } from '@happier-dev/agents';
 import { normalizePluginUiProjection, resolvePluginUiProjectionPlatform, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { preparePluginUiProjectionOrigins } from '@/sync/domains/plugins/ui/projectionOrigins';
@@ -47,6 +48,8 @@ export type PluginProjectionDiagnostic = Readonly<{
     severity?: string | null;
     details?: PluginDiagnosticDataV1['details'];
     contribution?: PluginContributionIdentityV1;
+    /** `recovery`: the plugin waits on the person, so its page opens with this one. */
+    stage?: PluginDiagnosticStageV1;
 }>;
 
 export type DaemonMergedProjectionInputs = Readonly<{
@@ -646,6 +649,7 @@ export function buildV2PluginProjectionById(
             severity: diagnostic.data.severity,
             ...(diagnostic.data.details === undefined ? {} : { details: diagnostic.data.details }),
             ...(diagnostic.contribution === undefined ? {} : { contribution: diagnostic.contribution }),
+            stage: diagnostic.stage,
         });
         diagnosticsByPluginId.set(pluginId, diagnostics);
     }

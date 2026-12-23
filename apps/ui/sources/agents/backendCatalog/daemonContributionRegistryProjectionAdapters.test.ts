@@ -220,8 +220,6 @@ describe('daemon contribution registry projection adapters', () => {
         }
     });
 
-    });
-
     it('does not normalize held Action presentations when adjacent catalogue sections arrive', () => {
         const pluginId = 'acme.review';
         const actionKey = 'acme.review/refresh';
@@ -256,6 +254,8 @@ describe('daemon contribution registry projection adapters', () => {
         } finally {
             resolve.mockRestore();
         }
+    });
+
     it('owns immutable adapted rows without freezing or retaining aliases to the raw V2 input', () => {
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 19,
             agentsById: { review: { id: 'review', title: 'Review', identity: { pluginId: 'acme.review', localId: 'review' },
@@ -652,8 +652,8 @@ describe('daemon contribution registry projection adapters', () => {
                 sourceLabel: '/plugins/acme-review',
             }),
             diagnostics: [
-                { code: 'registry.warning', message: 'Registry rebuilt with warnings', severity: 'warning' },
-                { code: 'plugin.activated', message: 'Activation completed', severity: 'info' },
+                { code: 'registry.warning', message: 'Registry rebuilt with warnings', severity: 'warning', stage: 'normalization' },
+                { code: 'plugin.activated', message: 'Activation completed', severity: 'info', stage: 'activation' },
             ],
             actions: [
                 expect.objectContaining({
@@ -860,6 +860,7 @@ describe('daemon contribution registry projection adapters', () => {
                 reason: 'target_semantics_unavailable',
             },
             contribution: { pluginId: 'happier.channels', localId: 'providers' },
+            stage: 'runtime',
         }]);
         expect(adapted.pluginProjectionById['happier.channel.telegram']?.diagnostics).toEqual([]);
         expect(adapted.pluginProjectionById['happier.scm.forge.github']?.diagnostics).toEqual([]);

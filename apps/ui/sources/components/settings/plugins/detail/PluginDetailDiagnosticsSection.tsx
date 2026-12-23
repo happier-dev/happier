@@ -59,7 +59,8 @@ export function PluginDetailDiagnosticsSection(props: Readonly<{
     /** The machine whose daemon projection this screen is bound to. */
     machineId: string | null;
 }>) {
-    const diagnostics = props.projection?.diagnostics ?? [];
+    // The page already opens with a cause that waits on the person.
+    const diagnostics = (props.projection?.diagnostics ?? []).filter((diagnostic) => diagnostic.stage !== 'recovery');
     const agentUiDiagnostics = useProjectedAgentUiBehaviorDiagnostics(props.pluginId, props.machineId);
 
     return (

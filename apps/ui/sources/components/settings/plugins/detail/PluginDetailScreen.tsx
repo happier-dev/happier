@@ -7,6 +7,7 @@ import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plug
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { MachineAdministrationContextBar } from '@/components/settings/machines/MachineAdministrationContextBar';
 import { PluginMachineExecutionOriginSelectorView } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
+import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { Item } from '@/components/ui/lists/Item';
 import { usePageNoticeActive } from '@/components/ui/lists/listPresentation';
@@ -172,6 +173,16 @@ function PluginDetailCurrentContent(props: Readonly<{
                     onRetry={state.refreshPluginTruth}
                 />
             ) : null}
+            {props.projection?.diagnostics.filter((diagnostic) => diagnostic.stage === 'recovery').map((diagnostic) => (
+                <AttentionBanner
+                    key={`${diagnostic.code}:${diagnostic.message}`}
+                    testID={`settings.plugins.detail.${props.pluginId}.diagnostic.${diagnostic.code}`}
+                    title={t('settingsPlugins.diagnosticsIssueTitle')}
+                    description={diagnostic.message}
+                    details={[t('settingsPlugins.diagnosticsTechnicalCode', { code: diagnostic.code })]}
+                    accessibilityLiveRegion="polite"
+                />
+            ))}
             {props.approvalReview?.waiting ? (
                 <ActionApprovalPendingNotice
                     testID="settings.plugins.detail.approvalWaiting"
@@ -359,6 +370,16 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
         ?? installed?.title
         ?? (props.pluginId ? resolvePluginSettingsTitle(props.pluginId, accountSettingsDeclaration?.displayName) : '');
 
+    // The installed record can arrive before the plugin's current facts. Drawing the page then would push it
+    // down when its notice lands, so a read still under way keeps the page's own loading.
+    const readUnderWay = !state.pluginTruthSettled
+        && (state.readOnlySnapshotNotice === null || state.readOnlySnapshotNotice.reason === 'refreshing');
+    if (!projection && readUnderWay && (installed || !accountRecoveryPluginId)) {
+        return props.presentation === 'page'
+            ? <PluginDetailPageLoading serverId={state.executionServerId ?? state.selectedServerIdentityId} />
+            : <PaneLoadingFallback />;
+    }
+
     if (!installed && !projection && !accountRecoveryPluginId) {
         if (state.readOnlySnapshotNotice && state.readOnlySnapshotNotice.reason !== 'refreshing') return (
             <ItemList style={{ paddingTop: 0 }}>
@@ -387,14 +408,6 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                 <PluginDetailConnectedServiceDiagnosticsSection pluginId={props.pluginId} />
             </ItemList>
         );
-        if (!state.pluginTruthSettled) {
-            return props.presentation === 'page'
-                ? <PluginDetailPageLoading serverId={state.executionServerId ?? state.selectedServerIdentityId} />
-                : <PaneLoadingFallback />;
-        }
-    }
-
-    if (!installed && !projection && !accountRecoveryPluginId) {
         /*
          * Truth has settled and this plugin is not here — uninstalled, never
          * installed on the selected machine, or removed from the Account. The

@@ -75,6 +75,26 @@ describe('PluginDetailDiagnosticsSection agent UI behavior refusals', () => {
         expect(content).toContain('Agent interface diagnostics');
     });
 
+    it('leaves a cause the page already opens with out of the issue list', async () => {
+        const { PluginDetailDiagnosticsSection } = await import('./PluginDetailDiagnosticsSection');
+        const diagnostic = (code: string, stage: 'recovery' | 'runtime') => ({ code, message: `${code} message`, stage });
+        const screen = await renderScreen(
+            <PluginDetailDiagnosticsSection
+                pluginId="acme.tools"
+                machineId={null}
+                projection={{
+                    pluginId: 'acme.tools', title: 'Acme tools', description: null, version: '1.0.0', enabled: true,
+                    generation: 1, generationLabel: '1', status: null, provenance: null, actions: [], resources: [],
+                    editableSettingsGroups: [], contributionKinds: [],
+                    diagnostics: [diagnostic('data_refused', 'recovery'), diagnostic('target_missing', 'runtime')],
+                }}
+                registryDiagnostics={[]}
+            />,
+        );
+        expect(screen.getTextContent()).toContain('target_missing message');
+        expect(screen.getTextContent()).not.toContain('data_refused message');
+    });
+
     it('never attributes another plugin\'s refusal to this plugin', async () => {
         await publish('machine-a', {
             'acme.agent': refusedAdapterDescriptor('acme.tools', 'acme.agent'),
