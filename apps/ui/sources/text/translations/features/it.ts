@@ -6666,6 +6666,7 @@ const externalSessionOperationTranslations = { it: {
     operationErrorImport: 'L’importazione dei messaggi è stata interrotta.',
     operationErrorPublication: 'Non è stato possibile pubblicare l’istantanea importata.',
     operationErrorAdmission: 'Happier non ha potuto assumere il controllo della sessione in sicurezza.',
+    operationErrorAdmissionRetryable: 'Questa volta Happier non ha potuto assumere il controllo della sessione. Riprova.',
     operationErrorNativeLaunchTimeout: 'L’agente non ha risposto in tempo per preparare la presa di controllo.',
     operationErrorNativeLaunchDenied: 'L’agente ha negato l’accesso a questa sessione.',
     operationErrorExternalWriter: 'Arresta l’Agent esterno prima di riprovare. Happier non lo unirà né lo arresterà automaticamente.',

@@ -66,6 +66,7 @@ export type ExternalSessionOperationTranslationKey =
     | 'externalSessions.operationErrorImport'
     | 'externalSessions.operationErrorPublication'
     | 'externalSessions.operationErrorAdmission'
+    | 'externalSessions.operationErrorAdmissionRetryable'
     | 'externalSessions.operationErrorNativeLaunchTimeout'
     | 'externalSessions.operationErrorNativeLaunchDenied'
     | 'externalSessions.operationErrorExternalWriter'
@@ -296,7 +297,9 @@ function resolveErrorDetailKey(
         case 'publication_failed':
             return 'externalSessions.operationErrorPublication';
         case 'admission_failed':
-            return 'externalSessions.operationErrorAdmission';
+            return progress.error.retryable
+                ? 'externalSessions.operationErrorAdmissionRetryable'
+                : 'externalSessions.operationErrorAdmission';
         case 'internal_error':
             return 'externalSessions.operationErrorInternal';
     }

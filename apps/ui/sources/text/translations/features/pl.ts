@@ -6682,6 +6682,7 @@ const externalSessionOperationTranslations = { pl: {
     operationErrorImport: 'Import wiadomości został przerwany.',
     operationErrorPublication: 'Nie udało się opublikować zaimportowanej migawki.',
     operationErrorAdmission: 'Happier nie mógł bezpiecznie przejąć kontroli nad tą sesją.',
+    operationErrorAdmissionRetryable: 'Tym razem Happier nie mógł przejąć kontroli nad tą sesją. Spróbuj ponownie.',
     operationErrorNativeLaunchTimeout: 'Agent nie odpowiedział na czas, aby przygotować przejęcie.',
     operationErrorNativeLaunchDenied: 'Agent odmówił dostępu do tej sesji.',
     operationErrorExternalWriter: 'Zatrzymaj zewnętrznego Agenta przed ponowną próbą. Happier nie połączy go ani nie zatrzyma automatycznie.',

@@ -6694,6 +6694,7 @@ const externalSessionOperationTranslations = { fr: {
     operationErrorImport: 'L’import des messages a été interrompu.',
     operationErrorPublication: 'Le snapshot importé n’a pas pu être publié.',
     operationErrorAdmission: 'Happier n’a pas pu prendre le contrôle de cette session en toute sécurité.',
+    operationErrorAdmissionRetryable: 'Happier n’a pas pu prendre le contrôle de cette session cette fois-ci. Réessaie.',
     operationErrorNativeLaunchTimeout: 'L’agent n’a pas répondu à temps pour préparer la prise de contrôle.',
     operationErrorNativeLaunchDenied: 'L’agent a refusé l’accès à cette session.',
     operationErrorExternalWriter: 'Arrête l’Agent extérieur avant de réessayer. Happier ne le fusionnera pas et ne l’arrêtera pas automatiquement.',
