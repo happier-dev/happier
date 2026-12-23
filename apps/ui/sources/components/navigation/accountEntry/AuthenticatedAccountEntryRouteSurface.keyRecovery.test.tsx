@@ -1,6 +1,7 @@
 import { parseAuthenticatedAccountEntryRoute } from './authenticatedAccountEntryRoute';
 import { resolveNativeAppLinkHref } from '@/utils/url/nativeAppLink';
 import * as React from 'react';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -112,6 +113,8 @@ it('shows the managed Account-service affordance for a foreign desktop deep link
 
 /** Answers the probe, challenge and auth legs every exact endpoint needs; the directory fixture owns the rest. */
 function answerCommonEndpointRequest(fixture: ReturnType<typeof createDirectoryHttpFixture>, homeAIdentity: Readonly<{ serverUrl: string }>, homeBUrl: string, endpoint: string, path: string): Response | null {
+    const currentness = createPlainAccountEncryptionCurrentnessHttpResponse(path);
+    if (currentness) return currentness;
     if (path === '/health') return json({ status: 'ok' });
     if (path === '/v1/auth/ping') return json({ ok: true });
     if (path === '/v2/account/settings') return json({ content: null, version: 0 });
@@ -129,7 +132,7 @@ function answerCommonEndpointRequest(fixture: ReturnType<typeof createDirectoryH
     if (path.endsWith('/challenge')) return json({ challengeId: 'challenge', nonce: 'nonce',
         issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
         audience: { origin: endpoint, serverIdentityId: endpoint === fixture.service.endpointUrl ? fixture.service.serverIdentityId : fixture.home.homeServerIdentityId } });
-    if (path === '/v1/auth/account-directory') return json({ token: 'directory-token' });
+    if (path === '/v1/auth/account-directory') return json({ token: createAccountTokenForTests(fixture.state.me.accountId) });
     return null;
 }
 
@@ -269,7 +272,7 @@ it.each([...( ['directory', 'home'] as const).flatMap(journey => (['success', 'c
             screen = await renderScreen(<AuthProvider initialCredentials={null}><HomeRecoveryAuthenticationFlow profileRef={href.params.recoveryProfile!} returnTo={href.params.recoveryReturnTo!} onAuthenticated={() => {}} onBack={() => {}} /></AuthProvider>);
         }
         const keyAction = directoryJourney ? 'account-service-auth-key_challenge-login-keyed' : 'home-auth-key_challenge-login-keyed';
-        await vi.waitFor(() => expect(screen!.findByTestId(keyAction)).not.toBeNull());
+        await vi.waitFor(() => expect(screen!.findByTestId(keyAction), screen!.getTextContent()).not.toBeNull());
         if (outcome === 'cancel') {
             if (directoryJourney) await screen.pressByTestIdAsync('authenticated-account-entry-wizard-back');
             else await screen.pressByTestIdAsync('home-auth-back');

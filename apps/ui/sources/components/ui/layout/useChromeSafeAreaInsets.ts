@@ -252,10 +252,8 @@ function useNativeChromeSafeAreaInsets(): EdgeInsets {
 }
 
 export function useChromeSafeAreaInsets(): EdgeInsets {
-    if (resolveDesktopWindowContext().chrome === 'destination') {
-        return ZERO_INSETS;
-    }
-    return Platform.OS === 'web'
+    const insets = Platform.OS === 'web'
         ? useWebChromeSafeAreaInsets()
         : useNativeChromeSafeAreaInsets();
+    return resolveDesktopWindowContext().chrome === 'destination' ? ZERO_INSETS : insets;
 }
