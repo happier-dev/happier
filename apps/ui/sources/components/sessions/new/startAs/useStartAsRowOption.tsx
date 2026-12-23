@@ -9,7 +9,8 @@ import { startAsChoiceKey, type StartAsRow } from './startAsPickerTypes';
 /** The Start as row presentation shared by Session setup and single-agent participant pickers. */
 export function useStartAsRowOption() {
     const { theme } = useUnistyles();
-    return React.useCallback((row: StartAsRow): SelectionListOption => ({
+    // Inferred on purpose: a picker adds its own onSelect, which the open-a-step form of an option refuses.
+    return React.useCallback((row: StartAsRow) => ({
       id: startAsChoiceKey(row),
       testID: `start-as-row:${startAsChoiceKey(row)}`,
       label: row.title,
@@ -31,7 +32,7 @@ export function useStartAsRowOption() {
       icon: row.mark,
       disabled: row.unavailable !== undefined,
       ...(row.searchText ? { searchText: row.searchText } : {}),
-    }), [theme.colors.state.attention.foreground]);
+    }) satisfies SelectionListOption, [theme.colors.state.attention.foreground]);
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
