@@ -134,10 +134,6 @@ vi.mock('@/track', () => ({
     trackLogout: vi.fn(),
 }));
 
-vi.mock('@/components/navigation/shell/HomeHeader', () => ({
-    HomeHeaderNotAuth: () => null,
-}));
-
 vi.mock('@/components/navigation/shell/MainView', () => ({
     MainView: () => null,
 }));
