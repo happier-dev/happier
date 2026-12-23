@@ -501,7 +501,7 @@ export function credentialFailureMessage(failure: HomeDomainFailure<string>): st
         case 'share_pool_accounts_required':
             return t('teams.credentials.share.accountsChanged');
         case 'share_again_required':
-            return t('teams.credentials.share.againCause');
+            return `${t('teams.credentials.share.againWaiting')} ${t('teams.credentials.share.askAgain')}`;
         case 'resource_changed':
             return t('teams.credentials.edit.conflict');
         case 'model_not_allowed':

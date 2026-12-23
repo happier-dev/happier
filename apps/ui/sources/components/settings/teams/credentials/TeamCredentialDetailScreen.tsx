@@ -219,11 +219,9 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
     // rather than a generic title over a section repeating the name.
     const named = view.resource ?? view.catalogResource;
     const registry = useProjectedConnectedServicesRegistry();
-    const sharedBy = view.resource
-        ? view.resource.custodianAccountId === context.scope.accountId
-            ? t('teams.credentials.sharedByYou')
-            : view.resource.sourceOwnerDisplayName ? t('session.sharing.sharedBy', { name: view.resource.sourceOwnerDisplayName }) : null
-        : null;
+    const sharedBy = view.resource?.custodianAccountId === context.scope.accountId
+        ? t('teams.credentials.sharedByYou')
+        : named?.sourceOwnerDisplayName ? t('session.sharing.sharedBy', { name: named.sourceOwnerDisplayName }) : null;
     const frame = (body: React.ReactNode) => (
         <>
             <PageHeader
@@ -231,7 +229,7 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                 alwaysShowTitle
                 title={view.displayName ?? t('teams.credentials.title')}
                 leading={named ? <ConnectedServiceMark service={named.sourcePresentation?.kind === 'connected_service' ? named.sourcePresentation.service : null} legacyServiceId={resourceConnectedServiceMarkId(named, registry)} size="page" /> : undefined}
-                description={named ? (sharedBy ?? t('teams.pages.credentialDetail')) : t('teams.pages.credentialDetail')}
+                description={sharedBy ?? t('teams.pages.credentialDetail')}
             />
             {props.conditionBanners}
             {body}

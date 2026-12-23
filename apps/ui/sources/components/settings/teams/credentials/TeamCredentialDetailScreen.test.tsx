@@ -362,6 +362,7 @@ describe('TeamCredentialDetailScreen', () => {
             const { t } = await import('@/text');
             expect(screen.findAllByType(Item).find(item => item.props.testID === 'team-credential-recipient-state')?.props.subtitle)
                 .toBe(t('teams.credentials.recovery.brokerUnavailableNamed', { name: 'Rina Okafor' }));
+            expect(screen.getTextContent()).toContain('session.sharing.sharedBy(name=Rina Okafor)');
         }
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-credential-open-edit');
         screen.pressByTestId('team-credential-recipient-open-usage');

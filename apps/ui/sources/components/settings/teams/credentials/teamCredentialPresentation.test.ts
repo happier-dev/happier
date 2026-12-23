@@ -307,6 +307,10 @@ describe('teamCredentialPresentation', () => {
     it('names every Home refusal a credential surface can receive instead of a generic failure', () => {
         const refusal = (code: string) => credentialFailureMessage({ kind: 'invalid', retryable: false, code });
         expect(refusal('team_credential_usage_limit')).toBe('Limit reached');
+        // Members read this too, so it never asks the reader to share.
+        expect(refusal('share_again_required')).toBe(
+            'Your Team can\u2019t use this right now. Ask the person who shared this to share it again.',
+        );
         expect(refusal('feature_disabled')).toBe('This Home does not offer shared credentials.');
         expect(refusal('team_authentication_required')).toBe('Sign in to this Team before continuing.');
         expect(refusal('team_authentication_policy_unavailable')).toBe(
