@@ -453,7 +453,7 @@ describe('workflow starter schedules without a Session', () => {
     expect(starter).toBeDefined();
     expect(starter.eventSeed).toMatchObject({
       eventRef: {
-        pluginId: 'happier.machine-services',
+        pluginId: 'happier.machine.services',
         localId: 'folder-file-arrived',
       },
       setupInput: {},

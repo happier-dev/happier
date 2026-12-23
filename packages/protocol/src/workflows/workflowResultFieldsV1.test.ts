@@ -120,7 +120,7 @@ describe('named result fields (04 §6.1)', () => {
     ).toEqual(open);
   });
 
-  it('projects every shipped example contract exactly, so their fields are editable without rewriting', () => {
+  it('projects every shipped example of named fields exactly, so they are editable without rewriting', () => {
     for (const example of WORKFLOW_STARTER_EXAMPLES_V1) {
       for (const block of walkWorkflowBlocks(example.definition.blocks)) {
         if (
@@ -129,7 +129,10 @@ describe('named result fields (04 §6.1)', () => {
         )
           continue;
         const projection = projectWorkflowResultFields(block.result);
-        expect(projection.kind).toBe('fields');
+        // A list of objects has no named-field form: the Triage starter keeps its answers in the schema editor.
+        const nested = Object.values(block.result.schema.properties ?? {})
+          .some((property) => property.type === 'array' && !Array.isArray(property.items) && property.items?.type === 'object');
+        expect(projection.kind).toBe(nested ? 'advanced' : 'fields');
         if (projection.kind !== 'fields') continue;
         expect(
           buildWorkflowResultFieldsContract(projection.fields, {

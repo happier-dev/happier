@@ -4,6 +4,7 @@ import * as selectionOwner from './workflowStepSelectionV1.js';
 import { AgentExecutionTargetV1Schema, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '../agents/executionTargetV1.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
+import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { sessionModelSelectionV2TeamBindingIntent } from '../providers/selection/v2.js';
 
@@ -128,7 +129,7 @@ describe('workflow step selection', () => {
       .toEqual(connectedServices);
     const resolved = selectionOwner.resolveWorkflowStepSelectionV1({ defaults: { roleId: 'workflow-reviewer' },
       roleSelection: { settingsRoles: { 'workflow-reviewer': {
-        roleId: 'workflow-reviewer', name: 'Reviewer', instructions: 'Review the work.',
+        roleId: 'workflow-reviewer', name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review the work.'),
         engine: { agentTargetKey, modelId: 'review-model' }, enabled: true,
         runsAs: { kind: 'background_run', intent: 'review' }, workspaceWrites: 'deny', secondOpinion: 'off',
       } } } });
@@ -159,10 +160,10 @@ describe('workflow step selection', () => {
 
   it('chooses an engine arm atomically while non-engine fields beat the resolved role', () => {
     const resolvedRole = {
-      roleId: 'workflow-reviewer', name: 'Reviewer', instructions: 'Review the work.',
+      roleId: 'workflow-reviewer', name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review the work.'),
       engine: { agentTargetKey: 'happier.agent.codex/codex' }, enabled: true,
       runsAs: { kind: 'background_run' as const, intent: 'review' },
-      profileId: 'role-profile', workspaceWrites: 'deny' as const, secondOpinion: 'off' as const,
+      workspaceWrites: 'deny' as const, secondOpinion: 'off' as const,
     };
     const defaults = { agentTarget: agent, modelSelection: model, profileId: 'workflow-profile' };
     // A settings-owned role must not collide with ORC's built-in reviewer.
@@ -172,8 +173,6 @@ describe('workflow step selection', () => {
     expect(resolved.role).toEqual(resolvedRole);
     expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults, step: { agentTarget: otherAgent } }).selection)
       .toEqual({ agentTarget: otherAgent, profileId: 'workflow-profile' });
-    expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults: { roleId: 'workflow-reviewer' }, roleSelection }).selection.profileId)
-      .toBe('role-profile');
     expect(() => selectionOwner.resolveWorkflowStepSelectionV1({ defaults: { roleId: 'workflow-reviewer' } }))
       .toThrow(/role_target_unavailable/);
     // The step's choice of who runs it replaces the defaults' choice as one unit.
@@ -207,7 +206,7 @@ describe('workflow step selection', () => {
 
   it('resolves targets from explicit step, conversation, role, then run default', () => {
     const resolvedRole = {
-      roleId: 'workflow-reviewer', name: 'Reviewer', instructions: '', engine: { agentTargetKey: 'happier.agent.claude/claude' }, enabled: true,
+      roleId: 'workflow-reviewer', name: 'Reviewer', instructions: roleInstructionsFromTextV1(''), engine: { agentTargetKey: 'happier.agent.claude/claude' }, enabled: true,
       runsAs: { kind: 'background_run' as const, intent: 'review' }, workspaceWrites: 'deny' as const, secondOpinion: 'off' as const,
     };
     const defaults = { roleId: 'workflow-reviewer' };

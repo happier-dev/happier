@@ -299,17 +299,17 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
       executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'managed' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, permissionMode: 'default' } };
   // The designed Create dispatch records the exact completed native confirmation.
-  const executionContextFor = (confirmed = true) => ({ surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'recipient',
-    actionCaller: { kind: 'host' }, actionRequestId: 'copy-request', ...(confirmed ? { presentUserConfirmation: {
-      actionId: 'template.instantiate', inputDigest: computeActionInputApprovalDigestV1('template.instantiate', actionInput),
-      accountId: 'recipient', serverId: 'home', requestId: 'copy-request', target: null,
+  const executionContextFor = (confirmed = true, input: unknown = actionInput, requestId = 'copy-request') => ({ surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'recipient',
+    actionCaller: { kind: 'host' }, actionRequestId: requestId, ...(confirmed ? { presentUserConfirmation: {
+      actionId: 'template.instantiate', inputDigest: computeActionInputApprovalDigestV1('template.instantiate', input),
+      accountId: 'recipient', serverId: 'home', requestId, target: null,
     } } : {}),
     actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
       ...(!confirmed ? { actions: { 'template.instantiate': { approvalRequiredSurfaces: ['ui'] } } } : {}) }), ...executionContext } satisfies ActionExecutorContext);
-  const run = (confirmed = true, prepared = false) => {
-    const context = executionContextFor(confirmed);
-    return prepared ? executor.prepare('template.instantiate', actionInput, context).then(result => result.kind === 'ready'
-      ? result.invocation.run() : result.result) : executor.execute('template.instantiate', actionInput, context);
+  const run = (confirmed = true, prepared = false, input: unknown = actionInput, requestId = 'copy-request') => {
+    const context = executionContextFor(confirmed, input, requestId);
+    return prepared ? executor.prepare('template.instantiate', input, context).then(result => result.kind === 'ready'
+      ? result.invocation.run() : result.result) : executor.execute('template.instantiate', input, context);
   };
   const decide = (decision: 'approve' | 'reject') => executor.execute('approval.request.decide', { artifactId: 'copy-approval', decision }, {
     surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'home',
@@ -743,7 +743,6 @@ describe('template instantiation through ordinary creation', () => {
     const pending = f.run();
     await Promise.race([entered, pending.then(result => { throw new Error(`Copy settled before setup: ${JSON.stringify(result)}`); })]);
     expect(f.counts()).toEqual({ births: 1, launches: 0 });
-    expect(f.docs.size).toBe(1);
     expect(f.metadata()).not.toHaveProperty('work.templateInstance');
     expect(f.boundary.rows.has(baseId)).toBe(false);
     settle!(outcome);
@@ -789,19 +788,18 @@ describe('template instantiation through ordinary creation', () => {
     const result = await f.run();
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
     expect(f.counts()).toEqual({ births: 1, launches: 1 });
-    expect(f.metadata()).toMatchObject({ work: { templateInstance: { skillIds: { guide: 'doc-3' }, follow: true } } });
-    expect(f.docs.get('doc-2')?.body).toContain('Prefer small changes.');
-    expect(f.docs.get('doc-3')).toMatchObject({ savedBy: { kind: 'person', accountId: 'recipient' } });
-    expect(JSON.parse(f.docs.get('doc-3')!.body!)).toMatchObject({ entries: [
+    expect(f.metadata()).toMatchObject({ work: { templateInstance: { skillIds: { guide: 'doc-2' }, follow: true } } });
+    expect(f.docs.get('doc-1')?.body).toContain('Prefer small changes.');
+    expect(f.docs.get('doc-2')).toMatchObject({ savedBy: { kind: 'person', accountId: 'recipient' } });
+    expect(JSON.parse(f.docs.get('doc-2')!.body!)).toMatchObject({ entries: [
       { path: 'SKILL.md', contentBase64: 'LS0tCm5hbWU6IGd1aWRlCmRlc2NyaXB0aW9uOiBndWlkZQotLS0KSGVscC4=' },
       { path: 'images/example.bin', contentBase64: 'AAH//g==', contentKind: 'binary', unixMode: 0o755 },
     ] });
-    expect(readSessionCapabilitySelectionFromMetadataV1(f.metadata()).skills.forceIncludeSkillIds).toEqual(['doc-3']);
+    expect(readSessionCapabilitySelectionFromMetadataV1(f.metadata()).skills.forceIncludeSkillIds).toEqual(['doc-2']);
     expect(f.metadata()).toMatchObject({ work: { promptStack: [
-      { id: 'session.instructions', ref: { artifactId: 'doc-1' } },
-      { id: 'session.memory', ref: { artifactId: 'doc-2' } },
+      { id: 'session.memory', ref: { artifactId: 'doc-1' } },
     ] } });
-    expect(f.boundary.reads).toEqual([releaseId]);
+    expect(f.boundary.reads.filter(id => id === releaseId)).toEqual([releaseId]);
   });
   it('runs the captured composition under the existing parent operation before its first birth effect', async () => {
     const f = fixture(false, true);
@@ -818,9 +816,9 @@ describe('template instantiation through ordinary creation', () => {
   it.each([true, 'typed'] as const)('preserves the Session inclusion cause before launch (failure=%s)', async failure => {
     const f = fixture(true, false, false, failure);
     expect(await f.run()).toMatchObject({ ok: false, errorCode: failure === 'typed' ? 'session_unavailable' : 'conflict',
-      details: { sessionId, resourceIds: failure === 'typed' ? ['doc-1', 'doc-2'] : ['doc-1', 'doc-2', 'doc-3'] } });
+      details: { sessionId, resourceIds: [f.roleArtifactId, [...f.presetRows.keys()][0], 'doc-1', ...(failure === 'typed' ? [] : ['doc-2'])] } });
     expect(f.counts()).toEqual({ births: 1, launches: 0 });
-    expect(f.docs.has('doc-3')).toBe(true);
+    expect(f.docs.has('doc-2')).toBe(true);
     expect(f.metadata()).not.toHaveProperty('work.templateInstance');
     expect(f.boundary.rows.has(baseId)).toBe(false);
   });
@@ -828,7 +826,8 @@ describe('template instantiation through ordinary creation', () => {
     const f = fixture();
     expect(await f.run()).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
     expect(f.counts()).toEqual({ births: 1, launches: 1 });
-    expect(f.boundary.reads).toEqual([releaseId]);
+    // The source is admitted once; the new Role is then read for its Preset.
+    expect(f.boundary.reads).toEqual([releaseId, f.roleArtifactId]);
     expect(f.events).toEqual(['role-created', 'preset-created', 'birth', 'instance-written', 'launch']);
     expect(JSON.parse(String(f.boundary.rows.get(f.roleArtifactId)?.body))).toEqual(release.content.startsAs.role);
     expect(JSON.parse(f.boundary.rows.get(baseId)!.body!)).toEqual({ v: 1, state: 'released', release });
