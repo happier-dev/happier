@@ -4819,6 +4819,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.metric.replies": "Respostes",
   "plugins.social.metric.reposts": "Republicacions",
   "plugins.social.metric.signUps": "Registres",
+  "plugins.social.metric.site.chooseGoal": "Tria un objectiu",
   "plugins.social.metric.site.missing": "Analytics no connectat",
   "plugins.social.metric.site.missing.reason": "Happier Analytics no és al teu lloc, així que no es poden comptar les visites d’aquesta publicació.",
   "plugins.social.metric.site.none": "Encara no hi ha visites etiquetades",

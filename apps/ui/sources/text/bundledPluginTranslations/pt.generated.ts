@@ -4819,6 +4819,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.metric.replies": "Respostas",
   "plugins.social.metric.reposts": "Reposts",
   "plugins.social.metric.signUps": "Cadastros",
+  "plugins.social.metric.site.chooseGoal": "Escolha uma meta",
   "plugins.social.metric.site.missing": "Analytics não conectado",
   "plugins.social.metric.site.missing.reason": "O Happier Analytics não está no seu site, então as visitas desta publicação não podem ser contadas.",
   "plugins.social.metric.site.none": "Ainda não há visitas marcadas",

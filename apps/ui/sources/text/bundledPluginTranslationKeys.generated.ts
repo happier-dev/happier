@@ -4817,6 +4817,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.metric.replies'
     | 'plugins.social.metric.reposts'
     | 'plugins.social.metric.signUps'
+    | 'plugins.social.metric.site.chooseGoal'
     | 'plugins.social.metric.site.missing'
     | 'plugins.social.metric.site.missing.reason'
     | 'plugins.social.metric.site.none'
@@ -11320,6 +11321,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.metric.replies",
   "plugins.social.metric.reposts",
   "plugins.social.metric.signUps",
+  "plugins.social.metric.site.chooseGoal",
   "plugins.social.metric.site.missing",
   "plugins.social.metric.site.missing.reason",
   "plugins.social.metric.site.none",

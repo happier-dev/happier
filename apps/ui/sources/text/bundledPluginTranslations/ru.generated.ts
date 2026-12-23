@@ -4819,6 +4819,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.metric.replies": "Ответы",
   "plugins.social.metric.reposts": "Репосты",
   "plugins.social.metric.signUps": "Регистрации",
+  "plugins.social.metric.site.chooseGoal": "Выберите цель",
   "plugins.social.metric.site.missing": "Analytics не подключена",
   "plugins.social.metric.site.missing.reason": "Happier Analytics нет на вашем сайте, поэтому посещения из этой публикации не подсчитываются.",
   "plugins.social.metric.site.none": "Переходов с метками пока нет",

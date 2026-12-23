@@ -4819,6 +4819,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.metric.replies": "回复",
   "plugins.social.metric.reposts": "转发",
   "plugins.social.metric.signUps": "注册",
+  "plugins.social.metric.site.chooseGoal": "选择目标",
   "plugins.social.metric.site.missing": "未连接 Analytics",
   "plugins.social.metric.site.missing.reason": "你的站点上没有 Happier Analytics，因此无法统计来自此帖子的访问。",
   "plugins.social.metric.site.none": "暂无带标记的访问",

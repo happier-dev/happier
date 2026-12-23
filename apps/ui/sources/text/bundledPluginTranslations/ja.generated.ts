@@ -4819,6 +4819,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.metric.replies": "返信",
   "plugins.social.metric.reposts": "リポスト",
   "plugins.social.metric.signUps": "登録数",
+  "plugins.social.metric.site.chooseGoal": "目標を選択",
   "plugins.social.metric.site.missing": "Analytics が未接続です",
   "plugins.social.metric.site.missing.reason": "Happier Analytics がサイトに導入されていないため、この投稿からの訪問を集計できません。",
   "plugins.social.metric.site.none": "タグ付きの訪問はまだありません",
