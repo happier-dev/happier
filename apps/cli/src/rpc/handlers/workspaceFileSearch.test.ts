@@ -137,7 +137,7 @@ describe('workspace file content search through the registered daemon owner', ()
             ]) options?.onStdoutLine?.(JSON.stringify(record));
             return { stdout: '', stderr: 'private: Permission denied (os error 13)', exitCode: 2 };
         });
-        expect(await handler({ rootPath: root, query: 'needle' })).toEqual({ ok: true, hasMore: false, coverage: 'partial',
+        expect(await handler({ rootPath: root, query: 'needle' })).toEqual({ ok: true, hasMore: false, coverage: 'partial', binaryFilesSkipped: true,
             files: [{ path: 'readable.txt', matches: [{ line: 1, column16: 1, length16: 6, text: 'needle', before: [], after: [] }] }] });
         vi.spyOn(ripgrep, 'run').mockResolvedValueOnce({ stdout: '', stderr: 'private: Permission denied (os error 13)', exitCode: 2 });
         expect(await handler({ rootPath: root, query: 'needle' })).toEqual({ ok: false, code: 'ripgrep_failed' });
@@ -146,7 +146,7 @@ describe('workspace file content search through the registered daemon owner', ()
     it('finds literal metacharacters by default, case insensitively, with UTF-16 positions and CRLF context', async () => {
         await writeFile(join(root, 'a.txt'), 'before\r\né😀 A.B A.B\r\nafter\r\n');
         const result = await handler({ rootPath: root, query: 'a.b', contextLines: 2 });
-        expect(result).toEqual({ ok: true, coverage: 'complete', hasMore: false, files: [{ path: 'a.txt', matches: [
+        expect(result).toEqual({ ok: true, coverage: 'complete', hasMore: false, binaryFilesSkipped: true, files: [{ path: 'a.txt', matches: [
             { line: 2, column16: 5, length16: 3, text: 'é😀 A.B A.B', before: ['before'], after: ['after'] },
             { line: 2, column16: 9, length16: 3, text: 'é😀 A.B A.B', before: ['before'], after: ['after'] },
         ] }] });
@@ -226,15 +226,74 @@ describe('workspace file content search through the registered daemon owner', ()
         });
     });
 
-    it('reports partial coverage when a binary file stops at its native binary offset', async () => {
+    it('skips binary files at the first NUL byte without --binary and reports binaryFilesSkipped', async () => {
         await writeFile(join(root, 'binary.bin'), Buffer.from('needle\0opaque\n'));
-        expect(await handler({ rootPath: root, query: 'needle' })).toMatchObject({ ok: true, coverage: 'partial', hasMore: false });
+        await writeFile(join(root, 'text.txt'), 'needle\n');
+        const result = await handler({ rootPath: root, query: 'needle' });
+        expect(result).toMatchObject({
+            ok: true,
+            coverage: 'complete',
+            hasMore: false,
+            binaryFilesSkipped: true,
+            files: [{ path: 'text.txt' }],
+        });
+    });
+
+    it('refuses whole disk and non-Git home folder with root_too_broad and up to 5 known project folders, while allowing home subfolders and dotfiles Git home', async () => {
+        const fakeHome = await mkdtemp(join(tmpdir(), 'happier-ws-home-'));
+        const previousHome = process.env.HOME;
+        try {
+            process.env.HOME = fakeHome;
+            const subProject = join(fakeHome, 'app-1');
+            await mkdir(subProject, { recursive: true });
+            await writeFile(join(subProject, 'note.txt'), 'needle\n');
+            await writeFile(join(fakeHome, 'top.txt'), 'needle\n');
+
+            const knownProjects = [
+                fakeHome,
+                subProject,
+                join(fakeHome, 'app-2'),
+                join(fakeHome, 'app-3'),
+                join(fakeHome, 'app-4'),
+                join(fakeHome, 'app-5'),
+                join(fakeHome, 'app-6'),
+            ];
+            const hMap = new Map<string, RpcHandler>();
+            registerWorkspaceFileSearchHandler(
+                { registerHandler: (method, next) => { hMap.set(method, next); } },
+                fakeHome,
+                { readKnownProjectRoots: () => knownProjects },
+            );
+            const homeHandler = hMap.get(RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH)!;
+
+            const diskRefusal = await homeHandler({ rootPath: '/', query: 'needle' });
+            expect(diskRefusal).toMatchObject({ ok: false, code: 'root_too_broad' });
+            expect((diskRefusal as { message?: string }).message).toContain('project folder');
+
+            const homeRefusal = await homeHandler({ rootPath: fakeHome, query: 'needle' });
+            expect(homeRefusal).toMatchObject({ ok: false, code: 'root_too_broad' });
+            const msg = (homeRefusal as { message?: string }).message ?? '';
+            expect(msg).toContain(subProject);
+            expect(msg).toContain(join(fakeHome, 'app-5'));
+            expect(msg).not.toContain(join(fakeHome, 'app-6'));
+
+            const subRes = await homeHandler({ rootPath: subProject, query: 'needle' });
+            expect(subRes).toMatchObject({ ok: true, binaryFilesSkipped: true, files: [{ path: 'note.txt' }] });
+
+            await mkdir(join(fakeHome, '.git'));
+            const dotfilesRes = await homeHandler({ rootPath: fakeHome, query: 'needle' });
+            expect(dotfilesRes).toMatchObject({ ok: true, binaryFilesSkipped: true });
+        } finally {
+            if (previousHome === undefined) delete process.env.HOME;
+            else process.env.HOME = previousHome;
+            await rm(fakeHome, { recursive: true, force: true });
+        }
     });
 
     it('skips byte-oriented regex hits that have no valid UTF-16 character range', async () => {
         await writeFile(join(root, 'unicode.txt'), 'é needle\n');
         expect(await handler({ rootPath: root, query: '(?-u:\\xA9)', regex: true }))
-            .toEqual({ ok: true, files: [], coverage: 'partial', hasMore: false });
+            .toEqual({ ok: true, files: [], coverage: 'partial', hasMore: false, binaryFilesSkipped: true });
     });
 
     it('enforces root policy, rejects caller argv, and propagates cancellation', async () => {

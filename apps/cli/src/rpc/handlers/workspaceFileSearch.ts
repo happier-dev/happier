@@ -6,7 +6,7 @@ import { resolveBackgroundSearchThreadCount } from '@/processes/backgroundProces
 import { filesystemPathComparisonKey, type FilesystemAccessPolicy } from './fileSystem/accessPolicy/filesystemAccessPolicy';
 import type { FilesystemEffectAdmission } from './fileSystem/accessPolicy/filesystemEffectAdmission';
 import { authorizeFilesystemPath } from './fileSystem/accessPolicy/filesystemPathAuthorization';
-import { isSafeRelativeWorkspacePath, workspaceFileExclusionArguments } from './workspaceFilePaths';
+import { formatBroadContentSearchRootMessage, isBroadContentSearchRoot, isSafeRelativeWorkspacePath, selectSuggestedKnownProjectRoots, workspaceFileExclusionArguments } from './workspaceFilePaths';
 import { DaemonWorkspaceFileSearchRequestSchema, WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protocol/machines/workspaceFiles';
 import type { DaemonWorkspaceFileSearchResponse, WorkspaceFileSearchFileV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -95,7 +95,7 @@ function armSearchDeadline(controller: AbortController, deadlineAtMs: number | u
 export function registerWorkspaceFileSearchHandler(
     registrar: RpcHandlerRegistrar,
     workingDirectory: string,
-    opts?: Readonly<{ accessPolicy?: FilesystemAccessPolicy; effectAdmission?: FilesystemEffectAdmission }>,
+    opts?: Readonly<{ accessPolicy?: FilesystemAccessPolicy; effectAdmission?: FilesystemEffectAdmission; readKnownProjectRoots?: (context?: RpcHandlerContext) => readonly string[] }>,
 ): void {
     registrar.registerHandler<unknown, DaemonWorkspaceFileSearchResponse>(RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH,
         async (raw, context) => {
@@ -105,15 +105,31 @@ export function registerWorkspaceFileSearchHandler(
             const parsed = DaemonWorkspaceFileSearchRequestSchema.safeParse(raw);
             if (!parsed.success) return { ok: false, code: 'ripgrep_failed' };
             const request = parsed.data;
+            const accessPolicy = opts?.accessPolicy ?? { kind: 'osUser' };
             const authorization = authorizeFilesystemPath({ targetPath: request.rootPath, defaultDirectory: workingDirectory,
-                accessPolicy: opts?.accessPolicy ?? { kind: 'osUser' } });
+                accessPolicy });
             if (!authorization.valid) return { ok: false, code: 'root_not_allowed' };
+            if (await isBroadContentSearchRoot(authorization.resolvedPath)) {
+                const suggested = opts?.readKnownProjectRoots
+                    ? await selectSuggestedKnownProjectRoots({
+                        candidates: opts.readKnownProjectRoots(context),
+                        refusedRootPath: authorization.resolvedPath,
+                        defaultDirectory: workingDirectory,
+                        accessPolicy,
+                    })
+                    : [];
+                return {
+                    ok: false,
+                    code: 'root_too_broad',
+                    message: formatBroadContentSearchRootMessage(authorization.resolvedPath, suggested),
+                };
+            }
 
             const contextLines = request.contextLines ?? 2;
             const files: WorkspaceFileSearchFileV1[] = [];
             const responseOverheadBytes = {
-                complete: responseBytes({ ok: true, files: [], hasMore: false, coverage: 'complete' }),
-                partial: responseBytes({ ok: true, files: [], hasMore: false, coverage: 'partial' }),
+                complete: responseBytes({ ok: true, files: [], hasMore: false, coverage: 'complete', binaryFilesSkipped: true }),
+                partial: responseBytes({ ok: true, files: [], hasMore: false, coverage: 'partial', binaryFilesSkipped: true }),
             };
             let filesBytes = 0;
             let active: ActiveFile | null = null;
@@ -224,10 +240,10 @@ export function registerWorkspaceFileSearchHandler(
 
             try {
                 searchController.signal.throwIfAborted();
-                // Native binary mode emits the file's binary offset rather than
-                // silently skipping a recursive binary hit as an empty search.
+                // Native default skips binary files at the first NUL byte without
+                // scanning multi-megabyte opaque blobs; binaryFilesSkipped notifies callers.
                 const result = await runRipgrep([
-                    '--no-config', '--json', '--binary', '--crlf',
+                    '--no-config', '--json', '--crlf',
                     '--threads', String(resolveBackgroundSearchThreadCount()),
                     `-C${contextLines}`,
                     ...(request.includeHidden ? ['--hidden'] : []), ...workspaceFileExclusionArguments(),
@@ -252,7 +268,7 @@ export function registerWorkspaceFileSearchHandler(
                 // A launcher or native process that produced no JSON summary is
                 // not proof that the workspace was searched without matches.
                 if (!result.stoppedEarly && (!sawSummary || active)) return { ok: false, code: 'ripgrep_failed' };
-                return { ok: true, files, hasMore, coverage };
+                return { ok: true, files, hasMore, coverage, binaryFilesSkipped: true };
             } catch (error) {
                 if (searchController.signal.aborted || context?.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
                     if (error instanceof Error && error.name === 'AbortError') throw error;

@@ -4,7 +4,7 @@ import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createHash } from 'node:crypto';
 import * as filesystem from 'node:fs/promises';
-import { access, chmod, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -803,7 +803,7 @@ describe('registered workspace replace transport', () => {
     await writeFile(join(root, 'binary.txt'), Buffer.from('old\0bytes'));
     await writeFile(join(root, 'plain.txt'), 'old old\r\n');
     const page = await preview();
-    expect(page).toMatchObject({ ok: true, skipped: { notText: 2 }, files: [{ path: 'plain.txt', matchCount: 2 }] });
+    expect(page).toMatchObject({ ok: true, skipped: { notText: 1 }, binaryFilesSkipped: true, files: [{ path: 'plain.txt', matchCount: 2 }] });
     if (!page.ok) return;
     const result = await apply({ kind: 'replace', matcher, files: page.files.map(file => ({ path: file.path, expectedHash: file.hash })) });
     expect(result).toMatchObject({ ok: true, results: [{ matchCount: page.files[0].matchCount }] });
@@ -818,6 +818,26 @@ describe('registered workspace replace transport', () => {
     expect(await apply({ kind: 'replace', matcher, files: page.files.map(file => ({ path: file.path, expectedHash: file.hash })) }))
       .toMatchObject({ ok: true, results: [{ status: 'replaced', matchCount: 1 }] });
     expect(await readFile(join(root, 'a.txt'), 'utf8')).toBe('new token old other\n');
+  });
+
+  it('refuses whole disk and non-Git home folder with root_too_broad on replace preview while allowing dotfiles Git home', async () => {
+    const fakeHome = await mkdtemp(join(tmpdir(), 'happier-ws-rep-home-'));
+    const previousHome = process.env.HOME;
+    try {
+      process.env.HOME = fakeHome;
+      await writeFile(join(fakeHome, 'a.txt'), 'old\n');
+      const diskRes = await previewWorkspaceFileReplace({ rootPath: '/', query: 'old', replacement: 'new' }, fakeHome, { kind: 'osUser' });
+      expect(diskRes).toMatchObject({ ok: false, code: 'root_too_broad' });
+      const homeRes = await previewWorkspaceFileReplace({ rootPath: fakeHome, query: 'old', replacement: 'new' }, fakeHome, { kind: 'osUser' });
+      expect(homeRes).toMatchObject({ ok: false, code: 'root_too_broad' });
+      await mkdir(join(fakeHome, '.git'));
+      const dotRes = await previewWorkspaceFileReplace({ rootPath: fakeHome, query: 'old', replacement: 'new' }, fakeHome, { kind: 'osUser' });
+      expect(dotRes).toMatchObject({ ok: true, binaryFilesSkipped: true, files: [{ path: 'a.txt', matchCount: 1 }] });
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      await rm(fakeHome, { recursive: true, force: true });
+    }
   });
 
   it('discovers zero-width matches in empty files and keeps JavaScript word-boundary semantics', async () => {

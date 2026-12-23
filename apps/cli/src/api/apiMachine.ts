@@ -598,6 +598,7 @@ export type ConnectedServicesProjectionNotification = Readonly<{
 
 export type ApiMachineClientLifecycleDependencies = Readonly<{
     readMachineSecurityAgentUse?: () => boolean;
+    readKnownProjectRoots?: (requesterAccountId?: string | null) => readonly string[];
     readMachineSecurityPrivateRoutes?: (admission: NonNullable<RpcHandlerContext['machineAdmission']>) =>
         import('@/machines/security/projectMachineSecurity').MachineSecurityPrivateRoutes;
     machineSecurityNative?: import('@/machines/security/inspectMachineSecurityHost').MachineSecurityNativeSystem;
@@ -2388,6 +2389,14 @@ export class ApiMachineClient {
             executionBudgetRegistry: this.executionBudgetRegistry,
             admissionDrain: this.lifecycleDependencies.managedActivity?.admissionDrain,
             accessPolicy: this.filesystemAccessPolicy,
+            ...(this.lifecycleDependencies.readKnownProjectRoots ? {
+                readKnownProjectRoots: (context?: RpcHandlerContext) => this.lifecycleDependencies.readKnownProjectRoots!(
+                    context?.machineAdmission?.actorAccountId
+                        ?? context?.callerInputAuthorization?.binding.accountId
+                        ?? context?.directWorkspaceRequester?.requester.accountId
+                        ?? null,
+                ),
+            } : {}),
             ...(this.lifecycleDependencies.createCapabilitiesApiClient
                 ? {
                     createCapabilitiesApiClient:
@@ -3393,9 +3402,12 @@ export class ApiMachineClient {
                 return { ok: false, errorCode: 'target_unavailable', error: 'Workspace replacement target is unavailable' };
             }
             const deadlineAtMs = (context as RpcActionExecutorContext).deadlineAtMs;
+            const readKnownProjectRoots = this.lifecycleDependencies.readKnownProjectRoots;
+            const requesterAccountId = context.runtimeAccountId ?? null;
             return previewWorkspaceFileReplace(request, this.machineRpcWorkingDirectory, this.filesystemAccessPolicy, {
                 signal: context.signal,
                 ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }),
+                ...(readKnownProjectRoots ? { readKnownProjectRoots: () => readKnownProjectRoots(requesterAccountId) } : {}),
             });
         };
     }

@@ -4898,6 +4898,18 @@ export async function startDaemon(
         },
         onProjectOperationInspection: () => projectWorkerAdmission?.notifyChanged(),
         projectOpenReceiptPersistence,
+        readKnownProjectRoots: (requesterAccountId?: string | null) => {
+          const roots: string[] = [];
+          for (const tracked of trackedSessionsByKey.values()) {
+            const scopedOwner = tracked.scopedSessionRequester?.accountId ?? tracked.requesterWorkAttributionV1?.requesterAccountId ?? null;
+            if (scopedOwner && requesterAccountId && scopedOwner !== requesterAccountId) continue;
+            if (scopedOwner && !requesterAccountId) continue;
+            if (!scopedOwner && requesterAccountId && externalActionAccountId && requesterAccountId !== externalActionAccountId) continue;
+            const dir = tracked.spawnOptions?.directory ?? tracked.happySessionMetadataFromLocalWebhook?.path ?? tracked.runnerAgentInvocationContext?.cwd;
+            if (typeof dir === 'string' && dir.trim().length > 0) roots.push(dir);
+          }
+          return roots;
+        },
         runtimeId,
         publicReleaseChannel,
         startupSource,

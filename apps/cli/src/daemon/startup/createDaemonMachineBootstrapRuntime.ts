@@ -290,6 +290,7 @@ export function createDaemonMachineBootstrapRuntime(
     isPublicationQuiescing?: () => boolean;
     readSpawnFailureLimits?: ApiMachineClientLifecycleDependencies['readSpawnFailureLimits'];
     readMachineEffectiveCores?: ApiMachineClientLifecycleDependencies['readMachineEffectiveCores'];
+    readKnownProjectRoots?: ApiMachineClientLifecycleDependencies['readKnownProjectRoots'];
     readMachineSecurityAgentUse?: ApiMachineClientLifecycleDependencies['readMachineSecurityAgentUse'];
     readMachineSecurityPrivateRoutes?: ApiMachineClientLifecycleDependencies['readMachineSecurityPrivateRoutes'];
     ownerRemainder?: ApiMachineClientLifecycleDependencies['ownerRemainder'];
@@ -596,6 +597,7 @@ export function createDaemonMachineBootstrapRuntime(
             isDaemonQuiescing: params.isPublicationQuiescing ?? params.isShuttingDown,
             readSpawnFailureLimits: params.readSpawnFailureLimits,
             readMachineEffectiveCores: params.readMachineEffectiveCores,
+            ...(params.readKnownProjectRoots ? { readKnownProjectRoots: params.readKnownProjectRoots } : {}),
             readMachineSecurityAgentUse: params.readMachineSecurityAgentUse,
             readMachineSecurityPrivateRoutes: params.readMachineSecurityPrivateRoutes,
             ...(params.readRequesterNativeOfferedModel

@@ -156,6 +156,7 @@ export function registerSessionHandlers(
         revalidateExplicitUserRequest?: Parameters<typeof registerSessionUserMessageSendHandler>[1]['revalidateExplicitUserRequest'];
         waitForSessionRuntimeControls?: (signal?: AbortSignal) => Promise<boolean>;
         accessPolicy?: FilesystemAccessPolicy;
+        readKnownProjectRoots?: (context?: import('@/api/rpc/types').RpcHandlerContext) => readonly string[];
         filesystemEffectAdmission?: FilesystemEffectAdmission;
         readSessionAttachmentNativeRuntime?: () => SessionAttachmentNativeRuntime | null | undefined;
         executionBudgetRegistry?: ExecutionBudgetRegistry;
@@ -299,7 +300,10 @@ export function registerSessionHandlers(
     registerWorkspaceFileListHandler(createFilesystemEffectRpcRegistrar(rpcHandlerManager, filesystemEffectAdmission,
         failure => ({ ok: false, errorCode: failure.errorCode, details: failure.details })), workingDirectory, { accessPolicy });
     registerWorkspaceFileSearchHandler(createFilesystemEffectRpcRegistrar(rpcHandlerManager, filesystemEffectAdmission,
-        failure => ({ ok: false, code: failure.errorCode, message: failure.error, details: failure.details })), workingDirectory, { accessPolicy });
+        failure => ({ ok: false, code: failure.errorCode, message: failure.error, details: failure.details })), workingDirectory, {
+        accessPolicy,
+        ...(opts?.readKnownProjectRoots ? { readKnownProjectRoots: opts.readKnownProjectRoots } : {}),
+    });
     registerWorkspaceFileReplaceHandlers(createFilesystemEffectRpcRegistrar(rpcHandlerManager, filesystemEffectAdmission,
         failure => ({ ok: false, code: failure.errorCode, details: failure.details })), workingDirectory, { accessPolicy,
         actionExecutor: opts?.workspaceFileReplaceActionExecutor,
