@@ -401,6 +401,8 @@ describe('ApiMachineClient Account changes fallbacks', () => {
         };
         try {
             expect(await client.resolveAuthenticatedAccountId()).toBeNull();
+            const boundary = (client as unknown as { machineRpcAdmissionBoundary: { resolveCustodianAccountId(signal?: AbortSignal): Promise<string | null> } }).machineRpcAdmissionBoundary;
+            expect(await boundary.resolveCustodianAccountId()).toBe('managed-custodian');
             expect(requests).toEqual([]);
             for (const reason of ['connect', 'reconnect', 'live'] as const) {
                 feed.startChangesSyncWithRetry({ reason });

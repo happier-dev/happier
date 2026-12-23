@@ -866,7 +866,14 @@ export function createDaemonMachineBootstrapRuntime(
               machineAdmissionTransport: async () => { throw new Error('restricted_run_session_admission_unavailable'); },
               machineActionDirectTargetTransport: {
                 machineId: runtimeMachineId,
-                invoke: (method, request, options) => automationApiMachine.invokeLocalMachineAction(method, request, options),
+                invoke: (method, request, options) => {
+                  const restrictedAdmission = { actorAccountId: automationAccountId, custodianAccountId: automationAccountId, machineId: runtimeMachineId, installationId: installation.installationId, role: 'manage' as const };
+                  return automationApiMachine.invokeLocalMachineAction(method, request, {
+                    ...options,
+                    rpcContext: options?.rpcContext ?? { machineAdmission: restrictedAdmission, callerAuthority: 'account_automation' as const, verifyMachineAdmissionCurrent: async () => await canStart() },
+                    admissionResult: options?.admissionResult ?? { ok: true, admittedHostWorkflowRequester: restrictedAdmission },
+                  });
+                },
               },
             });
             return await coordinate(claim);

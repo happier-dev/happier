@@ -2050,7 +2050,7 @@ export class ApiMachineClient {
                 }, input);
             },
             resolveHomeServerIdentityId: async signal => (await resolveCurrentMachineExecutionOriginContext(signal))?.serverIdentityId ?? null,
-            resolveCustodianAccountId: (signal) => runWithServerHttpBaseUrl(readMachineRuntimeServerHttpBaseUrl(), () => this.getAccountId(signal)),
+            resolveCustodianAccountId: async (signal) => (await runWithServerHttpBaseUrl(readMachineRuntimeServerHttpBaseUrl(), () => this.getAccountId(signal))) ?? (readRestrictedMachineCredentialScope(this.token) !== undefined ? readAccountIdFromToken(this.token) : null),
             resolveInstallationId: () => readInstallationIdentityIfExistsSync()?.installationId ?? null,
             verifyMachineAdmission: async ({ context, method, signal, custodySubjectAccountId, workspaceSyncSourceRouting, workspaceSyncSourceExecution, workspaceSyncTargetRouting, workspaceSyncSourceWriterTargetRouting, workspaceSyncSeedRouting, callerInputAuthorization, onFailure }) => {
                 const installation = readInstallationIdentityIfExistsSync();
