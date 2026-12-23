@@ -63,6 +63,14 @@ const commands = listCompiledActionCliCommands();
 // The private Inbox read is admitted only for the host's own captured Account.
 const contextFor = (id: ActionId) => id === 'inbox.get' ? { ...context, runtimeAccountId: scope.accountId } : context;
 
+it('describes the options of every Action the CLI offers', () => {
+  const failures = listActionSpecsForSurface('cli').flatMap(({ id }) => {
+    try { compileActionCliFields(getActionSpec(id)); return []; }
+    catch (error) { return [`${id}: ${error instanceof Error ? error.message : String(error)}`]; }
+  });
+  expect(failures).toEqual([]);
+});
+
 describe('mounted Action CLI parity', () => {
   it('exposes column read/select through canonical CLI declarations', () => {
     for (const id of ['shell.column.get', 'shell.column.set'] as const) {
