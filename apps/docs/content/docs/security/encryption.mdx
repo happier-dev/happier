@@ -169,6 +169,12 @@ no one on your account made the change, don't continue. On a computer, run
 `happier auth keep-encryption-keys`, or sign in again without the key. This is the
 current 0.3 development flow.
 
+If your Account was never encrypted, the app can ask this once on each device after
+the upgrade from 0.2, because 0.2 kept a key there anyway. The question is **This
+account isn’t encrypted on this Home**. If that's what you expect, choose **Keep keys
+and continue**. Computers you used with 0.2 take this over without a question. If you
+turned encryption on while a computer was off, pair that computer again.
+
 In 0.3 development, the Machines list and the affected Machine’s Overview show
 when its running daemon needs that confirmation, including with Monitoring Off.
 Run the command on the affected Machine and reconnect the daemon. If someone

@@ -677,8 +677,18 @@ Custody becomes historical only through this device:
   keys and marks them historical; a retained-key plain→E2EE re-enable marks them
   active again;
 - another app device shows **Switched to unencrypted on another device** in
-  Account encryption settings with one action, **Keep keys and continue**. It is a
+  Account encryption settings with one action, **Keep keys and continue**. If the
+  app can't open the Home for this reason, it shows **This account isn’t encrypted on
+  this Home** with the same action. It asks once per device. This includes an Account
+  that never had encryption in 0.2, because 0.2 kept a key in the app for it. It is a
   local human decision, deliberately not an Agent-invocable Action;
+- a computer that comes from 0.2 decides it when it reads its key file. If the file
+  states no custody and 0.2's own settings cache for the same Account and Home was
+  plain, the key becomes historical (`readReleasedPlainAccountSettings`). The next
+  write of the key file removes that cache, so later credentials state their own
+  custody. Two limits: a computer that was off while encryption was turned on under
+  0.2 needs to be paired once more, and the computer believed the Home's mode in 0.2,
+  so this carries that belief over once;
 - `happier auth keep-encryption-keys` asks one y/N after confirming the Home reports
   plain. A running daemon re-reads custody on its next fresh read and re-admits at
   its next reconnect or restart. A CLI keyless sign-in to the same Account keeps
