@@ -134,6 +134,8 @@ async function seedActivatingCanonicalHome(params: Readonly<{ validReadiness: bo
     [layout.publicFilesDir, join(stage, 'files/public')],
     [layout.privateFilesDir, join(stage, 'files/private')],
     [layout.masterSecretPath, join(stage, 'secrets/handy-master-secret.txt')],
+    [layout.storageKeyringPath, join(stage, 'secrets/server-storage-keyring.json')],
+    [layout.authKeyringPath, join(stage, 'secrets/server-auth-keyring.json')],
     [layout.derivedDataDir, join(stage, 'derived')],
   ].map(([target, source], index) => ({
     target,

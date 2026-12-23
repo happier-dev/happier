@@ -15,7 +15,7 @@ import './relay';
 
 // Local-install cases substitute the relay host engine with one that reports a running relay at `relayUrl`;
 // every other case runs the real engine.
-const relayHostEngineFake = vi.hoisted(() => ({ relayUrl: null as string | null }));
+const relayHostEngineFake = vi.hoisted(() => ({ relayUrl: null as string | null, installFailure: null as Error | null }));
 vi.mock('@happier-dev/cli-common/relayHost', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@happier-dev/cli-common/relayHost')>();
     return {
@@ -31,7 +31,10 @@ vi.mock('@happier-dev/cli-common/relayHost', async (importOriginal) => {
                     baseUrl: relayUrl,
                     healthy: true,
                 }),
-                installOrUpdate: async () => ({ relayUrl, mode: 'user' }),
+                installOrUpdate: async () => {
+                    if (relayHostEngineFake.installFailure) throw relayHostEngineFake.installFailure;
+                    return { relayUrl, mode: 'user' };
+                },
                 control: async () => undefined,
             } as unknown as ReturnType<typeof actual.createRelayHostEngine>;
         },
@@ -663,6 +666,33 @@ describe('happier relay --json', () => {
         } finally {
             output.restore();
             process.exitCode = prevExitCode;
+        }
+    });
+
+    it('passes the own code and cause of a stopped Home update on to the caller', async () => {
+        const payloadRoot = await createTempDir('happier-relay-stopped-update-');
+        const message = 'The Home update did not finish: relay database migration failed: startup timeout. Your data was kept.';
+        const output = captureConsoleLogAndMuteStdout();
+        const prevExitCode = process.exitCode;
+        process.exitCode = undefined;
+        relayHostEngineFake.relayUrl = 'http://127.0.0.1:43117';
+        relayHostEngineFake.installFailure = Object.assign(new Error(message), { code: 'personal_home_update_retry_required' });
+        try {
+            const serverBinary = join(payloadRoot, 'happier-server');
+            writeFileSync(serverBinary, '', { mode: 0o755 });
+            const args = ['relay', 'host', 'install', '--server-binary', serverBinary, '--json'];
+            await commandRegistry.relay({ args, rawArgv: ['node', 'happier', ...args], terminalRuntime: null });
+
+            expect(JSON.parse(output.logs.join('\n').trim())).toMatchObject({
+                ok: false, kind: 'relay_host', error: { code: 'personal_home_update_retry_required', message },
+            });
+            expect(process.exitCode).toBe(1);
+        } finally {
+            relayHostEngineFake.relayUrl = null;
+            relayHostEngineFake.installFailure = null;
+            output.restore();
+            process.exitCode = prevExitCode;
+            await removeTempDir(payloadRoot);
         }
     });
 

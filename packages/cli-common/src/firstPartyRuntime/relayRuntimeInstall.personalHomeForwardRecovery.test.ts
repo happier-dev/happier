@@ -126,7 +126,11 @@ describe('Personal Home exact candidate forward recovery through the installer',
         return;
       }
       if (wrongIdentity) {
-        await expect(invoke()).rejects.toMatchObject({ code: 'personal_home_update_retry_required', recoveryAction: 'retry_exact_candidate' });
+        await expect(invoke()).rejects.toMatchObject({
+          code: 'personal_home_update_retry_required', recoveryAction: 'retry_exact_candidate',
+          // The attempt's own cause reaches the person, not only the code.
+          message: expect.stringContaining('The Home update did not finish: '),
+        });
         expect(await readPersonalHomeUpdateRecoveryRecord(layout)).toMatchObject({ phase: 'prepared' });
         expect(await readFile(restorePath, 'utf8')).toBe('old snapshot must never replace acknowledged writes');
         wrongIdentity = false;

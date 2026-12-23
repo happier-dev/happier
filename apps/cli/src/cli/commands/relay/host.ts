@@ -700,6 +700,7 @@ export async function runRelayHostSubcommand(
       ...(selfHostRelayBinaryOverride ? { selfHostRelayBinaryOverride } : {}),
     };
     const steps = createStepPrinter({ enabled: !json });
+    const activeProfileBeforeInstall = await getActiveServerProfile().catch(() => null);
     const result = ssh
       ? (async () => {
           const [{ installRemoteFirstPartyComponent }, runner] = await Promise.all([
@@ -818,7 +819,6 @@ export async function runRelayHostSubcommand(
           }
         })();
 
-    const activeProfileBeforeInstall = await getActiveServerProfile().catch(() => null);
     const payload: RelayHostInstallJson = await result;
 
     if (!json) {

@@ -108,6 +108,11 @@ export type RelayRuntimeInstallRollbackFailure = Readonly<{
     error: unknown;
 }>;
 
+function readInstallFailureCause(error: unknown): string {
+    const message = (error instanceof Error ? error.message : String(error ?? '')).trim();
+    return message.replace(/^\[relay-runtime\]\s*/u, '').replace(/[.\s]+$/u, '') || 'unknown error';
+}
+
 export class RelayRuntimeInstallRollbackIncompleteError extends Error {
     readonly code = 'RELAY_RUNTIME_INSTALL_ROLLBACK_INCOMPLETE' as const;
 
@@ -120,7 +125,13 @@ export class RelayRuntimeInstallRollbackIncompleteError extends Error {
             personalHomeRestoreRollbackPaths?: readonly string[];
         }>,
     ) {
-        super('[relay-runtime] candidate activation failed and rollback could not be completed; recovery artifacts were preserved', {
+        super([
+            `The update stopped: ${readInstallFailureCause(originalError)}.`,
+            ...(rollbackFailures.length > 0
+                ? [`The previous version could not be put back: ${rollbackFailures.map((failure) => readInstallFailureCause(failure.error)).join('; ')}.`]
+                : []),
+            'Recovery files were kept.',
+        ].join(' '), {
             cause: new AggregateError(
                 [originalError, ...rollbackFailures.map((failure) => failure.error)],
                 'Relay runtime install and rollback failures',
@@ -1065,6 +1076,19 @@ export class PersonalHomeUpdateRecoveryRequiredError extends Error {
     }
 }
 
+/** The interrupted update keeps its data and its own cause, whichever attempt reports it. */
+function createInterruptedUpdateError(
+    recoveryAction: PersonalHomeUpdateRecoveryRequiredError['recoveryAction'],
+    cause: unknown,
+    stopFailure?: unknown,
+): PersonalHomeUpdateRecoveryRequiredError {
+    return new PersonalHomeUpdateRecoveryRequiredError(recoveryAction, [
+        `The Home update did not finish: ${readInstallFailureCause(cause)}.`,
+        ...(stopFailure === undefined ? [] : [`The Home could not be stopped: ${readInstallFailureCause(stopFailure)}.`]),
+        'Your data was kept. Run Install or update again to finish it.',
+    ].join(' '), { cause });
+}
+
 async function runInstalledRelayRuntimeMigrations(params: Readonly<{
     serverBinaryPath: string;
     installRoot: string;
@@ -1217,8 +1241,7 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
             return { baseUrl: priorBaseUrl, version: typeof priorState?.version === 'string' ? priorState.version : null };
         } catch (error) {
             await quarantine().catch(() => undefined);
-            throw new PersonalHomeUpdateRecoveryRequiredError('retry_prior_runtime',
-                '[relay-runtime] interrupted Personal Home update has no completed candidate selection; retry recovery of the prior runtime', { cause: error });
+            throw createInterruptedUpdateError('retry_prior_runtime', error);
         }
     }
     const result = { baseUrl: candidate.state.purpose.canonicalServerUrl, version: candidate.state.version };
@@ -1286,9 +1309,8 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
         await writeJsonFile(join(params.installRoot, 'self-host-state.json'), { ...candidate.state, baseUrl: result.baseUrl });
         await writePersonalHomeUpdateRecoveryRecord(params.layout, { ...activated, phase: 'committed' });
     } catch (error) {
-        await quarantine();
-        throw new PersonalHomeUpdateRecoveryRequiredError('retry_exact_candidate',
-            '[relay-runtime] the selected Personal Home update remains quarantined; retry Install/update to finish this exact candidate without restoring older data', { cause: error });
+        const stopFailure = await quarantine().then(() => undefined, (failure: unknown) => failure);
+        throw createInterruptedUpdateError('retry_exact_candidate', error, stopFailure);
     }
     await cleanup();
     return result;
@@ -1955,7 +1977,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
                 fetchJson: async ({ url, timeoutMs }) => await fetchJson({ url, timeoutMs }),
             });
             if (!result.reachable) {
-                throw new Error(`[relay-runtime] relay runtime did not become healthy (${result.url})`);
+                throw new Error(`[relay-runtime] relay runtime did not become healthy (${result.url}); its log is ${stderrPath}`);
             }
             const startupReceipt = await waitForRelayRuntimeStartupReceipt({
                 path: startupReceiptPath,
@@ -2060,7 +2082,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
 
         if (candidateMayHaveAcceptedWrites || candidateActivationAmbiguous) {
             preserveRecoveryArtifacts = true;
-            throw error;
+            throw createInterruptedUpdateError('retry_exact_candidate', error, rollbackFailures[0]?.error);
         }
 
         if (rollbackCanProceed && candidateEnv) {

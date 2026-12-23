@@ -244,10 +244,10 @@ const PERSONAL_HOME_DOMAIN_ERROR_CODES: ReadonlySet<string> = new Set([
   'invalid_archive',
   'hash_mismatch',
   'unsupported_archive',
-  'personal_home_update_candidate_selection_required',
   'personal_home_update_retry_required',
   'personal_home_artifact_update_required',
   'claim_owner_failed',
+  'RELAY_RUNTIME_INSTALL_ROLLBACK_INCOMPLETE',
 ]);
 
 function translatePersonalHomeDomainError(error: unknown): never {
