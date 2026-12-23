@@ -8932,7 +8932,7 @@ localTailscale: {
     permissionDenied: "権限がありません",
     clientRequired: 'サインイン済みのデバイスでこのアクションを開いてから、もう一度お試しください。',
     apiTokenEncryptedContentRefusal: "このAPIトークンでは暗号化されたコンテンツを読めないため、サインイン済みのHappierアプリで開いてください。",
-    pqAccountForeignMachine: "このマシンは別の人のもので、このアカウントの耐量子暗号化データを開けません。自分のマシンで開始してください。",
+    pqAccountForeignMachine: "このマシンは別の人のもので、このアカウントの暗号化データを読めません。自分のマシンで開始してください。",
     machineKeyPending: "このマシンにはまだあなたのアカウントの鍵がありません。アカウントが元の暗号化キーのままの場合は、復旧キーでサインインした場所で Happier を開くか、復旧キーで再度サインインしてアップグレードしてください。その後、マシン所有者の Happier が次にオンラインになったときに鍵を届けます。それから再度開始してください。",
     sessionOnOthersMachineUnavailable: "ほかの人のコンピューターではまだ利用できません",
     stoppedSessionOnOthersMachine: "このセッションは、あなたのサインイン情報なしでほかの人のコンピューター上で動作しています。停止している場合は、新しいセッションを開始して続けてください。",

@@ -7365,7 +7365,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         permissionDenied: '權限被拒絕',
         clientRequired: '請在已登入的裝置上開啟此操作，然後重試。',
         apiTokenEncryptedContentRefusal: "此 API 權杖無法讀取加密內容，請在已登入的 Happier 應用程式中開啟。",
-        pqAccountForeignMachine: "這台機器屬於其他人，無法開啟此帳戶使用後量子加密的資料。請在你自己的機器上啟動。",
+        pqAccountForeignMachine: "這台機器屬於其他人，無法讀取此帳戶的加密資料。請在你自己的機器上啟動。",
         machineKeyPending: "這台機器還沒有你帳戶的金鑰。如果你的帳戶仍在使用原本的加密金鑰，請在你用復原金鑰登入的地方開啟 Happier，或用復原金鑰重新登入，以完成升級。之後，機器擁有者的 Happier 會在下次上線時把金鑰交給你。然後再重新啟動。",
         sessionOnOthersMachineUnavailable: "暫時無法在他人的電腦上使用",
         stoppedSessionOnOthersMachine: "此工作階段在他人的電腦上執行，沒有使用你的登入資訊。如果它已停止，請開始新的工作階段以繼續。",

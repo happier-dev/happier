@@ -8340,7 +8340,7 @@ export const zhHans: TranslationStructure = {
     permissionDenied: "权限被拒绝",
     clientRequired: '请在已登录的设备上打开此操作，然后重试。',
     apiTokenEncryptedContentRefusal: "此 API 令牌无法读取加密内容，请在已登录的 Happier 应用中打开。",
-    pqAccountForeignMachine: "这台机器属于其他人，无法打开此账户使用后量子加密的数据。请在你自己的机器上启动。",
+    pqAccountForeignMachine: "这台机器属于其他人，无法读取此账户的加密数据。请在你自己的机器上启动。",
     machineKeyPending: "这台机器还没有你账户的密钥。如果你的账户仍在使用原来的加密密钥，请在你用恢复密钥登录的地方打开 Happier，或用恢复密钥重新登录，以完成升级。之后，机器所有者的 Happier 会在下次在线时把密钥交给你。然后再重新启动。",
     sessionOnOthersMachineUnavailable: "暂时无法在他人的电脑上使用",
     stoppedSessionOnOthersMachine: "此会话在他人的电脑上运行，没有使用你的登录信息。如果它已停止，请开始新会话以继续。",
