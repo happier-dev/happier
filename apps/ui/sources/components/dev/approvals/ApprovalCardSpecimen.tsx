@@ -36,7 +36,8 @@ const noop = () => {};
 
 export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device',
   'workflowReason', 'workflowReasonChannel', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonTrigger', 'workflowReasonViewer',
-  'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent', 'projectProfileClear', 'projectProfileClearSettled'] as const;
+  'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent', 'projectProfileClear', 'projectProfileClearSettled',
+  'projectDefaultsCleared', 'projectDefaultsClearedSettled', 'projectProfileLeftOut', 'projectProfileLeftOutSettled', 'projectRename', 'projectRenameReset'] as const;
 export type ApprovalCardScene = (typeof APPROVAL_CARD_SCENES)[number];
 
 const SCRIPT_MACHINE = createMachineFixture({ id: '67cffe92-bd4e-4b28-8512-706b1cc4ab77',
@@ -47,6 +48,12 @@ const PAGE = 'https://en.wikipedia.org/wiki/Price_point';
 /** The Project whose approval profile the `projectProfileClear` scenes clear, named as the person labelled it. */
 const PROFILE_PROJECT_KEY = 'dev-approval-card-field-guide';
 const PROFILE_PROJECT_LABEL = 'Field guide site';
+/** The Session defaults each Project scene's request sends; they replace what the Project had. */
+const PROJECT_DEFAULTS_SCENES: Readonly<Partial<Record<ApprovalCardScene, Readonly<Record<string, unknown>> | null>>> = {
+  projectProfileClear: { approvalProfileId: null }, projectProfileClearSettled: { approvalProfileId: null },
+  projectDefaultsCleared: null, projectDefaultsClearedSettled: null,
+  projectProfileLeftOut: { preferredLocalCheckout: 'own_worktree' }, projectProfileLeftOutSettled: { preferredLocalCheckout: 'own_worktree' },
+};
 
 /** Where a waiting request's approval profile came from; by default, from a pull request comment that started its Run. */
 const REASON_SOURCES: Readonly<Partial<Record<ApprovalCardScene, string>>> = {
@@ -93,16 +100,26 @@ function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'de
     createdBy: { surface: 'agent' as const, sessionId: SESSION_ID },
   };
   // An Agent asks to clear its Project's approval profile (VC p73), waiting and then approved and done.
-  if (scene === 'projectProfileClear' || scene === 'projectProfileClearSettled') {
+  // The same defaults replaced whole: all cleared (`projectDefaultsCleared`), or one checkout choice that leaves the profile out.
+  const projectDefaults = PROJECT_DEFAULTS_SCENES[scene];
+  if (projectDefaults !== undefined) {
     const actionId = 'projects.organization.update';
     const actionArgs = { projectRef: { serverId: scope.serverId, projectKey: PROFILE_PROJECT_KEY }, expectedRevision: 'absent',
-      sessionDefaults: { expectedRevision: 2, defaults: { approvalProfileId: null } } };
+      sessionDefaults: { expectedRevision: 2, defaults: projectDefaults } };
     const request = { ...base, actionId, actionArgs, summary: buildApprovalPreviewSummary(getActionSpec(actionId), actionArgs),
       executionOriginV1: origin(actionId) };
-    return (scene === 'projectProfileClear' ? { ...request, status: 'open' } : { ...request, status: 'executed', updatedAtMs: 4,
+    return (!scene.endsWith('Settled') ? { ...request, status: 'open' } : { ...request, status: 'executed', updatedAtMs: 4,
       decision: { kind: 'approve', decidedAtMs: 2 },
-      execution: { executedAtMs: 3, ok: true, result: { ok: true, sessionDefaults: { revision: 3, defaults: { approvalProfileId: null } } } },
+      execution: { executedAtMs: 3, ok: true, result: { ok: true, sessionDefaults: { revision: 3, defaults: projectDefaults } } },
     }) as ApprovalRequest;
+  }
+  // An Agent asks to rename the Project, or to give it back its default name.
+  if (scene === 'projectRename' || scene === 'projectRenameReset') {
+    const actionId = 'projects.organization.update';
+    const actionArgs = { projectRef: { serverId: scope.serverId, projectKey: PROFILE_PROJECT_KEY }, expectedRevision: 1,
+      label: scene === 'projectRename' ? 'Field guide docs' : null };
+    return { ...base, actionId, actionArgs, summary: buildApprovalPreviewSummary(getActionSpec(actionId), actionArgs),
+      executionOriginV1: origin(actionId), status: 'open' } as ApprovalRequest;
   }
   const reasonSource = REASON_SOURCES[scene];
   if (reasonSource !== undefined) {
@@ -320,7 +337,7 @@ export function ApprovalCardSpecimen(
   }, [props.scene, scope]);
   React.useEffect(() => {
     // The Project reads by the label the person gave it, beside the Account's own Projects.
-    if (!props.scene.startsWith('projectProfileClear') || !scope) return;
+    if (!props.scene.startsWith('project') || props.scene === 'projectCommand' || !scope) return;
     const current = readCurrentProjectAccountRows(storage.getState());
     const organization = { key: { kind: 'project-organization' as const, serverId: scope.serverId, projectKey: PROFILE_PROJECT_KEY },
       revision: 1, value: { label: PROFILE_PROJECT_LABEL } };
@@ -353,7 +370,7 @@ export function ApprovalCardSpecimen(
     <View style={styles.page} testID="dev-approval-card">
       <View style={styles.tray}>
         <SessionTranscriptSourceProvider source={source}>
-          {props.scene === 'delivery' || props.scene === 'projectProfileClearSettled' ? (
+          {props.scene === 'delivery' || (props.scene.startsWith('project') && props.scene.endsWith('Settled')) ? (
             // Settled requests live at their call in the transcript, not in the tray: the row's own inline card.
             <View style={styles.transcriptCards}>
               {requests.map((request) => (
