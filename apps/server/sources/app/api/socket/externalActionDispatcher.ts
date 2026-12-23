@@ -65,7 +65,7 @@ import { usesManagedControllerExternalActionCodecV1 } from '@happier-dev/protoco
 import { areAccountScopedWritesAllowedForFence, readAccountScopedWritesRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { acquireAccountSessionOwnerMetadataFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { isExternalActionInvocationTransportFrameV2, usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { isExternalActionInvocationTransportFrameV2, isExternalActionResponseInRequestFrameV2, usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { inTx } from '@/storage/inTx';
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { ExternalActionSubmittedUnknownCauseV1Schema, type ExternalActionSubmittedUnknownCauseV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -193,7 +193,6 @@ type DispatchPhase =
     | 'machine_resolution'
     | 'execution_authorization'
     | 'account_transport_admission'
-    | 'account_transport_response_admission'
     | 'managed_refusal_settlement'
     | 'daemon_cancel'
     | 'daemon_forward';
@@ -1300,14 +1299,10 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 } });
         }
         const response = result?.kind === 'response' ? result.prepared.response : undefined;
-        if (accountTransportOwner !== null && response?.v === 2) {
-            const admission = await runDispatchPhase('account_transport_response_admission', machineId,
-                () => isAccountActionTransportCiphertextAllowed(accountTransportOwner, currentAuthorization, response.payload.c), response.requestId);
-            if (admission.kind === 'failed') emitDispatchPhaseWitness(admission, machineId, { refusalBranch: 'phase_exception',
-                requestId: response.requestId });
-            if (admission.kind === 'failed' || !admission.value) {
-                return { kind: 'submitted_unknown', cause: { reason: 'daemon_response_invalid' } };
-            }
+        // The request was admitted under the Account's write rule; its reply belongs to it and is not decided again.
+        if (accountTransportOwner !== null && request.envelope.v === 2 && response?.v === 2
+            && !isExternalActionResponseInRequestFrameV2(request.envelope.payload.c, response.payload.c)) {
+            return { kind: 'submitted_unknown', cause: { reason: 'daemon_response_invalid' } };
         }
         return result
             ? result

@@ -331,6 +331,12 @@ export function sameRequesterAccountEncryptionCurrentness(a: AccountEncryptionId
     return sameAccountEncryptionIdentity(a, b);
 }
 
+/** The Account began to write in its current format. The person, the mode and every key are the same. */
+export function onlySwitchedWriteRule(previous: AccountEncryptionIdentity, next: AccountEncryptionIdentity): boolean {
+    return (previous.accountScopedWriteV2At ?? null) === null && (next.accountScopedWriteV2At ?? null) !== null
+        && sameAccountEncryptionIdentity({ ...previous, accountScopedWriteV2At: next.accountScopedWriteV2At }, next);
+}
+
 type RequesterCurrentnessReadScope = Readonly<{
     accountId?: string; token: string; serverBaseUrl?: string; signal?: AbortSignal;
     authorizationHeaders?: Readonly<Record<string, string>>;

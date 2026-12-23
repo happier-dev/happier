@@ -1219,6 +1219,34 @@ describe("createExternalActionDaemonDispatcher", () => {
         });
     });
 
+    it.each([
+        ['the frame of its request', null, true],
+        ['another frame than its request', new Date(), false],
+    ] as const)('delivers a reply that was on its way when the Account switched its write rule, in %s', async (_label, replyRule, delivered) => {
+        const binding = { serverIdentityId: 'srv_server-1', accountId: 'account-1', credentialId: '00000000-0000-4000-8000-000000000001',
+            actionId: 'action.spec.get', requestId: 'reply-over-switch', target: { kind: 'machine' as const, machineId: 'machine-1' } };
+        const seal = (accountScopedWriteV2At: number | null) => sealExternalActionRequestV2({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }), binding, input: { actionId: 'session.message.send' },
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: protectedRandomBytes,
+            material: { ...protectedMaterial, contentRoot: new Uint8Array(32).fill(3) } });
+        const envelope = seal(null);
+        const prepared = prepareExternalActionResponseV2({ binding, request: replyRule ? seal(replyRule.getTime()) : envelope, executedMachineId: 'machine-1',
+            execution: { ok: true, result: {} }, material: { ...protectedMaterial, contentRoot: new Uint8Array(32).fill(3) }, randomBytes: protectedRandomBytes });
+        // The computer confirms its key while it works on the request.
+        const forwardRpc = vi.fn<ExternalActionForwardRpcCall>(async () => {
+            await db.account.update({ where: { id: principal.accountId }, data: { accountScopedWriteV2At: new Date() } });
+            return { ok: true, result: createExternalActionDaemonDispatchResponse(prepared) };
+        });
+        const dispatch = createExternalActionDaemonDispatcher({ io: {} as never, forwardRpc, resolveMachine: async () => 'available' });
+        try {
+            await expect(dispatch({ actionId: 'action.spec.get', envelope, principal })).resolves.toEqual(delivered
+                ? { kind: 'response', prepared } : { kind: 'submitted_unknown', cause: { reason: 'daemon_response_invalid' } });
+            // A new request in the older frame is still refused.
+            await expect(dispatch({ actionId: 'action.spec.get', envelope, principal })).resolves.toMatchObject({ kind: 'invalid_request' });
+            expect(forwardRpc).toHaveBeenCalledOnce();
+        } finally { await db.account.update({ where: { id: principal.accountId }, data: { accountScopedWriteV2At: null } }); }
+    });
+
     it("preserves post-submission response loss as transport ambiguity", async () => {
         const envelope = {
             v: 2 as const,

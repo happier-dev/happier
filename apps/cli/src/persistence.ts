@@ -1057,9 +1057,14 @@ export function isMachineCliSignIn(credentials: StoredCredentials | null | undef
   return signIn?.provenance.kind === 'terminal' || signIn?.provenance.kind === 'account' && !signIn.legacy;
 }
 
+/** A paired sign-in from 0.2: it holds the older content key, never the Account key. */
+export function startedWithoutAccountKey(started: StoredCredentials | undefined): boolean {
+  return started?.encryption?.type === 'dataKey' && !started.encryption.contentRoot;
+}
+
 /** This computer saved the Account key after the daemon read its sign-in. Only a fresh daemon uses it everywhere. */
 export function receivedAccountKeyAfterStart(started: StoredCredentials | undefined, stored: StoredCredentials): boolean {
-  return started?.encryption?.type === 'dataKey' && !started.encryption.contentRoot
+  return startedWithoutAccountKey(started)
     && stored.encryption?.type === 'dataKey' && stored.encryption.contentRoot !== undefined;
 }
 

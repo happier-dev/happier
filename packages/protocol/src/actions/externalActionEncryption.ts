@@ -165,6 +165,11 @@ export function isExternalActionInvocationTransportFrameV2(
     && readAccountScopedCiphertextKindByte(ciphertext, 'canonical') === getAccountScopedBlobKindByte(kind);
 }
 
+/** A reply keeps the frame of its request, also when the Account switches its write rule in between. */
+export function isExternalActionResponseInRequestFrameV2(requestCiphertext: string, responseCiphertext: string): boolean {
+  return isExternalActionInvocationTransportFrameV2(responseCiphertext, frameOf(requestCiphertext));
+}
+
 /** After a successful request open, check that its authenticated frame can also carry a reply. */
 export function assertExternalActionResponseSealMaterialV2(request: ExternalActionRequestEnvelopeV2, material: Material): void {
   if (frameOf(request.payload.c) === 'predecessor') assertAccountScopedLegacyWriteMaterial(material);

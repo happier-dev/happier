@@ -14,7 +14,12 @@ import { readProcessIdentityByPid } from '../processIdentity';
 import { hashProcessCommand } from '../sessionRegistry';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null,
-  onProcessRead: null as ((pid: number) => void) | null }));
+  onProcessRead: null as ((pid: number) => void) | null, processLaunches: 0 }));
+// Launching a Session process is an OS boundary: it is counted, never done.
+vi.mock('@/daemon/platform/linux/linuxProcessLaunchScope', async original => ({
+  ...await original<typeof import('@/daemon/platform/linux/linuxProcessLaunchScope')>(),
+  buildSystemdScopedHappyCliLaunchSpec: async () => {  boundary.processLaunches += 1; throw new Error('no Session process in this test'); },
+}));
 // The listener is an OS boundary. Home is HTTP; admission, Resume and Pending activation stay real.
 vi.mock('@/daemon/controlServer', async original => ({
   ...await original<typeof import('@/daemon/controlServer')>(),
@@ -32,19 +37,20 @@ vi.mock('@/daemon/processIdentity', async original => {
     return identity;
   } };
 });
-afterEach(() => { vi.restoreAllMocks(); boundary.control = null; boundary.onProcessRead = null; });
+afterEach(() => { vi.restoreAllMocks(); boundary.control = null; boundary.onProcessRead = null; boundary.processLaunches = 0; });
 
 const localId = 'message-during-replacement';
 
 /** The old daemon with its Home. `replacement` is the plugin handoff that every self-restart begins with. */
-async function createReplacedDaemon() {
+async function createReplacedDaemon(processEnv?: NodeJS.ProcessEnv) {
   const origin = { serverIdentityId: 'srv_daemon_replacement', machineId: 'machine' };
   const replacement = { begun: false };
+  const accountKey = { missing: false, received: false };
   const drain = createDaemonAdmissionDrain({ isPluginHandoffQuiescing: () => replacement.begun });
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'claude', true, undefined, undefined, {
     ordinaryAccountSession: true, externalActionAccountId: 'requester', homeServerIdentityId: origin.serverIdentityId,
     resolveCurrentMachineExecutionOriginContext: async () => origin,
-    admissionDrain: drain, isShuttingDown: drain.isQuiescing,
+    ...(processEnv ? { processEnv } : {}), admissionDrain: drain, isShuttingDown: drain.isQuiescing, isWaitingForAccountKey: async () => accountKey.missing, isAccountKeyReceived: () => accountKey.received,
   });
   const credentials = await readStoredCredentialsForServerId('session-home');
   if (!credentials) throw new Error('Missing fixture credentials');
@@ -86,7 +92,7 @@ async function createReplacedDaemon() {
     expect(launch).toHaveBeenCalledOnce();
     expect(home, 'one message, never blocked or taken back').toEqual({ accepted: [localId], settled: [] });
   };
-  return { h, drain, replacement, credentials, home, accept, activation, connectNewDaemon };
+  return { h, drain, replacement, accountKey, raw, credentials, home, accept, activation, connectNewDaemon };
 }
 
 it('delivers a message sent while the daemon is being replaced once, through the new daemon', async () => {
@@ -122,4 +128,69 @@ it('leaves a waiting message to the new daemon when the old one may no longer as
   await expect(activatePendingInactiveSession({ ...activation, spawnSessionForInternalResume: h.daemon.spawnSessionForInternalResume }))
     .resolves.toEqual({ status: 'not-needed', reason: 'spawn-retryable' });
   await connectNewDaemon();
+});
+
+it.each([
+  { case: 'the Account key is on its way', missing: true, requester: undefined, waits: true },
+  { case: 'this daemon has the key', missing: false, requester: undefined, waits: false },
+  { case: 'the work belongs to another person', missing: true, requester: 'somebody-else', waits: false },
+])('a Session start that can\'t open its launch profile waits only for the Account\'s own key: $case', async ({ missing, requester, waits }) => {
+  const { h, accountKey, credentials, home, raw, connectNewDaemon } = await createReplacedDaemon();
+  h.trackedSessionsByKey.clear();
+  accountKey.missing = missing;
+  raw.metadata = JSON.stringify({ ...JSON.parse(String(raw.metadata)), profileId: 'profile-only-the-key-opens' });
+  const sent = await sendSessionMessage({ credentials, idOrPrefix: h.sessionId, message: 'continue', localId, wait: false, timeoutMs: 60_000,
+    spawnSession: options => h.daemon.spawnSession({ ...options, ...(requester
+      ? { requesterWorkAttributionV1: { ...h.tracked.spawnOptions?.requesterWorkAttributionV1, accountId: requester } as never } : {}) }) });
+  expect(sent.ok, JSON.stringify(sent)).toBe(waits);
+  if (waits) {
+    expect(home.settled).toEqual([]);
+    await connectNewDaemon();
+  } else {
+    expect(sent, 'a real failure is told at once').not.toMatchObject({ code: 'daemon_draining' });
+    if (!requester) expect(home.settled).toHaveLength(1);
+  }
+});
+
+it('handles a Session without a launch profile the same with and without the Account key', async () => {
+  const { h, accountKey } = await createReplacedDaemon();
+  h.trackedSessionsByKey.clear();
+  const start = () => h.daemon.spawnSession({ existingSessionId: h.sessionId, directory: h.cwd, agentTarget: h.tracked.spawnOptions!.agentTarget! });
+  const withKey = await start();
+  accountKey.missing = true;
+  // The start runs up to the Agent's own program, which this fixture does not have.
+  expect(withKey).toMatchObject({ errorCode: 'agent_cli_missing' });
+  await expect(start()).resolves.toEqual(withKey);
+});
+
+it.each(['before', 'during'] as const)('leaves this Account\'s Session start to the new daemon when the Account key was saved here %s it', async when => {
+  const { h, accountKey, credentials, home, connectNewDaemon } = await createReplacedDaemon();
+  h.trackedSessionsByKey.clear();
+  if (when === 'before') accountKey.received = true;
+  // This fixture has no Agent program, so a start that runs here fails for a reason that names no key.
+  const sent = sendSessionMessage({ credentials, idOrPrefix: h.sessionId, message: 'continue', localId, wait: false, timeoutMs: 60_000,
+    spawnSession: options => { const start = h.daemon.spawnSession(options); accountKey.received = true; return start; } });
+  await expect(sent).resolves.toMatchObject({ ok: true, admissionResult: { status: 'accepted', localId } });
+  expect(home.settled).toEqual([]);
+  await connectNewDaemon();
+});
+
+it('still starts another person\'s Session on a computer that saved its own Account\'s key', async () => {
+  const { h, accountKey } = await createReplacedDaemon();
+  h.trackedSessionsByKey.clear();
+  accountKey.received = true;
+  const start = await h.daemon.spawnSession({ existingSessionId: h.sessionId, directory: h.cwd, agentTarget: h.tracked.spawnOptions!.agentTarget!,
+    requesterWorkAttributionV1: { accountId: 'somebody-else' } as never }).catch((error: unknown) => error);
+  // The fixture knows no such person; what counts is that the start was tried.
+  expect(start).not.toMatchObject({ errorDetail: { code: 'daemon_draining' } });
+});
+
+it.each([false, true])('launches no Session process once the Account key was saved while the start was prepared (saved: %s)', async saved => {
+  const { h, accountKey } = await createReplacedDaemon({ HAPPIER_CLAUDE_PATH: process.execPath });
+  h.trackedSessionsByKey.clear();
+  const start = await h.daemon.spawnSession({ existingSessionId: h.sessionId, directory: h.cwd, agentTarget: h.tracked.spawnOptions!.agentTarget!,
+    // The last question before the process: the start was admitted long before.
+    beforeSessionRunnerLaunch: async () => { accountKey.received = saved; return true; } });
+  expect(boundary.processLaunches, JSON.stringify(start)).toBe(saved ? 0 : 1);
+  if (saved) expect(start).toMatchObject({ type: 'error', errorDetail: { code: 'daemon_draining' } });
 });

@@ -99,6 +99,7 @@ import { readMcpRequestAuthFailureCode, readMcpRequestAuthDiagnosticCode } from 
 import { createDaemonRunnerPluginMcp } from '../agentRuntime/runnerPluginMcp';
 import { createGuardLeftBehindActionExecutor } from '../guard/actions';
 import { waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
+import { mayStartAgain, neededAccountKey } from '../identity/waitingForAccountKey';
 import { createSessionLiveWorkProducer } from '../lifecycle/sessionLiveWorkProducer';
 import type { SessionLaunchActivity } from '../spawn/spawnRequestCoalescer';
 import { createRequesterSessionAccessLossEnd } from '../sessions/requesterSessionAccessLossEnd';
@@ -1434,6 +1435,10 @@ export async function startDaemonSessionControlRuntime(
       typeof startDaemonControlServer
     >[0]['beforeShutdown'];
     admissionDrain?: DaemonAdmissionDrain;
+    /** The Account's new key has not reached this daemon; the daemon that follows has it. */
+    isWaitingForAccountKey?: () => Promise<boolean>;
+    /** The key was saved here after this daemon started: a fresh daemon with it is on its way. */
+    isAccountKeyReceived?: () => boolean;
     onHappySessionWebhook: ReturnType<typeof import('../sessions/onHappySessionWebhook').createOnHappySessionWebhook>;
     setOnTrackedSessionPidPromoted?: (
       handler: (
@@ -5110,7 +5115,13 @@ export async function startDaemonSessionControlRuntime(
       && !shutdownCancellationDomains.daemonWorkSignal.aborted;
     const mayCompletePlannedRestart = canCompletePlannedRestart();
     const signal = behavior.admissionSignal ?? options.resumeActionContext?.signal ?? options.spawnActionContext?.signal;
+    // Only this Account's own work waits for its key.
+    const requesterAccountId = options.requesterSessionBootstrap?.attribution.accountId ?? options.requesterWorkAttributionV1?.accountId;
+    const ownAccountWork = requesterAccountId === undefined || requesterAccountId === externalActionAccountId;
     if (!mayCompletePlannedRestart) {
+      if (ownAccountWork && params.isAccountKeyReceived?.()) {
+        return projectDaemonSpawnUnavailable('daemon_draining', 'A daemon with the Account key is replacing this one');
+      }
       if (signal?.aborted) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' };
       const drain = params.admissionDrain;
       if (drain?.isQuiescing()) {
@@ -5227,7 +5238,9 @@ export async function startDaemonSessionControlRuntime(
             existingSessionId,
           )
         : undefined;
-    const isLaunchAdmissionCurrent = () => (!mayCompletePlannedRestart || canCompletePlannedRestart())
+    // The key can be saved while a start is prepared: its process would run without it.
+    const mayLaunchHere = () => mayCompletePlannedRestart || !ownAccountWork || !params.isAccountKeyReceived?.();
+    const isLaunchAdmissionCurrent = () => mayLaunchHere() && (!mayCompletePlannedRestart || canCompletePlannedRestart())
       && (automaticResumeAdmission?.() ?? true)
       && (currentResumeAdmission?.isCurrent() ?? true)
       && (freshExplicitResumeAdmission?.isCurrent() ?? true);
@@ -5238,7 +5251,7 @@ export async function startDaemonSessionControlRuntime(
       {
         ...options,
         machineId: params.machineId,
-        ...(mayCompletePlannedRestart || automaticExistingSessionResume || freshExplicitResumeAdmission
+        ...(mayCompletePlannedRestart || automaticExistingSessionResume || freshExplicitResumeAdmission || params.isAccountKeyReceived
           ? {
               beforeSessionRunnerLaunch: async () => {
                 if (!isLaunchAdmissionCurrent()) return resumeIntentChanged;
@@ -5271,6 +5284,10 @@ export async function startDaemonSessionControlRuntime(
     if (result.type === 'success') {
       currentResumeAdmission?.complete();
       void queueHostedWebStaticAssetSync('session_spawned');
+    }
+    // Nothing was refused for good: the daemon that has the key can do this start.
+    if (mayStartAgain(result) && (!mayLaunchHere() || ownAccountWork && neededAccountKey(result) && await params.isWaitingForAccountKey?.())) {
+      return projectDaemonSpawnUnavailable('daemon_draining', 'This computer is waiting for the Account key');
     }
     return result;
   };

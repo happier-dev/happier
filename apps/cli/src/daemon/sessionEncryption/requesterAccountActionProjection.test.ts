@@ -1931,16 +1931,17 @@ describe('admitted requester Action projection', () => {
     }
   });
 
-  it.each(['mode', 'signing key', 'content key', 'retirement'] as const)('refuses headers and projection output when %s changes during Home verification', async change => {
+  it.each(['mode', 'signing key', 'content key', 'retirement', 'only the write rule'] as const)('keeps headers and projection output only while the person and keys stay the same: %s changes during Home verification', async change => {
     const secret = new Uint8Array(32).fill(8);
-    const mode = change === 'signing key' || change === 'content key' ? 'e2ee' : 'plain';
+    const mode = change === 'signing key' || change === 'content key' || change === 'only the write rule' ? 'e2ee' : 'plain';
     const signingKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(nacl.sign.keyPair.fromSeed(secret).publicKey);
     const contentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(nacl.box.keyPair.fromSecretKey(
       deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey);
     const changedKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey);
     let currentness = { mode: mode as 'plain' | 'e2ee', version: 1, updatedAt: 1,
       signingKeyFingerprint: mode === 'e2ee' ? signingKeyFingerprint : null,
-      contentKeyFingerprint: mode === 'e2ee' ? contentKeyFingerprint : null };
+      contentKeyFingerprint: mode === 'e2ee' ? contentKeyFingerprint : null,
+      ...(mode === 'e2ee' ? { accountScopedWriteV2At: null as number | null } : {}) };
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
       if (url.endsWith('/v2/account/settings')) return { status: 200, data: mode === 'e2ee'
@@ -1984,6 +1985,7 @@ describe('admitted requester Action projection', () => {
       if (change === 'retirement') await admitted.dispose();
       else {
         currentness = { ...currentness, ...(change === 'mode' ? { mode: 'e2ee' as const, signingKeyFingerprint, contentKeyFingerprint }
+          : change === 'only the write rule' ? { version: 2, accountScopedWriteV2At: 5 }
           : change === 'signing key' ? { signingKeyFingerprint: changedKeyFingerprint } : { contentKeyFingerprint: changedKeyFingerprint }) };
         await channel.push('bob', currentness);
       }
@@ -1991,9 +1993,11 @@ describe('admitted requester Action projection', () => {
       // Signing a request is no disclosure, and Home refuses a stale one. The
       // next request after the pushed change is the boundary that must stop.
       await headers;
-      expect(await carrier.requesterHttpProjection.createRequestHeaders({ effectActionId: root.binding.actionId,
-        method: 'POST', path: '/v1/account/project-rows/list', body: { keys: [] } })).toBeNull();
-      expect(await projection).toBeNull();
+      const next = await carrier.requesterHttpProjection.createRequestHeaders({ effectActionId: root.binding.actionId,
+        method: 'POST', path: '/v1/account/project-rows/list', body: { keys: [] } });
+      // A computer that confirmed its key switches the rule while a person's message is on its way.
+      expect(next !== null).toBe(change === 'only the write rule');
+      expect(await projection !== null).toBe(change === 'only the write rule');
       if (local) expect(await local).toBe(false);
     } finally { release(); await admitted.dispose(); }
   });

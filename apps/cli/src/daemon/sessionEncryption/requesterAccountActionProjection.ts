@@ -39,7 +39,7 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecution
   type ExternalActionExecutionAuthorizationBindingV1,
   type ExternalActionRequesterAccountProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createProjectAccountRowCipherV1, createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
-import { acquireRequesterAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentness, sameRequesterAccountEncryptionCurrentness, isRequesterAccountEncryptionCurrentnessObserved } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { acquireRequesterAccountEncryptionCurrentness, onlySwitchedWriteRule, peekObservedAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentness, sameRequesterAccountEncryptionCurrentness, isRequesterAccountEncryptionCurrentnessObserved } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
@@ -746,18 +746,21 @@ async function projectAdmittedAccountCustody(
           // The reader fences an exact credential's borrowed observation; an independent
           // Session instead retains its own fresh authenticated HTTP currentness.
           return await readRequesterAccountEncryptionCurrentness(scope, async next => {
-            if (!sameRequesterAccountEncryptionCurrentness(next, currentness)) {
+            if (!sameRequesterAccountEncryptionCurrentness(next, currentness) && !onlySwitchedWriteRule(currentness, next)) {
               diagnose('requester_projection_encryption_currentness'); return false;
             }
             return await isLocalCustodyCurrent();
           });
         }
-        if (!isRequesterAccountEncryptionCurrentnessObserved(scope, currentness)) {
+        // Content sealed under the older rule is still refused by the Home; the admitted person and keys did not change.
+        const latest = isRequesterAccountEncryptionCurrentnessObserved(scope, currentness) ? currentness
+          : peekObservedAccountEncryptionCurrentness(scope);
+        if (!latest || latest !== currentness && !onlySwitchedWriteRule(currentness, latest)) {
           diagnose('requester_projection_observation'); return false;
         }
         if (!await isLocalCustodyCurrent()) return false;
         const observed = isRequesterAccountEncryptionCurrentnessObserved({ accountId: stamp.accountId,
-          token: bootstrap.credentials.token, serverBaseUrl: bootstrap.serverHttpBaseUrl }, currentness);
+          token: bootstrap.credentials.token, serverBaseUrl: bootstrap.serverHttpBaseUrl }, latest);
         if (!observed) diagnose('requester_projection_observation');
         return observed;
       } catch (error) { refuseExternalActionPhase('requester_projection_currentness', stamp.machineId, error, {

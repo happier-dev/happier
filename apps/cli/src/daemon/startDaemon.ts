@@ -154,6 +154,8 @@ import { sweepRemovedAgentInstalls } from '@/agent/acp/catalog/registry/sweepRem
 import { isAgentInstallTargetInUse } from '@/agent/acp/catalog/registry/managedAgentInstalls';
 import { createBeforeShutdownDrain } from './lifecycle/createBeforeShutdownDrain';
 import { createDaemonAdmissionDrain } from './lifecycle/admissionDrain';
+import { createAccountKeyReplacement } from './identity/accountKeyReplacement';
+import { isWaitingForAccountKey } from './identity/waitingForAccountKey';
 import { startDaemonRuntimeBootstrap } from './startup/startDaemonRuntimeBootstrap';
 import { captureNativePublicProfileRefresh } from './account/nativePublicProfileRefreshActions';
 import type { SingleFlightIntervalLoopHandle } from './lifecycle/singleFlightIntervalLoop';
@@ -1258,6 +1260,7 @@ export async function startDaemon(
     let resumeQuiescedMachineSyncStartup = async (): Promise<void> => {};
     let resumeQuiescedTransferStatePublication = async (): Promise<void> => {};
     let replaceDaemonIfDue: (() => Promise<void>) | undefined;
+    const accountKeyReplacement = createAccountKeyReplacement(() => replaceDaemonIfDue?.());
     // A confirmed successor is final: Session starts parked here are refused, and their messages go to it.
     const releaseSessionStartsToSuccessor = async () => { admissionDrain.beginRetainedDrain(); };
     const quiescePluginChangesForLockHandoff = async () => {
@@ -2971,6 +2974,8 @@ export async function startDaemon(
         requestManagedServiceRecovery();
       },
       admissionDrain,
+      isWaitingForAccountKey: () => isWaitingForAccountKey(credentials, readDaemonHomeServerHttpBaseUrl()),
+      isAccountKeyReceived: accountKeyReplacement.isReceived,
       requesterSessionCustodyServerId: requesterRuntimeServerId,
       readLiveWorkInventory: managedActivity.read,
       projectManagedServiceActivity: serviceActivity,
@@ -4952,9 +4957,7 @@ export async function startDaemon(
           await flushProviderAccountUsagePersistence(0);
         },
         onHomeGovernanceChanged: refreshServerFeaturesAndBrowserRouteOwners,
-        onAccountKeyReceived: () => {
-          void replaceDaemonIfDue?.().catch(error => logger.warn('[DAEMON RUN] The daemon could not be replaced yet; the next heartbeat tries again', { error }));
-        },
+        onAccountKeyReceived: accountKeyReplacement.onReceived,
         reconcileConnectedServicesProjection: reconcileConnectedServicesProjectionForPluginConsumers,
         subscribeConnectedAccountInvalidations:
           connectedAccountPurposeBindingRuntime.subscribeInvalidations,
@@ -5474,9 +5477,12 @@ export async function startDaemon(
       isSessionStarting: () => sessionLaunchActivity.hasInFlightRequests()
         || (apiMachineForSessions?.getActiveRpcHandlerExecutions() ?? []).some(({ method }) =>
           method === RPC_METHODS.SPAWN_HAPPY_SESSION || method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE),
-      onReplacementCheckReady: check => { replaceDaemonIfDue = check; },
+      onReplacementCheckReady: check => {
+        replaceDaemonIfDue = check;
+        sessionLaunchActivity.subscribeChanges(accountKeyReplacement.follow);
+      },
       requestSelfRestart: async (selfRestartParams) =>
-        await requestDaemonSelfRestartWithLockHandoff({
+        await accountKeyReplacement.restart(() => requestDaemonSelfRestartWithLockHandoff({
           getCurrentDaemonLockHandle: () => daemonLockHandle,
           setCurrentDaemonLockHandle: (lockHandle) => {
             daemonLockHandle = lockHandle;
@@ -5491,7 +5497,7 @@ export async function startDaemon(
             retireOwnedRuntimeBeforeExit: retireRuntimeForSelfRestartHandover,
             ...withMachineConnectionHandover(),
           },
-        }),
+        })),
     });
 
     logger.debug('[DAEMON RUN] Daemon started successfully, waiting for shutdown request');
