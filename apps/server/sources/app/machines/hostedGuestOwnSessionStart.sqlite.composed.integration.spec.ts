@@ -65,7 +65,7 @@ describe('a person’s own Session start on their hosted Restricted guest', () =
         const { account, machineId } = await enrollHostedGuest();
 
         const admission = await inReadSnapshot(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
-            actorAccountId: account.id, machineId, actionId: 'session.spawn_new', carrier: 'select', directSessionStart: 'account',
+            actorAccountId: account.id, machineId, actionId: 'session.spawn_new', carrier: 'select', requesterStart: { kind: 'session', signIn: 'account' },
             authentication: { authenticationAuthority: 'present_user' } }));
         expect(admission).toMatchObject({ kind: 'denied',
             diagnostic: { reason: 'machine_serves_run_only', requiredFact: 'admitted_run', remedy: 'start_from_run' } });
@@ -146,9 +146,9 @@ describe('a person’s own Session start on their hosted Restricted guest', () =
                 externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
             principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
-        const admit = (directSessionStart: 'account' | 'terminal') => inReadSnapshot(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
-            actorAccountId: requester.id, machineId: machine.id, actionId: 'session.spawn_new', carrier: 'select', directSessionStart,
-            authentication: { authenticationAuthority: directSessionStart === 'account' ? 'present_user' : 'account_automation' } }));
+        const admit = (signIn: 'account' | 'terminal') => inReadSnapshot(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+            actorAccountId: requester.id, machineId: machine.id, actionId: 'session.spawn_new', carrier: 'select', requesterStart: { kind: 'session', signIn },
+            authentication: { authenticationAuthority: signIn === 'account' ? 'present_user' : 'account_automation' } }));
 
         const terminal = await admit('terminal');
         expect(terminal).toMatchObject({ kind: 'admitted', custodianAccountId: owner.id });

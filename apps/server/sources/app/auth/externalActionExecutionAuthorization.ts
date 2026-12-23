@@ -230,7 +230,7 @@ import { requireActiveManagedResizeInTx, readManagedIntentReportAuthority } from
 import { MANAGED_EXEC_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedControlAdmissionActionIdV1, isManagedCreationMutationActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isManagedPresetAcquireInputV1, ManagedAdmissionInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmission, resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
+import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmission, resolveMachineAdmissionInTx, type MachineAdmissionInput } from "@/app/machines/machineAccess";
 import { ManagedMachineError, hasBoundManagedLifecycle, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, sameManagedInput, readManagedMachineInTx, readManagedAdmissionState, readManagedEnrollmentAccountId, projectManagedMachine,
     readMachineDevcontainerWorkspaceSyncRouteInTx, readMachineDevcontainerWorkspaceSyncEndpointInTx,
     managedWorkspaceSyncStorageSelect } from '@/app/machines/managed/managedRows';
@@ -520,11 +520,8 @@ type ExternalActionExecutionMachineAdmissionInput = ExternalActionManagedAdmissi
         capturedMachineAdmission?: SocketRpcMachineAdmissionContextV1;
         requesterOperationRead?: true;
         telemetryCollectorCodec?: true;
-        /** The select route proved an exact person's Session start or a scoped Review, including its Agent Session requester.
-         * `terminal`: a paired terminal signed it, so it carries no Account sign-in to another person's installation. */
-        directSessionStart?: 'account' | 'terminal';
-        /** Disclosure of this exact present Account Workflow Start, verified at mint. */
-        workflowReviewerCustodianAccountId?: string;
+        /** The select route verified the fresh start. A replay takes the signed result from its execution binding. */
+        requesterStart?: Exclude<MachineAdmissionInput['requesterStart'], { kind: 'signed' }>;
         nativePurpose?: 'machine_npm_profile_acquisition';
         carrier?: 'select' | 'home_relay';
         driveCallerMachineId?: string | null;
@@ -567,7 +564,8 @@ export async function resolveExternalActionExecutionMachineAdmissionInTx(
         sessionPluginChild: input.executionBinding ? input.executionBinding.sessionPluginChild
             : projectExternalActionSessionPluginChildV1({ actionId: input.actionId, envelope: input.envelope, sessionActionOrigin: origin }),
         restrictedReviewStartCodec: input.executionBinding?.restrictedReviewStartCodec
-            ?? (input.directSessionStart === 'account' && input.actionId === REVIEW_START_ACTION_ID_V1 ? true : undefined) })) {
+            ?? (input.requesterStart?.kind === 'session' && input.requesterStart.signIn === 'account'
+                && input.actionId === REVIEW_START_ACTION_ID_V1 ? true : undefined) })) {
         return admission;
     }
     // Installed Agent lifecycle Actions use the requester's Account custody.
@@ -903,10 +901,8 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         : undefined;
     const requesterStart = native ? signedPlacement ? { kind: 'signed' as const, placement: signedPlacement,
         custodianAccountId: native.custodianAccountId, installationId: native.installationId } : undefined
-        : input.directSessionStart && !sessionSpawnAdmission?.managedPresetAcquisition
-            ? { kind: 'session' as const, signIn: input.directSessionStart }
-            : input.workflowReviewerCustodianAccountId ? { kind: 'workflow_review' as const,
-                custodianAccountId: input.workflowReviewerCustodianAccountId } : undefined;
+        : input.requesterStart?.kind === 'session' && sessionSpawnAdmission?.managedPresetAcquisition
+            ? undefined : input.requesterStart;
     const ordinary = await resolveMachineAdmissionInTx(reader, { actorAccountId: input.actorAccountId, machineId: input.machineId,
         ...(requesterStart ? { requesterStart } : {}),
         driveCallerMachineId: input.driveCallerMachineId,

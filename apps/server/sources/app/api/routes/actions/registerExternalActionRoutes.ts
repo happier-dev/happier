@@ -74,7 +74,7 @@ import {
 import { ExternalActionAdmissionUnexpectedError } from '@/app/machines/managed/managedAcquire';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { auth, ApiTokenOperationError, type AdmittedHttpSessionSource } from "@/app/auth/auth";
-import { readActiveMachineAdmissionInTx, readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission, readAccessibleMachineOpeningsInTx } from "@/app/machines/machineAccess";
+import { readActiveMachineAdmissionInTx, readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission, readAccessibleMachineOpeningsInTx, type MachineAdmissionInput } from "@/app/machines/machineAccess";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
@@ -1162,20 +1162,19 @@ export function registerExternalActionRoutes(
             const directMachineRoot = target.kind === 'machine' && target.machineId === receivingMachineId
                 && !body.data.workflowActionOrigin && !continuation && !handoffAdmission
                 && !handoffContinuation && !handoffPreflight && !nativeCredentialSpawnChild;
-            const accountAuthentication = 'authentication' in principal && principal.authentication.kind === 'account';
+            const signIn = 'authentication' in principal ? principal.authentication.kind : undefined;
             const personRootStart = isScopedStartAction && directMachineRoot
                 && (actionId.data === REVIEW_START_ACTION_ID_V1 || !body.data.sessionActionOrigin);
-            const freshPersonStart = personRootStart && accountAuthentication;
-            const directSessionStart = freshPersonStart && body.data.envelope.v === 2;
-            // A paired terminal's start is still the person's own; it only carries no Account sign-in.
-            const terminalSessionStart = personRootStart && body.data.envelope.v === 2
-                && 'authentication' in principal && principal.authentication.kind === 'terminal';
+            const freshPersonStart = personRootStart && signIn === 'account';
             const workflowDisclosure = body.data.workflowRequesterConfirmation?.requesterDisclosure;
-            const workflowReviewerCustodianAccountId = directMachineRoot && !body.data.sessionActionOrigin
-                && actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
-                && (accountAuthentication && principal.authority === 'present_user'
-                    || 'authentication' in principal && principal.authentication.kind === 'terminal')
-                && workflowDisclosure?.effectiveAccessClass === 'full' ? workflowDisclosure.custodianAccountId : undefined;
+            const requesterStart: Exclude<MachineAdmissionInput['requesterStart'], { kind: 'signed' }> = personRootStart && body.data.envelope.v === 2
+                && (signIn === 'account' || signIn === 'terminal')
+                ? { kind: 'session' as const, signIn }
+                : directMachineRoot && !body.data.sessionActionOrigin && actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
+                    && (signIn === 'account' && principal.authority === 'present_user' || signIn === 'terminal')
+                    && workflowDisclosure?.effectiveAccessClass === 'full'
+                    ? { kind: 'workflow_review' as const, custodianAccountId: workflowDisclosure.custodianAccountId }
+                    : undefined;
             const admission: Awaited<ReturnType<typeof resolveExternalActionExecutionMachineAdmissionInTx>> | null = handoffContinuation
                 ? await readAdmittedExternalActionHandoffMachineInTx(db, handoffContinuation.binding)
                 : !requesterOperationRead && continuation?.admission ? continuation.admission.machineAdmission
@@ -1185,9 +1184,7 @@ export function registerExternalActionRoutes(
                     ...(drivesReceivingMachine ? { driveCallerMachineId } : {}) })
                 : await resolveExternalActionExecutionMachineAdmissionInTx(db, { actorAccountId: principal.accountId,
                     machineId: receivingMachineId, actionId: actionId.data, envelope: body.data.envelope, carrier: 'select',
-                    ...(directSessionStart ? { directSessionStart: 'account' as const }
-                        : terminalSessionStart ? { directSessionStart: 'terminal' as const } : {}),
-                    ...(workflowReviewerCustodianAccountId ? { workflowReviewerCustodianAccountId } : {}),
+                    ...(requesterStart ? { requesterStart } : {}),
                     ...(drivesReceivingMachine ? { driveCallerMachineId } : {}),
                     ...(requesterOperationRead ? { requesterOperationRead } : {}),
                     ...(telemetryCollectorCodec ? { telemetryCollectorCodec } : {}),
@@ -1237,7 +1234,8 @@ export function registerExternalActionRoutes(
                     ? machine.installationPublicKey : undefined;
             if (!installationPublicKey) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
             try {
-                const scopedPersonStart = directSessionStart && !admission.sessionPresetAcquisition;
+                const scopedPersonStart = requesterStart?.kind === 'session' && requesterStart.signIn === 'account'
+                    && !admission.sessionPresetAcquisition;
                 const fullRequesterStart = admission.requesterStart?.placement === 'full';
                 // Home decided a person's own start placement once at admission; other starts keep the custody class.
                 const restrictedReviewStartCodec = actionId.data === REVIEW_START_ACTION_ID_V1 && scopedPersonStart
