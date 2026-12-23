@@ -1465,6 +1465,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             ...(runRetained?.project ? {} : { onChange: (target: WorkflowAuthoringTarget) => { if (isWorkflowProjectTarget(target)) changeReviewedProject(target); } }),
             testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-start-where',
         },
+        onStartPlacementRecovered: clearRefusal,
         extraActionChips: [
         // The page's Run as belongs to the next start; the review's "Each step runs in" row already names what a
         // sent request runs in (the composer's reviewed target), so Start adds no second chip saying it again.
@@ -1488,7 +1489,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         pending: planPending || runNow.isPending(pendingRunId ?? ''),
         reconciling: runNow.stateFor(pendingRunId ?? '') === 'reconciling',
         startProblem: runNow.refusal,
-    }), [activeAccountScope?.serverId, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, runReviewDraft, inputRawTextValues, inputValues, machineName, machines, pendingRunId, projectTarget, retainedDefinition, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, reviewIsTestRun, testStep, canEditDefinition, bodyDraftStore, changeReviewedEngine, changeReviewedProject, authoringHost.authoringFacts]);
+    }), [activeAccountScope?.serverId, clearRefusal, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, runReviewDraft, inputRawTextValues, inputValues, machineName, machines, pendingRunId, projectTarget, retainedDefinition, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, reviewIsTestRun, testStep, canEditDefinition, bodyDraftStore, changeReviewedEngine, changeReviewedProject, authoringHost.authoringFacts]);
 
     const runComposer = useWorkflowRunComposerModal({ open: inputSheetOpen, props: inputModalProps,
         anchorRef: reviewIsTestRun ? testRunAnchorRef : runNowAnchorRef,

@@ -1,3 +1,4 @@
+import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { AutomationReplyHandoffBlockedCodeV1Schema } from '@happier-dev/protocol/automations/event';
 import {
@@ -57,6 +58,7 @@ export type WorkflowProblemPresentation = Readonly<{
     /** Localized copy. Never a raw code and never the server's own sentence. */
     message: string;
     repair: WorkflowProblemRepair;
+    startRecovery?: 'choose_own_machine';
     /** Already-translated label, or `null` when nothing the person presses helps. */
     repairLabel: string | null;
     /**
@@ -284,8 +286,14 @@ export function resolveWorkflowProblemPresentation(
         const refused = isActionTurnedOffErrorCode(actionFailure.errorCode)
             || describeActionExecutionPrerequisite(actionFailure.errorCode) !== null
             || refusedAtAuthorization;
-        return { ...problem, message: presented.reason, technicalDetails: presented.technicalDetails,
-            ...(refused ? { repair: 'none', repairLabel: null } as const : {}) };
+        return {
+            ...problem,
+            message: presented.reason,
+            technicalDetails: presented.technicalDetails,
+            ...(refused ? { repair: 'none', repairLabel: null } as const : {}),
+            ...(refusedAtAuthorization && actionFailure.errorCode === PQ_ACCOUNT_FOREIGN_MACHINE
+                ? { startRecovery: 'choose_own_machine' } as const : {}),
+        };
     }
     const authorization = error instanceof WorkflowActionError
         ? ExternalActionHttpErrorSchema.safeParse(error.rawDetails) : null;

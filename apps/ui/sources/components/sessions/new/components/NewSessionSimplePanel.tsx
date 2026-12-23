@@ -152,6 +152,7 @@ export type NewSessionSimplePanelProps = Readonly<{
     /** `null`: the Home has no machine yet, and the chip asks where to run ("Run on…"). */
     machineName: string | null | undefined;
     machinePopover?: React.ComponentProps<typeof AgentInput>['machinePopover'];
+    onChooseWorkflowMachine?: (machineId: string) => void;
     selectedPath: string;
     onChangeDirectory?: (directory: string) => void | Promise<boolean>;
     pathPopover?: React.ComponentProps<typeof AgentInput>['pathPopover'];

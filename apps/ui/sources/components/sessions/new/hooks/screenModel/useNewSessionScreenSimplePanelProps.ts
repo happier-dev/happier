@@ -109,6 +109,7 @@ export function useNewSessionScreenSimplePanelProps(params: Readonly<{
         NewSessionSimplePanelProps,
         | 'connectionStatus'
         | 'machinePopover'
+        | 'onChooseWorkflowMachine'
         | 'selectedMachineHomeDir'
         | 'selectedPath'
         | 'onChangeDirectory'

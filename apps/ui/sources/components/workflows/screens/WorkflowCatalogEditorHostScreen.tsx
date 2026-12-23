@@ -134,6 +134,15 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     // Run now anchors its composer under itself, as in the editor (convo-N7).
     const runAnchorRef = React.useRef<View | null>(null);
     const runNow = useWorkflowRunNowController(accountLifetime, `catalog:${plugin.workflow}:${plugin.version}`);
+    const changeValues = (next: typeof values) => {
+        if (chooseSession && runNow.refusal) {
+            const nextSession = ActionSessionAddressV1Schema.safeParse(next[chooseSession]).data;
+            if (nextSession?.sessionId !== selectedSession?.sessionId || nextSession?.serverId !== selectedSession?.serverId) {
+                runNow.clearRefusal();
+            }
+        }
+        setValues(next);
+    };
     const machineName = useServerScopedMachine(serverIdForMachines, target?.machineId ?? null, selectCatalogMachineName);
     const draft = React.useMemo(() => buildWorkflowEditorDraftFromDefinition({
         draftId: `catalog:${plugin.workflow}:${plugin.version}`, name: plugin.title, definition: plugin.definition,
@@ -180,15 +189,15 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     const runComposer = useWorkflowRunComposerModal({ open, anchorRef: runAnchorRef, props: {
         inputs: plugin.definition.inputs, definition: plugin.definition, workflowName: plugin.title,
         optionsConsumer: { kind: 'workflow', workflow: catalogSource.workflow },
-        preview: plugin.description ?? '', values, onChangeValues: setValues, rawTextValues, onChangeRawTextValues: setRawTextValues,
+        preview: plugin.description ?? '', values, onChangeValues: changeValues, rawTextValues, onChangeRawTextValues: setRawTextValues,
         machineId: shownTarget?.machineId ?? null, directory: shownTarget && isWorkflowProjectTarget(shownTarget) ? shownTarget.directory : null, serverId: props.serverId,
         ...(retained || chooseSession ? {} : { onChangeDirectory: (directory: string) => setTarget(current => current && isWorkflowProjectTarget(current)
             ? { ...current, directory } : current) }),
         retainedRequest: retained,
-        ...(chooseSession ? {} : { startPlacement: { target: shownTarget, machines,
-            machineName: shownMachineName,
+        ...(chooseSession ? {} : { startPlacement: { target: shownTarget, machines, machineName: shownMachineName,
             ...(retained?.project ? {} : { onChange: setTarget }),
             testID: `${prefix}:run-where`, testIDPrefix: `${prefix}:run` } }),
+        onStartPlacementRecovered: runNow.clearRefusal,
         onRun: (inputs, overrides, _visibleTeamId, directory) => { void admit(inputs, overrides, directory); }, onCancel: () => { runNow.clearRefusal(); setOpen(false); },
         pending: runNow.isPending(runNow.pendingRunId ?? ''),
         startProblem: runNow.refusal,

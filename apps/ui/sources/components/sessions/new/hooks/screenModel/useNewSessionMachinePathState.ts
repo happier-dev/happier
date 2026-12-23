@@ -179,6 +179,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
     managedPlacementPreset: Extract<ManagedSessionPlacementV1, { kind: 'preset' }> | null;
     /** Which managed layer placed that preset, so the composer can say where the choice came from. */
     managedPlacementSource: ResolvedManagedSessionDefaults['placement']['source'] | null;
+    machinePlacementLocked: boolean;
     managedMachineSelection: ManagedMachineSelectionDraft | null;
     setManagedMachineTarget: (draft: ManagedMachineSelectionDraft, serverId?: string) => void;
     /** Enrollment changes execution placement, not the reviewed recipe or authored folder. */
@@ -962,6 +963,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
         placementForPersistence,
         managedPlacementPreset,
         managedPlacementSource: managedPlacementPreset ? placementDecision.source : null,
+        machinePlacementLocked: placementDecision.lock !== null,
         managedMachineSelection,
         setManagedMachineTarget,
         adoptManagedMachineTarget,

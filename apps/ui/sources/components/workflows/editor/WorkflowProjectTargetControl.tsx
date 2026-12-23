@@ -31,6 +31,7 @@ import { Typography } from '@/constants/Typography';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { buildMachineOwnershipGroups } from '@/sync/domains/machines/machineOwnershipGroups';
 import {
     selectWorkflowProjectMachine,
     setWorkflowProjectDirectory,
@@ -656,11 +657,24 @@ function WorkflowWhereChips(props: WorkflowWhereInput & Readonly<{
  */
 export function WorkflowStartPlacementPicker(props: WorkflowWhereInput & Readonly<{
     picker: 'machine' | 'folder';
+    ownedMachinesOnly?: boolean;
     args: AgentInputContentPopoverRenderArgs;
     testIDPrefix: string;
 }>): React.ReactElement | null {
     const { choice } = useWorkflowWhereChoices(props);
-    const { machinePopover, pathPopover } = useSessionPlacementPopovers({ ...choice, testIDPrefix: props.testIDPrefix });
+    const ownedMachines = React.useMemo(() => props.ownedMachinesOnly
+        ? buildMachineOwnershipGroups(choice.machines ?? []).find(group => group.key === 'owned')?.machines ?? []
+        : undefined, [choice.machines, props.ownedMachinesOnly]);
+    const { machinePopover, pathPopover } = useSessionPlacementPopovers({
+        ...choice,
+        testIDPrefix: props.testIDPrefix,
+        ...(ownedMachines === undefined ? {} : {
+            machine: null,
+            machines: ownedMachines,
+            onSelectManagedMachine: undefined,
+            configuredSandboxChoice: undefined,
+        }),
+    });
     const content = (props.picker === 'machine' ? machinePopover : pathPopover).renderContent;
     return <>{typeof content === 'function' ? content(props.args) : content}</>;
 }

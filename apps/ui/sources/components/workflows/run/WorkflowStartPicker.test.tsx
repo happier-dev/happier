@@ -41,7 +41,7 @@ import {
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
@@ -49,6 +49,12 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import {
+  bindExternalActionExecutionAuthorizationHttpPathV1,
+  ExternalActionExecutionAuthorizationRequestV1Schema,
+  projectExternalActionHttpError,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 
 let modals: ReturnType<typeof useModal>['state']['modals'] = [];
@@ -123,6 +129,14 @@ vi.mock('@/components/widgets/nearViewport', async (importOriginal) => {
 // The native recycler is a platform boundary; Collection and its rows remain real.
 vi.mock('@legendapp/list/react-native', async (original) => (await import('@/dev/testkit/mocks/legendList'))
   .createCapturingLegendListMock({ original: await original<Record<string, unknown>>() }).module);
+const inlinePlacementPopover = vi.hoisted(() => ({ active: false }));
+vi.mock('@/components/ui/popover/Popover', async importOriginal => {
+  const original = await importOriginal<typeof import('@/components/ui/popover/Popover')>();
+  const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
+  const inline = await createInlinePopoverModuleMock(async () => original);
+  return { ...original, Popover: (props: React.ComponentProps<typeof original.Popover>) =>
+    React.createElement(inlinePlacementPopover.active ? inline.Popover : original.Popover, props) };
+});
 vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
   return createUnistylesMock();
@@ -147,6 +161,7 @@ let executeStart: ((request: StartRequest) => Promise<unknown>) | null = null;
 let delayedRead: Promise<Response> | null = null;
 let artifactReadStatus: number | null = null;
 let startRefusal: Readonly<{ errorCode: string; error: string }> | null = null;
+let refusedMachine: ReturnType<typeof createPlainSharedMachineRowFixture> | null = null;
 const plugin = {
   workflow: 'plugin:example.recipe/check',
   pluginId: 'example.recipe',
@@ -300,6 +315,7 @@ async function seedUnavailableWorkflowDefinitions() {
 }
 beforeEach(async () => {
   installShippedNativeFrameScheduler();
+  inlinePlacementPopover.active = false;
   modals = [];
   routeParams.id = 'plugin:example.recipe/check';
   routeParams.intent = undefined;
@@ -310,6 +326,7 @@ beforeEach(async () => {
   delayedRead = null;
   artifactReadStatus = null;
   startRefusal = null;
+  refusedMachine = null;
   machineRpc.mockReset();
   machineRpc.mockResolvedValue({
     protocolVersion: 1,
@@ -350,6 +367,36 @@ beforeEach(async () => {
       },
     ],
     route: async (request) => {
+      if (refusedMachine && request.method === 'GET') {
+        if (request.path === '/v1/machines') {
+          return Response.json([runAction.projectMachineRow({ headers: request.headers }), refusedMachine]);
+        }
+        if (request.path === `/v1/machines/${encodeURIComponent(refusedMachine.id)}`) {
+          return Response.json({ machine: refusedMachine });
+        }
+        if (request.path === `/v1/machines/${encodeURIComponent(refusedMachine.id)}/access`) {
+          return Response.json({ machineId: refusedMachine.id, custodian: refusedMachine.access!.custodian,
+            access: { ...refusedMachine.access!, effectiveAccessClass: 'full' }, canManage: false, grants: [],
+            ownDirectGrant: true, ownAccessSources: [] });
+        }
+      }
+      if (refusedMachine && request.method === 'POST' && request.path === '/v1/machines/read-batch') {
+        // The shared Machine is enrolled and lends full access: only Home's own refusal can stop this Start.
+        const { installationId, installationPublicKey } = runAction.projectMachineRow({ headers: request.headers });
+        const shared = { ...refusedMachine, accessClass: 'full' as const, installationId, installationPublicKey };
+        return createMachineReadBatchResponseFixture(request.body, id => id === shared.id ? shared
+          : id === 'machine-1' ? runAction.projectMachineRow({ headers: request.headers }) : null);
+      }
+      if (refusedMachine && request.method === 'POST'
+        && request.path === bindExternalActionExecutionAuthorizationHttpPathV1('workflow.run.start')) {
+        const { machineId } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.body);
+        if (machineId === refusedMachine.id) {
+          const failure = createPqAccountForeignMachineFailure();
+          const { payload, statusCode } = projectExternalActionHttpError(failure.errorCode, undefined, undefined,
+            undefined, undefined, undefined, failure.failureCause);
+          return Response.json(payload, { status: statusCode });
+        }
+      }
       const actionResponse = await runAction.handle(request.url, {
         method: request.method,
         headers: request.headers,
@@ -1138,6 +1185,139 @@ describe('WorkflowStartPicker plugin workflows', () => {
       envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope!),
     })).toMatchObject({ kind: 'available', content: { inputs: { request: draft, previousRoundContext: null },
       origin: { kind: 'direct', originSessionId: session.id } } });
+  });
+  /** Starting on another person's Machine first asks the person; Home refuses only their confirmed Start. */
+  async function confirmSharedMachineStart(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    await vi.waitFor(() => expect(findAllHostTestInstances(screen.root, node => typeof node.props.testID === 'string')
+      .map(node => node.props.testID)).toContain('actions.confirmation-review.decision-approve'), { timeout: 5_000 });
+    await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+  }
+  it('keeps the New Session prompt and waits for a deliberate Start after choosing an owned Machine', async () => {
+    inlinePlacementPopover.active = true;
+    const { useNewSessionWorkflowStart } = await import('@/components/sessions/new/hooks/useNewSessionWorkflowStart');
+    const { createNewSessionPromptStore } = await import('@/components/sessions/new/hooks/screenModel/newSessionPromptStore');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const foreign = createMachineFixture({
+      id: 'foreign-machine', isShared: true, activeAt: Date.now(),
+    });
+    const own = storage.getState().machines['machine-1']!;
+    refusedMachine = createPlainSharedMachineRowFixture({
+      id: foreign.id, custodianAccountId: 'workflow-picker-custodian', machine: foreign,
+    });
+    await publishMachineInventoryForTest(lifetime.scope, [
+      { ...foreign, access: refusedMachine.access, storageMode: 'plain' }, own,
+    ]);
+    const CurrentContext = await createMountedCurrentUiContextWrapper();
+    const prompt = 'Keep this New Session prompt';
+    const promptStore = createNewSessionPromptStore(prompt);
+    function NewWorkflowDraft() {
+      const [selectedMachineId, setSelectedMachineId] = React.useState(foreign.id);
+      const { chip, composer } = useNewSessionWorkflowStart({
+        prompt: promptStore,
+        panelProps: {
+          popoverBoundaryRef: React.createRef(),
+          headerHeight: 0, safeAreaTop: 0, safeAreaBottom: 0,
+          newSessionTopPadding: 0, newSessionSidePadding: 0, newSessionBottomPadding: 0, containerStyle: {},
+          promptStore, setSessionPrompt: promptStore.setPrompt, handleCreateSession: () => {},
+          canCreate: true, isCreating: false, emptyAutocompleteKinds: [], emptyAutocompleteSuggestions: async () => [],
+          agentType: 'codex', handleAgentClick: undefined, permissionMode: 'default', handlePermissionModeChange: undefined,
+          modelMode: 'default', setModelMode: undefined, modelOptions: [], connectionStatus: undefined,
+          machineName: selectedMachineId, selectedMachineId, targetServerId: lifetime.scope.serverId, selectedPath: '/project',
+          useProfiles: false, selectedProfileId: null, showResumePicker: false, resumeSessionId: null, isResumeSupportChecking: false,
+          ...{ onChooseWorkflowMachine: setSelectedMachineId },
+        },
+      });
+      return composer ?? <>{chip.collapsedContentPopover?.renderContent({ requestClose: () => {}, maxHeight: 420 })}</>;
+    }
+    const screen = await renderScreen(<NewWorkflowDraft />, {
+      wrapper: ({ children }) => <CurrentContext>{withPanes({ children })}</CurrentContext>,
+    });
+    try {
+      await screen.pressByTestIdAsync('workflow-choice:builtin:plan-with-a-panel');
+      await vi.waitFor(() => expect(screen.findHostByTestId('workflow-run-inputs-run')?.props.accessibilityState?.disabled).toBe(false));
+      await screen.pressByTestIdAsync('workflow-run-inputs-run');
+      await confirmSharedMachineStart(screen);
+      await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-start-problem-details')).not.toBeNull(), { timeout: 5_000 });
+      await screen.pressByTestIdAsync('workflow-run-inputs-start-problem-details');
+      expect(screen.getTextContent()).toContain('pq_account_foreign_machine');
+      expect(starts()).toEqual([]);
+      expect(screen.findByTestId('workflow-run-inputs-choose-own-machine')).not.toBeNull();
+      await screen.pressByTestIdAsync('workflow-run-inputs-choose-own-machine');
+      const ownOption = `new-session-workflow-where-machine-option:${own.id}`;
+      await vi.waitFor(() => expect(screen.findByTestId(ownOption)).not.toBeNull());
+      await screen.pressByTestIdAsync(ownOption);
+      await vi.waitFor(() => expect(screen.findHostByTestId('workflow-run-inputs-run')?.props.accessibilityState?.disabled).toBe(false));
+      expect(promptStore.getPrompt()).toBe(prompt);
+      expect(screen.findByType(WorkflowRunComposer).props.values.request).toBe(prompt);
+      expect(starts()).toEqual([]);
+      await screen.pressByTestIdAsync('workflow-run-inputs-run');
+      await vi.waitFor(() => expect(starts()).toHaveLength(1));
+      const mainInput = BUILTIN_WORKFLOW_CATALOG_V1.find(entry => entry.id === 'builtin:plan-with-a-panel')!
+        .definition.inputs.find(input => input.valueType === 'string')!;
+      expect(starts()[0]).toMatchObject({
+        target: { kind: 'machine', machineId: own.id },
+        input: { source: { kind: 'catalog', workflow: 'builtin:plan-with-a-panel' }, inputs: { [mainInput.name]: prompt } },
+      });
+    } finally { await screen.unmount(); }
+  });
+  it('replaces a refused saved Start placement before independently confirming the same draft', async () => {
+    inlinePlacementPopover.active = true;
+    const { WorkflowStartDetailsBody } = await import('./WorkflowStartDetails');
+    const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+    const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const definitionId = '00000000-0000-4000-8000-000000000093';
+    const foreign = createMachineFixture({
+      id: 'foreign-machine', isShared: true, activeAt: Date.now(),
+    });
+    const own = storage.getState().machines['machine-1']!;
+    refusedMachine = createPlainSharedMachineRowFixture({
+      id: foreign.id, custodianAccountId: 'workflow-picker-custodian', machine: foreign,
+    });
+    await publishMachineInventoryForTest(lifetime.scope, [
+      { ...foreign, access: refusedMachine.access, storageMode: 'plain' }, own,
+    ]);
+    const definition = createWorkflowDefinitionFixture({
+      inputs: [{ name: 'request', valueType: 'string', required: true }],
+      blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review the question', references: [], attachments: [] } }],
+    });
+    const saved = await createWorkflowDefinition({ definitionId, definition, metadata: { title: 'Review placement' } });
+    const CurrentContext = await createMountedCurrentUiContextWrapper();
+    const onStarted = vi.fn();
+    const screen = await renderScreen(<WorkflowStartDetailsBody accountLifetime={lifetime}
+      source={{ kind: 'saved', definitionId, revision: saved.revision }}
+      project={{ machineId: foreign.id, directory: '/shared/project' }} retainedDraft="Keep this draft"
+      onStarted={onStarted} />, {
+      wrapper: ({ children }) => <CurrentContext>{withPanes({ children })}</CurrentContext>,
+    });
+    await vi.waitFor(() => expect(screen.findAllByType(WorkflowRunComposer)).toHaveLength(1));
+    expect(screen.findByType(WorkflowRunComposer).props.values).toMatchObject({ request: 'Keep this draft' });
+    await vi.waitFor(() => expect(screen.findHostByTestId('workflow-run-inputs-run')?.props.accessibilityState?.disabled).toBe(false));
+    await screen.pressByTestIdAsync('workflow-run-inputs-run');
+    await confirmSharedMachineStart(screen);
+    await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-start-problem-details')).not.toBeNull(), { timeout: 5_000 });
+    await screen.pressByTestIdAsync('workflow-run-inputs-start-problem-details');
+    expect(screen.getTextContent()).toContain('pq_account_foreign_machine');
+    expect(starts()).toEqual([]);
+    expect(screen.findByTestId('workflow-run-inputs-choose-own-machine')).not.toBeNull();
+    await screen.pressByTestIdAsync('workflow-run-inputs-choose-own-machine');
+    const ownOption = `workflow-start-where-machine-option:${own.id}`;
+    await vi.waitFor(() => expect(screen.findByTestId(ownOption)).not.toBeNull());
+    expect(screen.findByTestId(`workflow-start-where-machine-option:${foreign.id}`)).toBeNull();
+    await screen.pressByTestIdAsync(ownOption);
+    await vi.waitFor(() => expect(screen.findHostByTestId('workflow-run-inputs-run')?.props.accessibilityState?.disabled).toBe(false));
+    expect(starts()).toEqual([]);
+    await screen.pressByTestIdAsync('workflow-run-inputs-run');
+    await vi.waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+    expect(starts()).toHaveLength(1);
+    expect(starts()[0]).toMatchObject({
+      target: { kind: 'machine', machineId: own.id },
+      input: { source: { kind: 'saved', definitionId }, inputs: { request: 'Keep this draft' } },
+    });
+    await screen.unmount();
   });
   it('keeps the selected saved Workflow inputs while consuming its relevant revision only', async () => {
     const { WorkflowStartDetailsBody } = await import('./WorkflowStartDetails');

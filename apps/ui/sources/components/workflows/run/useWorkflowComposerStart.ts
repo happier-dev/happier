@@ -15,6 +15,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { tLoose } from '@/text';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
+import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { findWorkflowMainInput } from '../presentation/workflowBuiltinInputPresentation';
 
 type PendingStart = Readonly<{
@@ -22,6 +23,7 @@ type PendingStart = Readonly<{
     lifetime: ActiveServerAccountScopeLifetime;
     subject?: WorkflowRunNowRequest['subject'];
     project?: WorkflowProjectTargetV1;
+    placementRecovered?: true;
     originSession?: Readonly<{ serverId?: string; sessionId: string }>;
     origin: { current: WorkflowRunNowRequest['origin'] };
     onComplete?: WorkflowRunNowRequest['onComplete'];
@@ -172,11 +174,21 @@ export function useWorkflowComposerStart(params: Readonly<{
     const changeRawTextValues = React.useCallback((rawTextValues: PendingStart['rawTextValues']) => changeSetup({ rawTextValues }), [changeSetup]);
     const changeRoleOverrides = React.useCallback((roleOverrides: readonly RoleOverrideV1[]) => changeSetup({ roleOverrides }), [changeSetup]);
     const changeVisibleTeamId = React.useCallback((visibleTeamId: string) => changeSetup({ visibleTeamId }), [changeSetup]);
+    const changeReviewedPlacement = React.useCallback((target: WorkflowAuthoringTarget) => {
+        const current = pendingRef.current;
+        if (!current?.lifetime.isCurrent() || !isWorkflowProjectTarget(target)) return;
+        const next = { ...current, project: target, placementRecovered: true } as const;
+        pendingRef.current = next;
+        pendingRunIdRef.current = null;
+        setPending(next);
+        clearRefusal();
+    }, [clearRefusal]);
     const hasUnsettledAdmission = runNow.hasUnsettledAdmission(pendingRunId ?? '');
     React.useEffect(() => {
         if (!params.project || hasUnsettledAdmission) return;
         const project = params.project;
-        setPending(current => current && (current.project?.machineId !== project.machineId || current.project?.directory !== project.directory)
+        setPending(current => current && !current.placementRecovered
+            && (current.project?.machineId !== project.machineId || current.project?.directory !== project.directory)
             ? { ...current, project } : current);
     }, [hasUnsettledAdmission, params.project]);
     // The review of an unknown outcome is the request this selection already sent. A new selection
@@ -215,8 +227,16 @@ export function useWorkflowComposerStart(params: Readonly<{
         pending: runNow.isPending(pendingRunId ?? ''),
         reconciling: runNow.stateFor(pendingRunId ?? '') === 'reconciling',
         startProblem: runNow.refusal,
+        ...(pending.entry.source.kind !== 'repo'
+            && (pending.placementRecovered || runNow.refusal?.startRecovery === 'choose_own_machine') ? {
+            startPlacement: {
+                target: retainedRequest?.project ?? pending.project, machineName: null, accountLifetime: pending.lifetime,
+                testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-start-where',
+                ...(hasUnsettledAdmission || params.project === null ? {} : { onChange: changeReviewedPlacement }),
+            },
+        } : {}),
         startDisabled: params.project === null,
-    } satisfies WorkflowRunComposerModalProps, [admit, cancel, changeRawTextValues, changeRoleOverrides, changeVisibleTeamId, changeValues, params.project, pending, pendingRunId, retainedRequest, runNow]);
+    } satisfies WorkflowRunComposerModalProps, [admit, cancel, changeRawTextValues, changeReviewedPlacement, changeRoleOverrides, changeVisibleTeamId, changeValues, hasUnsettledAdmission, params.project, pending, pendingRunId, retainedRequest, runNow]);
     React.useEffect(() => pending?.lifetime.onRetire(cancel).dispose, [cancel, pending?.lifetime]);
     return { start, composerProps: modalProps };
 }

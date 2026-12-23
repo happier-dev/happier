@@ -55,7 +55,7 @@ import { useRoleDisplayName } from '@/components/roles/catalog/useRoleCatalog';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { readAuthoredSessionModelRef } from '@/sync/domains/teams/teamCredentialProviderModelSelection';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { useServerScopedMachineLabel } from '@/sync/domains/state/storage';
+import { useMachineListForServer, useServerScopedMachineLabel } from '@/sync/domains/state/storage';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -107,7 +107,10 @@ import { formatWorkflowWhereSummary } from '../editor/WorkflowProjectTargetContr
 import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout/agentInputColumn';
 import { WorkflowStartDetailsLead } from './WorkflowStartDetailsLead';
 import { readWorkflowReviewCompositionInputs, WorkflowReviewCompositionControl } from './WorkflowReviewCompositionControl';
-import { createWorkflowStartPlacementChips } from './workflowStartPlacementChips';
+import {
+  createWorkflowStartPlacementChips,
+  WORKFLOW_START_WHERE_CHIP_KEY,
+} from './workflowStartPlacementChips';
 import {
   getWorkflowStartVisibilityChipPlacement,
   getWorkflowStepTargetsChipPlacement,
@@ -237,9 +240,8 @@ export type WorkflowRunComposerProps = Readonly<{
   reconciling?: boolean;
   /**
    * Why the last Start was refused, from the canonical Workflow problem owner.
-   * It stays in the composer beside Start, which remains available to retry.
    */
-  startProblem?: Pick<WorkflowProblemPresentation, 'message' | 'technicalDetails'> | null;
+  startProblem?: Pick<WorkflowProblemPresentation, 'message' | 'technicalDetails' | 'startRecovery'> | null;
   startDisabled?: boolean;
   /**
    * The request this surface already sent while its admission is unsettled
@@ -279,8 +281,9 @@ export type WorkflowRunComposerProps = Readonly<{
   originSession?: ActionSessionAddressV1;
   /** Placement comes from the host, including New's phone floating composer. */
   surfaceGroup?: React.ComponentProps<typeof AgentInput>['surfaceGroup'];
-  /** Placement and its existing setter for the Where and folder controls. */
+  /** The existing Where and folder controls for an editable Workflow start. */
   startPlacement?: Parameters<typeof createWorkflowStartPlacementChips>[0];
+  onStartPlacementRecovered?: () => void;
   extraActionChips?: readonly AgentInputExtraActionChip[];
   /** The composer's own status row: a machine being created for this task (D23) shows its progress here. */
   statusBadges?: React.ComponentProps<typeof AgentInput>['statusBadges'];
@@ -383,7 +386,32 @@ export function WorkflowRunComposer(
   const reviewedProject = retained?.project ?? (reviewedMachineId && props.directory
     ? { machineId: reviewedMachineId, directory: props.directory } : null);
   // One Where: the composer's chip already says it and changes it; the review row stands in only without one.
-  const hasWhereChip = props.startPlacement !== undefined;
+  const presented = useLayoutPresentationActive();
+  const startPlacement = props.startPlacement;
+  const placementRefusal = retained === null && startPlacement?.onChange !== undefined
+    && props.startProblem?.startRecovery === 'choose_own_machine' ? props.startProblem : null;
+  const canChooseOwnMachine = placementRefusal !== null;
+  const hasWhereChip = startPlacement !== undefined;
+  const scopedPlacementMachines = useMachineListForServer(startPlacement?.accountLifetime?.scope.serverId ?? props.serverId ?? '',
+    hasWhereChip && startPlacement?.onChange !== undefined && startPlacement.machines === undefined, presented);
+  const onStartPlacementRecovered = props.onStartPlacementRecovered;
+  const startPlacementChips = React.useMemo(() => {
+    if (!startPlacement) return [];
+    const chips = createWorkflowStartPlacementChips({
+      ...startPlacement,
+      machineName: startPlacement.machineName ?? scopedMachineName,
+      machines: startPlacement.machines ?? scopedPlacementMachines ?? undefined,
+      ...(canChooseOwnMachine ? {
+        ownedMachinesOnly: true,
+        onChange: (target) => {
+          if (target.machineId === startPlacement.target?.machineId) return;
+          startPlacement.onChange?.(target);
+          onStartPlacementRecovered?.();
+        },
+      } : {}),
+    });
+    return canChooseOwnMachine ? chips.filter(chip => chip.key === WORKFLOW_START_WHERE_CHIP_KEY) : chips;
+  }, [startPlacement, canChooseOwnMachine, onStartPlacementRecovered, scopedMachineName, scopedPlacementMachines]);
   const whereSummary = formatWorkflowWhereSummary({ target: reviewedProject,
     machineName: suppliedMachineName ?? scopedMachineName, machineHomeDir: props.machineHomeDir })
     ?? t('workflows.page.inspector.whereMissing');
@@ -525,6 +553,7 @@ export function WorkflowRunComposer(
     props.pending === true ||
     (retained === null &&
       (props.startDisabled === true ||
+        canChooseOwnMachine ||
         agentReadinessCause !== null ||
         blocked !== null ||
         definitionIssue !== null ||
@@ -532,7 +561,6 @@ export function WorkflowRunComposer(
         visibility.status !== 'ready' ||
         !visibility.resolution.ok));
   const hasMainInput = main !== null;
-  const presented = useLayoutPresentationActive();
   const [focusRef] = React.useState(() => Symbol('workflow-run-input'));
   const focusRequestRef = React.useRef<(() => void) | null>(null);
   const focusCurrentRef = React.useRef(false);
@@ -590,24 +618,26 @@ export function WorkflowRunComposer(
   const reason =
     retained !== null
       ? retainedLine
-      : teamUnavailable
+      : placementRefusal?.message ?? (teamUnavailable
         ? t('teams.errors.notFound')
         : needed !== null
           ? t('workflows.start.addToStart', { name: needed })
           : blocked !== null
             ? t('workflows.issue.invalid_input')
-            : (earlierReason ?? props.startProblem?.message ?? null);
+            : (earlierReason ?? props.startProblem?.message ?? null));
   // Hosted in a composer whose chip names the workflow (New, docked or full page): the chips already say the
   // workflow, its Machine, folder and Agent, so this owner adds only what they don't (owner 08).
   const composerHosted = props.workflowChip !== undefined;
   // 07 §3: an untouched missing value is readiness, not an error. It never interrupts as an alert.
   const readinessOnly =
-    retained !== null ||
-    agentReadinessCause !== null ||
-    needed !== null ||
-    (roleDraft.status === 'loading' && blocked === null);
+    placementRefusal === null && (
+      retained !== null ||
+      agentReadinessCause !== null ||
+      needed !== null ||
+      (roleDraft.status === 'loading' && blocked === null)
+    );
   // In a hosted composer, what start still needs is the composer's own status line, not a line under it.
-  const neededMarked = retained === null && needed !== null;
+  const neededMarked = retained === null && placementRefusal === null && needed !== null;
   const hostStatusBadges = props.statusBadges;
   const statusBadges = React.useMemo(() => {
     if (!composerHosted || reason === null) return hostStatusBadges;
@@ -818,7 +848,7 @@ export function WorkflowRunComposer(
               ),
             }),
           ]),
-      ...(props.startPlacement === undefined ? [] : createWorkflowStartPlacementChips(props.startPlacement)),
+      ...startPlacementChips,
       ...(props.extraActionChips ?? []),
       ...(visibility.teams.length === 0
         ? []
@@ -978,7 +1008,8 @@ export function WorkflowRunComposer(
       participantFields,
       participantLabels,
       prefix,
-      props.startPlacement,
+      startPlacementChips,
+      canChooseOwnMachine,
       props.extraActionChips,
       props.machineId,
       props.directory,
@@ -1009,7 +1040,18 @@ export function WorkflowRunComposer(
       workflowLabel,
     ],
   );
-  const startControl = (
+  const [machinePickerRequest, setMachinePickerRequest] = React.useState(0);
+  const startControl = canChooseOwnMachine ? (
+    <View style={styles.start}>
+      <RoundButton
+        testID={`${prefix}-choose-own-machine`}
+        size={phoneSheet ? 'normal' : 'small'}
+        title={t('workflows.start.chooseOwnMachine')}
+        accessibilityHint={placementRefusal?.message}
+        onPress={() => setMachinePickerRequest(request => request + 1)}
+      />
+    </View>
+  ) : (
     <View style={styles.start}>
       <RoundButton
         testID={`${prefix}-run`}
@@ -1047,7 +1089,7 @@ export function WorkflowRunComposer(
                 : workflowSource === 'builtin' ? t('workflows.start.builtin')
                   : workflowSource === 'plugin' ? t('workflows.plugins.fromPlugins') : undefined}
               inputs={personFields.map(field => resolveWorkflowInputTitle(field.definition))}>
-              {props.leadContent}
+              {hasWhereChip ? null : props.leadContent}
             </WorkflowStartDetailsLead> : null}
             {/* Hosted, the composer's own chips already say where and with what this starts. */}
             {reviewedDefinition && !composerHosted ? <HappierPageSectionContext.Provider value={REVIEW_ROWS_ON_COLUMN_EDGE}>
@@ -1096,7 +1138,7 @@ export function WorkflowRunComposer(
               ? {}
               : { contentPaddingHorizontal: props.contentPaddingHorizontal })}
             surfaceGroup={props.surfaceGroup}
-            {...props.authoringControls}
+            {...(canChooseOwnMachine ? undefined : props.authoringControls)}
             value={
               main === null
                 ? (props.retainedText ?? props.preview ??
@@ -1127,6 +1169,10 @@ export function WorkflowRunComposer(
             autocompleteKinds={EMPTY_AUTOCOMPLETE_KINDS}
             autocompleteSuggestions={EMPTY_AUTOCOMPLETE_SUGGESTIONS}
             extraActionChips={chips}
+            openActionChipRequest={canChooseOwnMachine && machinePickerRequest > 0 ? {
+              chipKey: WORKFLOW_START_WHERE_CHIP_KEY,
+              key: String(machinePickerRequest),
+            } : null}
             statusBadges={statusBadges}
             statusTrailingActions={props.statusTrailingActions}
             connectionStatus={props.connectionStatus}
@@ -1134,7 +1180,7 @@ export function WorkflowRunComposer(
             {...(props.maxWidthCap === undefined ? {} : { maxWidthCap: props.maxWidthCap })}
           />
         </PluginContextualResourceStoreProvider>
-        <WorkflowRequesterDisclosureView model={requesterDisclosure} />
+        {canChooseOwnMachine ? null : <WorkflowRequesterDisclosureView model={requesterDisclosure} />}
       </View>
       <View style={[columnStyle, phoneSheet ? styles.footerAtFoot : null]}>
         <View
@@ -1201,7 +1247,7 @@ export function WorkflowRunComposer(
             ) : null}
             {/* "Runs on your machines" is only true on the person's own Machine; a shared Machine says
                 whose it is in the disclosure above instead. */}
-            {visibility.shared && requesterDisclosure === null ? (
+            {visibility.shared && !canChooseOwnMachine && requesterDisclosure === null ? (
               <Text testID={`${prefix}-own-machines`} style={styles.secondary}>
                 {t('workflows.start.visibility.machines')}
               </Text>

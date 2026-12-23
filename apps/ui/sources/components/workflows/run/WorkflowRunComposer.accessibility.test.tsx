@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { standardCleanup } from '@/dev/testkit';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createMachineFixture, standardCleanup } from '@/dev/testkit';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { normalizePluginWorkflowContributionV1 } from '@happier-dev/protocol/workflows';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
@@ -10,12 +10,21 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { Modal } from '@/modal';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { WorkflowRunComposer, type WorkflowRunComposerProps } from './WorkflowRunComposer';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
+});
+// The test renderer has no window geometry. Drive the real placement picker in a measured frame.
+vi.mock('@/components/ui/popover/Popover', async importOriginal => {
+    const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
+    return createInlinePopoverModuleMock(importOriginal<typeof import('@/components/ui/popover/Popover')>);
+});
+// The native recycler cannot measure a viewport in Test Renderer. Keep the picker rows real.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true, memoizeItems: true });
 });
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -32,14 +41,38 @@ function mount(values: WorkflowRunComposerProps['values'] = {}) {
 }
 
 describe('workflow composer accessibility', () => {
-    let restorePopoverGlobals: () => void;
-    beforeEach(() => {
-        restorePopoverGlobals = withPopoverWebGlobals();
-    });
     afterEach(async () => {
         await standardCleanup();
         vi.restoreAllMocks();
-        restorePopoverGlobals();
+    });
+    it('opens the existing Where picker with only own Machines after a foreign Machine refusal', async () => {
+        const onRun = vi.fn();
+        const onChange = vi.fn();
+        const refusedPlacement = {
+            startProblem: { message: 'errors.pqAccountForeignMachine', startRecovery: 'choose_own_machine' as const },
+            startPlacement: {
+                target: { machineId: 'foreign-machine', directory: '/shared/project' },
+                machineName: 'Shared Machine',
+                machines: [
+                    createMachineFixture({ id: 'foreign-machine', isShared: true }),
+                    createMachineFixture({ id: 'own-machine', isShared: false }),
+                ],
+                onChange,
+                testID: 'workflow-start-where-chip',
+                testIDPrefix: 'workflow-start-where',
+            },
+        };
+        const screen = await renderScreen(<WorkflowRunComposer {...refusedPlacement} inputs={[]} values={{}}
+            onChangeValues={() => {}} onRun={onRun} onCancel={() => {}} />);
+        expect(screen.findByTestId('workflow-run-inputs-run')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-run-inputs-choose-own-machine');
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('workflow-start-where-machine-option:own-machine')).not.toBeNull();
+        });
+        expect(screen.findByTestId('workflow-start-where-machine-option:foreign-machine')).toBeNull();
+        // The saved Start case chooses the Machine and starts there.
+        expect(onChange).not.toHaveBeenCalled();
+        expect(onRun).not.toHaveBeenCalled();
     });
     it('preserves runner, model and Account when composing a repository Hunt through the shared picker', async () => {
         const { definition } = resolveBuiltinWorkflowDefinitionV1('repository-review')!;

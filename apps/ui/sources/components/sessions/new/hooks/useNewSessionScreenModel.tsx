@@ -1353,6 +1353,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         managedMachineSelection,
         managedPlacementPreset,
         managedPlacementSource,
+        machinePlacementLocked,
         placementForPersistence,
         setManagedMachineTarget,
         adoptManagedMachineTarget,
@@ -3228,6 +3229,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             });
         });
     }, [router, setSelectedMachineTarget, targetServerId]);
+    const chooseWorkflowMachine = React.useCallback((machineId: string) => {
+        commitExactMachineTarget({ serverId: targetServerId, machineId });
+    }, [commitExactMachineTarget, targetServerId]);
     const selectMachineTarget = React.useCallback((machine: Machine, serverId: string | null) => {
         commitExactMachineTarget({ serverId, machineId: machine.id });
     }, [commitExactMachineTarget]);
@@ -5610,6 +5614,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 poolGroups: machinePoolGroups,
             },
             machinePopover,
+            onChooseWorkflowMachine: targetServerId && hostBoundMachineId === null && !machinePlacementLocked
+                ? chooseWorkflowMachine : undefined,
             selectedMachineHomeDir: displayedMachineHomeDir,
             selectedPath,
             onChangeDirectory: directoryIntentFixed ? undefined : setWorkflowDirectoryWithAction,

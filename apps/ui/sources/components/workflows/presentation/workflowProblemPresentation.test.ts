@@ -144,7 +144,7 @@ describe('workflowProblemPresentation', () => {
             repair: 'none', repairLabel: null, accessibilitySemantics: 'alert',
         });
     });
-    it('explains why a Workflow cannot start on another person’s Machine', () => {
+    it('explains a refused Start on a foreign Machine and points to owned placement', () => {
         const projected = createPqAccountForeignMachineFailure();
         const failure = WorkflowActionFailureV1Schema.parse(projected);
         const error = new WorkflowActionError({
@@ -152,6 +152,7 @@ describe('workflowProblemPresentation', () => {
         });
         expect(resolveWorkflowProblemPresentation(error)).toMatchObject({
             message: 'errors.pqAccountForeignMachine', repair: 'none', accessibilitySemantics: 'alert',
+            startRecovery: 'choose_own_machine',
             technicalDetails: expect.arrayContaining([
                 expect.objectContaining({ key: 'code', value: projected.errorCode }),
                 expect.objectContaining({ key: 'causePhase', value: 'execution_authorization' }),
