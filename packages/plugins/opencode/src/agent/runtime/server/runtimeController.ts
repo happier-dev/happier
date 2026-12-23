@@ -191,7 +191,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   const pendingPermissionDecisionAbortControllers = new Set<AbortController>();
   const observedAutomaticCompactionMessageIds = new Set<string>();
   let activeHostCompaction: (Parameters<OpenCodeRuntimeTurnOperations['compactContext']>[0] & { terminal: boolean }) | null = null;
-  let currentTurnPermissionRejectionMessage: string | null = null;
+  let currentTurnPermissionRejected = false;
   // Lane H/S2: in-memory dedupe gate for externally-authored (e.g. OpenCode TUI) user messages
   // mirrored into the Happier transcript while no Happier turn is active. Assistant dedupe reuses the
   // existing `state.emittedAssistantMessageIds`. Both pair with deterministic provider-session/message
@@ -635,7 +635,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     state.currentTurnOutputLimitReached = false;
     state.currentTurnPublishedAssistantMessageIds.clear();
     pendingPermissionRequestKeys.clear();
-    currentTurnPermissionRejectionMessage = null;
+    currentTurnPermissionRejected = false;
     nextAssistantHistoryRefreshAtMs = 0;
   };
 
@@ -1263,30 +1263,26 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         && Date.now() - acceptedAtMs >= 60_000;
       const terminalWithoutText = historyProjection.emptyTerminalAssistantMessageCount > 0
         || historyProjection.currentTurnAssistantWithPartsCount > 0;
-      const permissionDenied = currentTurnPermissionRejectionMessage !== null;
       if (
         providerIsIdle
         && noLiveProviderWork
-        && (terminalWithoutText || permissionDenied || assistantGraceExpired)
+        && (terminalWithoutText || currentTurnPermissionRejected || assistantGraceExpired)
       ) {
+        if (currentTurnPermissionRejected) {
+          if (state.activeTurnId) await settleCancelledTurn(state.activeTurnId, 'user');
+          return;
+        }
         const turnId = claimOpenCodeActiveTurnForTerminalEvent(state);
         if (!turnId) return;
         const emittedAtMs = Date.now();
-        const issue = permissionDenied
-          ? buildOpenCodeRuntimeIssue({
-              code: 'opencode_permission_denied',
-              source: 'permission_blocked',
-              message: currentTurnPermissionRejectionMessage,
-              occurredAt: emittedAtMs,
-            })
-          : buildOpenCodeRuntimeIssue({
-              code: 'opencode_empty_provider_response',
-              source: 'agent_session_error',
-              message: terminalWithoutText
-                ? 'OpenCode completed without publishing assistant text.'
-                : 'OpenCode did not publish assistant text before the completion grace expired.',
-              occurredAt: emittedAtMs,
-            });
+        const issue = buildOpenCodeRuntimeIssue({
+          code: 'opencode_empty_provider_response',
+          source: 'agent_session_error',
+          message: terminalWithoutText
+            ? 'OpenCode completed without publishing assistant text.'
+            : 'OpenCode did not publish assistant text before the completion grace expired.',
+          occurredAt: emittedAtMs,
+        });
         resetCurrentTurnObservations();
         await publishOpenCodeTurnFailed({
           publishRuntimeEvent,
@@ -1443,7 +1439,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     return foregroundToolTracker.hasActiveToolCalls();
   };
 
-  const settleCancelledTurn = async (turnId: string): Promise<boolean> => {
+  const settleCancelledTurn = async (turnId: string, reason: 'cancelled' | 'user' = 'cancelled'): Promise<boolean> => {
     if (!ownsActiveHostTurn(turnId)) return false;
     claimOpenCodeActiveTurnForTerminalEvent(state);
     foregroundToolTracker.reset();
@@ -1456,7 +1452,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       publishRuntimeEvent,
       scope: params.scope,
       turnId,
-      reason: 'cancelled',
+      reason,
       emittedAtMs: Date.now(),
     });
     return true;
@@ -1474,14 +1470,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (!ownsActiveHostTurn(hostTurnId)) return false;
     // Terminal history may arrive before the interrupt request responds.
     // A transport exception alone does not identify a native turn abort.
-    if (pendingCancellation?.turnId === hostTurnId && !(error instanceof Error) && isOpenCodeNativeAbortError(error)) {
-      return await settleCancelledTurn(hostTurnId);
+    if (!(error instanceof Error) && isOpenCodeNativeAbortError(error)) {
+      if (currentTurnPermissionRejected) return await settleCancelledTurn(hostTurnId, 'user');
+      if (pendingCancellation?.turnId === hostTurnId) return await settleCancelledTurn(hostTurnId);
     }
-    // OpenCode 2.6 ends a rejected permission by aborting the assistant message;
-    // the denial, not a provider failure, is that Turn's cause.
-    const permissionRejectionMessage = !(error instanceof Error) && isOpenCodeNativeAbortError(error)
-      ? currentTurnPermissionRejectionMessage
-      : null;
     const turnId = claimOpenCodeActiveTurnForTerminalEvent(state);
     if (!turnId) return false;
     const emittedAtMs = Date.now();
@@ -1492,12 +1484,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       scope: params.scope,
       turnId,
       emittedAtMs,
-      issue: permissionRejectionMessage !== null ? buildOpenCodeRuntimeIssue({
-        code: 'opencode_permission_denied',
-        source: 'permission_blocked',
-        message: permissionRejectionMessage,
-        occurredAt: emittedAtMs,
-      }) : buildOpenCodeProviderErrorIssue({
+      issue: buildOpenCodeProviderErrorIssue({
         code: 'opencode_provider_session_error',
         error,
         occurredAt: emittedAtMs,
@@ -1749,6 +1736,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (!rememberPermissionRequest(ask.requestId)) return;
 
     let reply: 'once' | 'always' | 'reject' = 'reject';
+    let decisionStoppedTurn = false;
     let message: string | null = null;
     const requestKey = buildPermissionRequestKey(ask.requestId);
     const requestTurnId = state.activeTurnId;
@@ -1801,6 +1789,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         );
         reply = mapOpenCodeApprovalResultToReply(decision,
           approvalRequest.subject.kind === 'tool' && approvalRequest.subject.name.startsWith('mcp__'));
+        decisionStoppedTurn = decision.status === 'declined' || decision.status === 'cancelled';
         message = readOpenCodeApprovalReplyMessage(decision);
       } catch (error) {
         if (permissionDecisionSignal?.isAborted() || !permissionRequestIsStillCurrent()) return;
@@ -1818,11 +1807,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           ...(message ? { message } : {}),
         });
         if (requestIsTurnScoped && await prepareCurrentPermissionReply()) {
-          if (reply === 'reject') {
-            currentTurnPermissionRejectionMessage = message
-              ? `OpenCode permission request was denied: ${message}`
-              : 'OpenCode permission request was denied.';
-          }
+          if (decisionStoppedTurn) currentTurnPermissionRejected = true;
           restartCurrentTurnAssistantHistoryGrace();
         }
       } catch (error) {

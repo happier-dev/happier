@@ -325,15 +325,15 @@ describe('createOpenCodeSessionRuntime', () => {
     publish({
       kind: 'turn-failed',
       sessionId: 'happier-session-child',
-      turnId: 'turn-permission-denied',
+      turnId: 'turn-provider-error',
       emittedAtMs: 14,
       issue: {
         v: 1,
-        code: 'opencode_permission_denied',
-        source: 'permission_blocked',
+        code: 'opencode_provider_session_error',
+        source: 'agent_session_error',
         occurredAt: 14,
         agentId: 'opencode',
-        sanitizedPreview: 'Native denial detail intentionally does not drive host classification.',
+        sanitizedPreview: 'Native provider detail.',
       },
     });
 
@@ -341,10 +341,10 @@ describe('createOpenCodeSessionRuntime', () => {
       expect.objectContaining({
         kind: 'turn-failed',
         diagnostic: expect.objectContaining({
-          code: 'opencode_permission_denied',
+          code: 'opencode_provider_session_error',
           details: {
             v: 1,
-            source: 'permission_blocked',
+            source: 'agent_session_error',
             agentId: 'opencode',
           },
         }),

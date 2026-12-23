@@ -38,8 +38,6 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'OpenCode, background Run: adds a message': 'A11: the message waits although OpenCode can take it now',
   'OpenCode, Session: says why the vendor refused': 'A6: the person reads "Authentication failed"',
   'OpenCode, background Run: says why the vendor refused': 'A6: the person reads "Authentication failed"',
-  'OpenCode, Session: runs a tool': 'refusing one tool ends as a failed turn ("Permission blocked"), not as a stopped one',
-  'OpenCode, background Run: runs a tool': 'refusing one tool ends as a failed turn ("Permission blocked"), not as a stopped one',
   ...Object.fromEntries(['Copilot', 'Kiro', 'FX', 'Antigravity', 'Oh My Pi'].map(agent =>
     [`${agent}, background Run: adds a message`, 'A11: a detached Run queues the message because its conversation adapter only opens a new turn'])),
   ...Object.fromEntries(['Kimi', 'Antigravity'].map(agent =>

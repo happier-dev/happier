@@ -174,7 +174,7 @@ function createContextFixture(options?: Readonly<{
               return { status: 'approved' as const, persistence: 'once' as const };
             }
             return {
-              status: 'denied' as const,
+              status: 'declined' as const,
               ...(result.rationale ? { rationale: result.rationale } : {}),
             };
           },
@@ -4853,7 +4853,7 @@ describe('createOpenCodeServerRuntime', () => {
     expect(client.sessionMessages).not.toHaveBeenCalled();
   });
 
-  it('reports user-denied OpenCode permissions as permission failures instead of empty provider responses', async () => {
+  it('cancels the turn after a tool denial when the provider goes idle', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
     const { ctx, harness, runtimeEvents } = createContextFixture({
@@ -4928,28 +4928,12 @@ describe('createOpenCodeServerRuntime', () => {
         toolCallId: 'call-denied-tool',
         isError: true,
       }),
-      expect.objectContaining({
-        kind: 'turn-failed',
-        issue: expect.objectContaining({
-          agentId: 'opencode',
-          code: 'opencode_permission_denied',
-          source: 'permission_blocked',
-          sanitizedPreview: expect.stringContaining('permission'),
-        }),
-      }),
+      expect.objectContaining({ kind: 'turn-cancelled', reason: 'user' }),
     ]));
-    expect(runtimeEvents).not.toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        kind: 'turn-failed',
-        issue: expect.objectContaining({
-          code: 'opencode_empty_provider_response',
-        }),
-      }),
-    ]));
-    expect(runtimeEvents.some((event) => event.kind === 'turn-complete')).toBe(false);
+    expect(runtimeEvents.some((event) => event.kind === 'turn-failed' || event.kind === 'turn-complete')).toBe(false);
   });
 
-  it('keeps the permission denial cause when OpenCode aborts the denied assistant message', async () => {
+  it('cancels the turn when OpenCode aborts the assistant message after a tool denial', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
     const { ctx, harness, runtimeEvents } = createContextFixture({
@@ -4997,16 +4981,12 @@ describe('createOpenCodeServerRuntime', () => {
 
     await runtime.waitForTurnCompletion();
 
-    const failures = runtimeEvents.filter((event) => event.kind === 'turn-failed');
-    expect(failures).toEqual([
-      expect.objectContaining({
-        issue: expect.objectContaining({ code: 'opencode_permission_denied', source: 'permission_blocked' }),
-      }),
-    ]);
-    expect(runtimeEvents.some((event) => event.kind === 'turn-complete')).toBe(false);
+    expect(runtimeEvents.filter((event) =>
+      event.kind === 'turn-cancelled' || event.kind === 'turn-failed' || event.kind === 'turn-complete',
+    )).toEqual([expect.objectContaining({ kind: 'turn-cancelled', reason: 'user' })]);
   });
 
-  it('reports user-denied OpenCode permissions as permission failures when no assistant history is recorded', async () => {
+  it('cancels after a tool denial when no assistant history is recorded', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
     const { ctx, harness, runtimeEvents } = createContextFixture({
@@ -5052,26 +5032,9 @@ describe('createOpenCodeServerRuntime', () => {
       requestId: 'per_denied_no_history',
       reply: 'reject',
     });
-    expect(runtimeEvents).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        kind: 'turn-failed',
-        issue: expect.objectContaining({
-          agentId: 'opencode',
-          code: 'opencode_permission_denied',
-          source: 'permission_blocked',
-          sanitizedPreview: expect.stringContaining('permission'),
-        }),
-      }),
-    ]));
-    expect(runtimeEvents).not.toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        kind: 'turn-failed',
-        issue: expect.objectContaining({
-          code: 'opencode_empty_provider_response',
-        }),
-      }),
-    ]));
-    expect(runtimeEvents.some((event) => event.kind === 'turn-complete')).toBe(false);
+    expect(runtimeEvents.filter((event) =>
+      event.kind === 'turn-cancelled' || event.kind === 'turn-failed' || event.kind === 'turn-complete',
+    )).toEqual([expect.objectContaining({ kind: 'turn-cancelled', reason: 'user' })]);
   });
 
   it('keeps the turn open after a delayed permission reply resets the idle assistant grace', async () => {
