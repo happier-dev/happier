@@ -436,8 +436,11 @@ async function renderRemovalOwner(
         machineCensus = { ...machineCensus, seq: next.seq, updatedAt: next.updatedAt, active: next.active, activeAt: next.activeAt,
             installationId: next.installationId ?? machineCensus.installationId,
             daemonStateVersion: next.daemonStateVersion,
+            replacedByMachineId: next.replacedByMachineId ?? null,
         };
-        storage.getState().applyMachines([next], true, { sourceServerId: scope.serverId });
+        // One replace publishes the Home's whole Machine list.
+        storage.getState().applyMachines(twoMachines ? [next, { ...machine, id: 'controller-2', installationId: 'installation-2' }] : [next],
+            true, { sourceServerId: scope.serverId });
         if (changes.active !== undefined) storage.getState().applyMachineActivityUpdates(
             [{ id: next.id, active: next.active, activeAt: next.updatedAt }], { sourceServerId: scope.serverId },
         );
@@ -1424,9 +1427,12 @@ it('keeps the Git source in Settings through a refused install and closes after 
     }
 });
 
-it.each(['before Preview', 'after Preview'] as const)('recovers mounted Add from Git when the Machine changes %s', async (change) => {
+it.each(['before Preview', 'after Preview', 'to a replacement after Preview'] as const)('recovers mounted Add from Git when the Machine changes %s', async (change) => {
     const locator = 'https://github.com/acme/example-compute';
+    const replaced = change === 'to a replacement after Preview';
+    const expectedTarget = replaced ? 'controller-2' : 'controller-1';
     const { hook, actionRequests, publishMachine } = await renderRemovalOwner('disable', [], {
+        secondMachine: replaced,
         gitActionResult: async (actionId) => actionId === 'plugins.git.preview' ? { ok: true, result: {
             ok: true, source: { locator }, resolvedCommit: 'a'.repeat(40),
             release: { kind: 'stableRelease', tag: 'v1.2.3' },
@@ -1448,36 +1454,50 @@ it.each(['before Preview', 'after Preview'] as const)('recovers mounted Add from
         await screen.pressByTestIdAsync(gitTab.props.testID);
         await waitForControl(screen, 'plugins.add.git.url');
         await act(async () => { screen.changeTextByTestId('plugins.add.git.url', locator); });
-        if (change === 'after Preview') {
+        if (change !== 'before Preview') {
             await screen.pressByTestIdAsync('plugins.add.git.preview');
             await vi.waitFor(() => expect(screen.findByTestId('plugins.add.git.review')?.props.disabled).toBe(false));
         }
 
-        await act(async () => { publishMachine({ active: false }); });
+        await act(async () => { publishMachine({ active: false, ...(replaced ? { replacedByMachineId: expectedTarget } : {}) }); });
         await vi.waitFor(() => expect(hook.getCurrent().executionMachineId).toBeNull());
         if (change === 'before Preview') {
             await screen.pressByTestIdAsync('plugins.add.git.preview');
             await waitForControl(screen, 'plugins.add.git.previewFailed-action');
         }
-        await act(async () => { publishMachine({ active: true, daemonStateVersion: 2 }); });
-        await vi.waitFor(() => expect(hook.getCurrent().executionMachineId).toBe('controller-1'));
+        if (replaced) {
+            await vi.waitFor(() => expect(hook.getCurrent().administrationTargetSelection.state.kind).toBe('replaced'));
+        } else {
+            await act(async () => { publishMachine({ active: true, daemonStateVersion: 2 }); });
+            await vi.waitFor(() => expect(hook.getCurrent().executionMachineId).toBe('controller-1'));
+        }
 
-        if (change === 'after Preview') {
+        if (change !== 'before Preview') {
             await screen.pressByTestIdAsync('plugins.add.git.review');
         }
-        const earlierPreviews = change === 'after Preview' ? 1 : 0;
+        const earlierPreviews = change === 'before Preview' ? 0 : 1;
         expect(gitRequests().map(({ actionId }) => actionId)).toEqual(Array(earlierPreviews).fill('plugins.git.preview'));
         expect(screen.findByTestId('plugins.add.git.url')?.props.value).toBe(locator);
+        if (replaced) {
+            await waitForControl(screen, 'plugins.add.git.previewFailed');
+            expect(screen.findByTestId('plugins.add.git.machine.current'), 'replacement picker in the retained Git draft').not.toBeNull();
+            await screen.pressByTestIdAsync('plugins.add.git.machine.current');
+            await waitForControl(screen, 'plugins.add.git.machine.picker-option:controller-2');
+            await screen.pressByTestIdAsync('plugins.add.git.machine.picker-option:controller-2');
+            await vi.waitFor(() => expect(hook.getCurrent().executionMachineId).toBe(expectedTarget));
+            expect(screen.findByTestId('plugins.add.git.url')?.props.value).toBe(locator);
+        }
         expect(screen.findByTestId('plugins.add.git.previewFailed-action')).not.toBeNull();
         await screen.pressByTestIdAsync('plugins.add.git.previewFailed-action');
-        expect(gitRequests().map(({ envelope }) => envelope.input)).toEqual(
-            Array(earlierPreviews + 1).fill({ machineId: 'controller-1', source: { locator } }),
-        );
+        await vi.waitFor(() => expect(gitRequests().map(({ envelope }) => envelope.input)).toEqual([
+            ...Array(earlierPreviews).fill({ machineId: 'controller-1', source: { locator } }),
+            { machineId: expectedTarget, source: { locator } },
+        ]));
         await vi.waitFor(() => expect(screen.findByTestId('plugins.add.git.review')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('plugins.add.git.review');
         await vi.waitFor(() => expect(screen.findByTestId('plugins.add.git.url')).toBeNull());
         expect(gitRequests().at(-1)).toMatchObject({ actionId: 'plugins.install', envelope: {
-            input: { machineId: 'controller-1', source: { kind: 'git', locator } },
+            input: { machineId: expectedTarget, source: { kind: 'git', locator } },
         } });
     } finally { await screen.unmount(); }
 });

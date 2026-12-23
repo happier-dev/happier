@@ -234,7 +234,8 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const previewGitSource = useEventCallback(state.previewGitSource);
     const openAdd = () => {
         const account = captureActiveServerAccountScopeCurrentness();
-        openPluginAddModal({ host, onPreviewGit: source => account.isCurrent() ? previewGitSource(source) : Promise.resolve(null) });
+        openPluginAddModal({ host, onPreviewGit: source => account.isCurrent() ? previewGitSource(source) : Promise.resolve(null),
+            ...('scope' in account ? { gitAccount: account } : {}) });
     };
     // Where each plugin runs across the Account, from the one plugin/machine matrix owner.
     const installedPresented = isFocused && layoutPresented && !legacyDiscoveryHandoff && activeView === 'installed';

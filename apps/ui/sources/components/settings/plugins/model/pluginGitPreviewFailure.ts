@@ -5,7 +5,7 @@ import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolve
 import { t } from '@/text';
 
 /** Why a Git link's Preview failed, and whether pressing Retry on the same input can succeed. */
-export type PluginGitPreviewFailure = Readonly<{ kind: 'failed'; message: string; retryable: boolean }>;
+export type PluginGitPreviewFailure = Readonly<{ kind: 'failed'; message: string; retryable: boolean; needsMachine?: true }>;
 
 /**
  * The `plugins.git.preview` refusal in plain words. Whether Retry can help is the registry owner's decision
@@ -14,6 +14,7 @@ export type PluginGitPreviewFailure = Readonly<{ kind: 'failed'; message: string
  * A code that is not a registry state keeps the Action owner's own message and its Retry.
  */
 export function describePluginGitPreviewFailure(failure: ActionExecuteFailure): PluginGitPreviewFailure {
+  if (failure.errorCode === 'needs_machine') return describePluginGitPreviewNeedsMachine();
   const recovery = registrySourceFailureRecovery(failure.errorCode);
   if (recovery === null) {
     return { kind: 'failed', retryable: true,
@@ -25,7 +26,7 @@ export function describePluginGitPreviewFailure(failure: ActionExecuteFailure): 
 /** No Machine to read the link on is the registry owner's `needs_machine` state: it says why, and it waits (Retry). */
 export function describePluginGitPreviewNeedsMachine(): PluginGitPreviewFailure {
   return { kind: 'failed', message: describeRegistrySourceStatus({ state: 'needs_machine' }),
-    retryable: registrySourceFailureRecovery('needs_machine') === 'waits' };
+    retryable: registrySourceFailureRecovery('needs_machine') === 'waits', needsMachine: true };
 }
 
 function describeGitSourceFailure(failure: ActionExecuteFailure): string {
