@@ -1168,11 +1168,12 @@ export class ConnectedServiceRefreshCoordinator {
     observed: ConnectedServiceCredentialRefreshResult,
     options: Readonly<{ force: boolean; reason: ConnectedServiceRefreshReason }>,
   ): Promise<ConnectedServiceCredentialRefreshResult> {
-    const stored = await readCredentialForRefresh({
+    const readStored = () => readCredentialForRefresh({
       api: this.params.api,
       credentials: this.params.credentials,
       binding,
     });
+    const stored = await readStored();
     const expiresAt = stored ? this.resolveExpiresAtForSource(stored) : null;
     const diagnose = (
       status: ConnectedServiceCredentialRefreshStatus,
@@ -1190,7 +1191,16 @@ export class ConnectedServiceRefreshCoordinator {
     }
     if (stored.revisionSemantics !== 'revisioned') return observed;
     const { credentialRevision } = stored;
-    if (await this.credentialHealthRequiresReconnect(binding, options, false)) {
+    const reconnectRequired = await this.credentialHealthRequiresReconnect(binding, options, false);
+    // This profile health endpoint does not identify the credential revision it describes.
+    const current = await readStored();
+    if (!current) {
+      return { status: 'credential_missing', credential: null, diagnostic: diagnose('credential_missing') };
+    }
+    if (current.revisionSemantics !== 'revisioned' || current.credentialRevision !== credentialRevision) {
+      return { status: 'lease_not_acquired', credential: null, diagnostic: diagnose('lease_not_acquired') };
+    }
+    if (reconnectRequired) {
       return {
         status: 'blocked_by_credential_health',
         credential: null,
@@ -1198,7 +1208,7 @@ export class ConnectedServiceRefreshCoordinator {
         diagnostic: diagnose('blocked_by_credential_health'),
       };
     }
-    // The credential can expire while its health is being read.
+    // The credential can expire while its health and revision are being checked.
     const now = this.params.now();
     if (typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt <= now) {
       // The next rotation belongs to the pending refresh or to the machine that wrote this revision.

@@ -2091,6 +2091,7 @@ afterEach(() => {
     { change: 'marked as needing a reconnect', status: 'blocked_by_credential_health' },
     { change: 'already expired', status: 'lease_not_acquired' },
     { change: 'expiring during the health check', status: 'lease_not_acquired' },
+    { change: 'replaced during the health check', status: 'lease_not_acquired' },
     { change: 'rotated here and marked as needing a reconnect', status: 'blocked_by_credential_health' },
     { change: 'rotated here and has since expired', status: 'lease_not_acquired' },
   ] as const)('does not hand a joining spawn preflight a credential that was $change while distribution is still pending', async ({ change, status }) => {
@@ -2133,6 +2134,17 @@ afterEach(() => {
         Object.assign(harness.api, {
           listConnectedServiceProfiles: vi.fn(async () => {
             harness.setClock(harness.now + 1);
+            return {
+              serviceId: 'claude-subscription',
+              profiles: [{ profileId: 'workA', status: 'connected' as const }],
+            };
+          }),
+        });
+      }
+      if (change === 'replaced during the health check') {
+        Object.assign(harness.api, {
+          listConnectedServiceProfiles: vi.fn(async () => {
+            await harness.rotateOnAnotherMachine('workA', 'newer-than-health-check-start');
             return {
               serviceId: 'claude-subscription',
               profiles: [{ profileId: 'workA', status: 'connected' as const }],

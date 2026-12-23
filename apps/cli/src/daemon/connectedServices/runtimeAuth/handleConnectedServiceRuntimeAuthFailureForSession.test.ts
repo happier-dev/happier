@@ -3462,7 +3462,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
     expect(continueAfterRuntimeAuthSwitch).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('settles runtime refresh against the current session binding (switched while waiting: %s)', async (switchesWhileWaiting) => {
+  it.each(['installs the credential', 'switches members', 'changes broker selection', 'exits'] as const)('settles runtime refresh when the runner %s while waiting', async (outcome) => {
     const switchCore = createConnectedServiceSessionAuthSwitchCore();
     const failingRevision = `csr_${'a'.repeat(22)}`;
     const refreshedRevision = `csr_${'b'.repeat(22)}`;
@@ -3474,6 +3474,10 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       credentialRevision: failingRevision,
     };
     let registered = original;
+    const childProcess: { exitCode: number | null; signalCode: NodeJS.Signals | null } = { exitCode: null, signalCode: null };
+    let exited = false;
+    const usesBroker = outcome === 'changes broker selection';
+    const switchesWhileWaiting = outcome === 'switches members' || usesBroker;
     let markRefreshStarted!: () => void;
     const refreshStarted = new Promise<void>((resolve) => { markRefreshStarted = resolve; });
     let finishRefresh!: () => void;
@@ -3512,14 +3516,21 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         },
       };
     });
+    const durableRunner: TrackedSession = {
+      startedBy: 'daemon',
+      happySessionId: 'sess_1',
+      pid: 0,
+      spawnOptions: { directory: '/tmp/project', existingSessionId: 'sess_1' },
+    };
     const restartSession = vi.fn();
     const switchAfterClassifiedFailure = vi.fn();
 
     const recovery = handleConnectedServiceRuntimeAuthFailureForSession({
-      getChildren: () => [{
+      getChildren: () => exited ? [] : [{
         startedBy: 'daemon',
         happySessionId: 'sess_1',
         pid: 123,
+        childProcess: childProcess as TrackedSession['childProcess'],
         spawnOptions: {
           directory: '/tmp/project',
           connectedServices: {
@@ -3537,6 +3548,9 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       }],
       switchCoordinator: { switchAfterClassifiedFailure },
       resolveRegisteredRuntimeAuthFailureSource: () => registered,
+      resolveCurrentRuntimeAuthFailureSource: async () => registered,
+      resolveDurableSessionForRuntimeAuthRecovery: async () => exited ? durableRunner : null,
+      ...(usesBroker ? { runtimeAuthApply: providerOwnedBrokerRuntimeAuthCapability } : {}),
       onRuntimeAuthRecoverySuccess,
       switchCore,
       credentialRefreshService: {
@@ -3552,7 +3566,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         profileId: 'primary',
         groupId: 'main',
         groupGeneration: original.generation,
-        credentialRevision: failingRevision,
+        credentialRevision: usesBroker ? null : failingRevision,
         resetsAtMs: null,
         planType: null,
         rateLimits: null,
@@ -3565,6 +3579,11 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         sessionId: 'sess_1',
         reason: switchesWhileWaiting ? 'manual' : 'automatic_runtime_failure',
         execute: async () => {
+          if (outcome === 'exits') {
+            childProcess.exitCode = 1;
+            exited = true;
+            return;
+          }
           registered = switchesWhileWaiting
             ? { ...original, profileId: 'backup', generation: 5, credentialRevision: `csr_${'c'.repeat(22)}` }
             : { ...original, credentialRevision: refreshedRevision };
@@ -3576,10 +3595,14 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
 
     await expect(recovery).resolves.toMatchObject(switchesWhileWaiting
       ? { status: 'recovery_superseded', reason: 'source_tuple_mismatch' }
-      : { status: 'credential_refreshed', restartRequested: false });
+      : { status: 'credential_refreshed', restartRequested: outcome === 'exits' });
     expect(onRuntimeAuthRecoverySuccess).toHaveBeenCalledTimes(switchesWhileWaiting ? 0 : 1);
     expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
-    expect(restartSession).not.toHaveBeenCalled();
+    if (outcome === 'exits') {
+      expect(restartSession).toHaveBeenCalledExactlyOnceWith(durableRunner);
+    } else {
+      expect(restartSession).not.toHaveBeenCalled();
+    }
   });
 
   it('does not force-refresh the same active profile twice while re-evaluating group eligibility', async () => {
