@@ -2910,6 +2910,7 @@ export const ca: TranslationStructure = {
         failureGeneric: "L'acció aprovada ha fallat",
         failureNoReason: "No s'ha registrat cap motiu.",
         liveOriginUnavailable: "El procés que ha demanat l’aprovació no està disponible. Torna a sol·licitar l’acció.",
+        approveWhereAsked: "Aprova-ho a la finestra des d’on ho has demanat. Si aquesta finestra està tancada, rebutja-ho i torna-ho a demanar.",
         failureDispatchRefused: 'La màquina no ha acceptat la sol·licitud. La causa és a Detalls tècnics.',
         failureUnworded: 'S’ha aturat abans d’acabar. La causa és a Detalls tècnics.',
         failureNamed: ({ action }: { action: string }) => `No s'ha pogut completar: ${action}`,

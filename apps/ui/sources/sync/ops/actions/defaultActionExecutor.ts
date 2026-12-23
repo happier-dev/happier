@@ -110,7 +110,8 @@ import { buildMachineAgentInventoryKey, buildMachineAgentsDetectRequest, project
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { agentRoutingIdAddressesContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, listApprovalArtifactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { StoredApprovalRequestSchema, readApprovalRequesterDecisionV1, resolveApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { StoredApprovalRequestSchema, readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation } from '@/sync/api/externalActionAccountTransport';
@@ -4229,6 +4230,13 @@ function deferActionPort<T>(create: () => T): () => T {
       if (holdsLiveApprovalWaiter(artifactId)) return { kind: 'local' };
       const executor = resolveApprovalExecutor(request);
       if (executor.kind === 'app') return { kind: 'local' };
+      // An unsigned blocking Ask that names no Machine is finished only by the window that waits on it (a signed one
+      // is held by its daemon; a live terminal has its own route). Another window refuses before it records
+      // consent, so the Ask stays open there.
+      if (executor.kind === 'live_invocation' && !executor.daemonMachineId && request.approval?.flow === 'blocking'
+        && !request.executionOriginV1.externalActionExecutionAuthorization && readLiveCliApprovalOriginScope(request) === null) {
+        return { ...buildApprovalOriginFailure('live_invocation_unavailable'), effectAttempted: false };
+      }
       // Leave the Ask open when the exact daemon needs an Account credential.
       if (accountContext.credentialAuthorityKind !== 'account' && executor.kind === 'daemon'
         && !(request.actionId === 'plugins.install' && readPluginInstallApprovalPendingReview(request.preview))) {

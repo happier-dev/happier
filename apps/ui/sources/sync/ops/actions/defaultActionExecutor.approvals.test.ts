@@ -1031,7 +1031,13 @@ describe('createDefaultActionExecutor approvals', () => {
             const decided = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context());
             expect(decided, JSON.stringify(decided)).toMatchObject(live ? { ok: true }
                 : { ok: false, errorCode: 'approval_origin_unavailable', effectAttempted: false });
-            expectReusableApproval(artifactId);
+            if (live) expectReusableApproval(artifactId);
+            else {
+                // No window here can finish this Ask, so it records nothing and stays open for the window that waits on it.
+                expect(persistedApproval(artifactId)).toMatchObject({ status: 'open' });
+                expect(decided).toMatchObject({ details: { reason: 'live_invocation_unavailable' } });
+                expect(outgoing).toEqual([]);
+            }
             expect(coordinator.getLiveWaiterCount(artifactId)).toBe(0);
             if (completed) await expect(completed).resolves.toMatchObject({ decision: 'approve', request: { status: 'approved' } });
             expect(homes.requestsFor('/v1/actions/approval.request.decide')).toEqual([]);
@@ -1177,9 +1183,11 @@ describe('createDefaultActionExecutor approvals', () => {
         if (currentInventory === 'none') expect(machineReads.length).toBeGreaterThan(0);
         else expect(machineReads).toHaveLength(0);
         expect(outgoing).toEqual([]);
-        // The app commits only the human decision. It does not execute the
-        // target and strand the original caller with redacted Artifact history.
-        expect(persistedApproval(artifactId)).toMatchObject({ status: 'approved' });
+        // The daemon holding the waiter records the decision and resumes the original caller; the app writes
+        // nothing itself, so there is one place that decides and the caller is not stranded with redacted history.
+        // The daemon side of this order (record approve, run once, end executed) is proven through its real
+        // executor in the Workflow Ask and signed SDK cases (coordinator.actionApproval, remoteDecider.composed).
+        expect(persistedApproval(artifactId)).toMatchObject({ status: 'open' });
         expect(persistedApproval(artifactId)).not.toHaveProperty('execution');
     });
 

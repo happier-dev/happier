@@ -1890,6 +1890,7 @@ const enApprovals = {
   failureGeneric: 'The approved action failed',
   failureNoReason: 'No reason was recorded.',
   liveOriginUnavailable: "The process that requested approval is unavailable. Request the action again.",
+  approveWhereAsked: "Approve this in the window where you asked for it. If that window is closed, decline this and ask again.",
   failureDispatchRefused: 'The machine didn’t accept the request. The cause is under Technical details.',
   failureUnworded: 'It stopped before it finished. The cause is under Technical details.',
   failureNamed: ({ action }: { action: string }) => `Couldn't finish: ${action}`,

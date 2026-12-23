@@ -2685,6 +2685,7 @@ export const de: TranslationStructure = {
         failureGeneric: 'Die freigegebene Aktion ist fehlgeschlagen',
         failureNoReason: 'Es wurde kein Grund aufgezeichnet.',
         liveOriginUnavailable: "Der Prozess, der die Genehmigung angefordert hat, ist nicht verfügbar. Fordere die Aktion erneut an.",
+        approveWhereAsked: "Genehmige das in dem Fenster, in dem du es angefordert hast. Ist dieses Fenster geschlossen, lehne es ab und frage erneut an.",
         failureDispatchRefused: 'Die Maschine hat die Anfrage nicht angenommen. Die Ursache steht unter Technische Details.',
         failureUnworded: 'Der Vorgang wurde vor dem Abschluss beendet. Die Ursache steht unter Technische Details.',
         failureNamed: ({ action }: { action: string }) => `Nicht abgeschlossen: ${action}`,

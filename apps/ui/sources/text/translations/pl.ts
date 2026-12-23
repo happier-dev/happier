@@ -2907,6 +2907,7 @@ export const pl: TranslationStructure = {
     failureGeneric: 'Zatwierdzona akcja nie powiodła się',
     failureNoReason: 'Nie zapisano przyczyny.',
     liveOriginUnavailable: "Proces, który poprosił o zatwierdzenie, jest niedostępny. Poproś ponownie o wykonanie działania.",
+    approveWhereAsked: "Zatwierdź to w oknie, w którym o to poprosiłeś. Jeśli to okno jest zamknięte, odrzuć prośbę i poproś ponownie.",
     failureDispatchRefused: 'Maszyna nie przyjęła żądania. Przyczyna jest w Szczegółach technicznych.',
     failureUnworded: 'Zatrzymało się przed zakończeniem. Przyczyna jest w Szczegółach technicznych.',
     failureNamed: ({ action }: { action: string }) => `Nie udało się dokończyć: ${action}`,

@@ -2887,6 +2887,7 @@ export const zhHans: TranslationStructure = {
     failureGeneric: '已批准的操作失败了',
     failureNoReason: '未记录原因。',
     liveOriginUnavailable: "请求批准的进程已不可用。请重新请求此操作。",
+    approveWhereAsked: "请在你发出请求的窗口中批准。如果该窗口已关闭，请拒绝此请求并重新发起。",
     failureDispatchRefused: '该机器未接受此请求。原因见技术详情。',
     failureUnworded: '它在完成前停止了。原因见技术详情。',
     failureNamed: ({ action }: { action: string }) => `未能完成：${action}`,

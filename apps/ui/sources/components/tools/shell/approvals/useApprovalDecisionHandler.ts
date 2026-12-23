@@ -123,6 +123,12 @@ export function presentApprovalFailure(
         && 'nativeErrorReason' in cause && cause.nativeErrorReason === 'unregistered') {
         return { reason: t('approvals.liveOriginUnavailable'), code };
     }
+    // Only the window that is waiting on this Ask can finish it; the Ask stays open there.
+    const refusalReason = typeof error === 'object' && error !== null && 'details' in error
+        && typeof error.details === 'object' && error.details !== null && 'reason' in error.details ? error.details.reason : null;
+    if (code === 'approval_origin_unavailable' && refusalReason === 'live_invocation_unavailable') {
+        return { reason: t('approvals.approveWhereAsked'), code };
+    }
     if (!(error instanceof ApprovalExecutionError)) {
         if (availability.uncertain) return { reason: t('errors.scmOutcomeUnknown'), code: diagnosticCode ?? availability.transient?.code ?? null };
         if (availability.transient) return { reason: availability.transient.message, code: diagnosticCode ?? availability.transient.code };
