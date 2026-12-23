@@ -147,6 +147,8 @@ import { ProjectWorkerDependencyV1Schema } from '@happier-dev/protocol/workspace
 import { isSignedWorkspaceSyncHandoffReleaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, WorkspaceSyncSeedCarrierV1Schema,
     type WorkspaceSyncSeedCarrierV1 } from '@happier-dev/protocol/socketRpc';
 import { WorkspaceSyncCommittedCopyPreviewResultV1Schema, WorkspaceSyncCommittedCopyTargetResultV1Schema, WorkspaceSyncCommittedCopyInspectV1Schema, WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
+import { proveMachineRpcAccountRequestV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { sealRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomBytes } from 'node:crypto';
 import { USAGE_SOURCES_INVALIDATION_EVENT_V1, type UsageSourcesInvalidationV1 } from '@happier-dev/protocol/usage/usageSources';
@@ -5078,6 +5080,10 @@ export class ApiMachineClient {
                 },
             },
         };
+        const installedCredentials = this.lifecycleDependencies.installedCredentials;
+        const request = codec.mode === 'e2ee' && installedCredentials && params && typeof params === 'object'
+            ? proveMachineRpcAccountRequestV1({ machineId: this.machine.id, method }, params, resolveAccountProofKeys(installedCredentials))
+            : params;
         if (handlerRetirement) socket.on(SOCKET_RPC_EVENTS.UNREGISTERED, onUnregistered);
         let answeringClients: readonly SocketRpcAnsweringClientCandidateV1[] | undefined;
         try {
@@ -5087,7 +5093,7 @@ export class ApiMachineClient {
                 socket,
                 target: { kind: 'machine', id: this.machine.id },
                 method,
-                params,
+                params: request,
                 content,
                 timeoutMs,
                 signal,

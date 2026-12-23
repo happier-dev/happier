@@ -30,7 +30,9 @@ import {
 } from '@happier-dev/sync-client';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createPrivateContinuationTransportError } from '@/sync/domains/machines/peer/mediation/rpc/client';
-import { areCredentialsEqual, TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { areCredentialsEqual, readAccountE2eeCustody, TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { proveMachineRpcAccountRequestV1, readProvenMachineRpcAccountRequestV1, verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { resolveAccountProofKeys } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
 import { Encryption } from '@/sync/encryption/encryption';
 import { createOpaqueTokenCacheKey } from '@/sync/runtime/opaqueTokenCacheKey';
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
@@ -1066,6 +1068,8 @@ class ApiSocket {
             decodeResult?: (raw: unknown) => R;
             /** Reports the content mode this exact call is sealed with. */
             onContentMode?: (mode: 'plain' | 'e2ee') => void;
+            /** The answering side is another App of this Account, which requires the Account key proof on an encrypted Machine. */
+            proveToOwnApps?: boolean;
             /** The Account the caller named; this socket sends only while it still serves that Account. */
             accountId?: string;
         },
@@ -1110,7 +1114,9 @@ class ApiSocket {
             const controller = this.requestConfigurationAbortController;
             const capturedToken = config.token;
             const machineContext = capturedEncryption?.getMachineEncryptionContext(machineId) ?? capturedMachine ?? config;
-            const { readAdmission, decodeResult, onContentMode: _onContentMode, accountId: _accountId, ...rpcOptions } = options ?? {};
+            const { readAdmission, decodeResult, onContentMode: _onContentMode, accountId: _accountId, proveToOwnApps, ...rpcOptions } = options ?? {};
+            const request = proveToOwnApps && !usePlaintextParams && config.credentials && params && typeof params === 'object'
+                ? proveMachineRpcAccountRequestV1({ machineId, method }, params, resolveAccountProofKeys(config.credentials)) : params;
             const assertCurrent = () => {
                 if (this.config !== config || config.token !== capturedToken || this.requestConfigurationAbortController !== controller || controller.signal.aborted
                     || !isMachineCurrent()) throw new StaleServerGenerationError();
@@ -1139,7 +1145,7 @@ class ApiSocket {
                 randomBytes: getRandomBytes,
                 target: { kind: 'machine', id: machineId },
                 method,
-                params,
+                params: request,
                 content: usePlaintextParams
                     ? { mode: 'plain' }
                     : { mode: 'e2ee', responseContentVersion: 1, cipher: machineEncryption! },
@@ -1170,6 +1176,7 @@ class ApiSocket {
         const method = resolveDesktopUiActionClientRpcMethod(input.request.actionId, input.request.input) ?? RPC_METHODS.UI_ACTION_EXECUTE;
         const result = await this.machineRPC(input.machineId, method, input.request, {
             answeringClient: input.answeringClient ?? {},
+            proveToOwnApps: true,
             signal: input.signal,
             onResponse: response => {
                 const candidates = SocketRpcAnsweringClientCandidatesV1Schema.safeParse(
@@ -2501,7 +2508,8 @@ class ApiSocket {
      * Dispatch one inbound machine-scoped reverse-RPC request (the `rpc-request` ack body).
      *
      * Mirrors the daemon-side `RpcHandlerManager.handleRequest` contract so the daemon's
-     * `callConnectedClientRpc` round-trips symmetrically: params arrive machine-encrypted, the
+     * `callConnectedClientRpc` round-trips symmetrically: params arrive machine-encrypted with
+     * the caller's Account key proof, the
      * response is machine-encrypted back. Every failure mode (no machine key, unknown method, bad
      * params, handler throw) returns a fail-closed payload so the daemon treats it as "no UI" rather
      * than ever observing a fabricated success.
@@ -2577,6 +2585,18 @@ class ApiSocket {
             if (decryptedParams === null) {
                 const response = { error: 'Invalid RPC params' };
                 return await respond(response);
+            }
+            if (!usePlaintextParams) {
+                // The Machine key shows which Machine is meant, not who asks. A caller on this Account's own
+                // computers or Apps also proves the Account key, which leaves the request before its handler reads it.
+                const credentials = config?.credentials;
+                const { request: proven, proof } = readProvenMachineRpcAccountRequestV1(
+                    { machineId, method: method.slice(separatorIndex + 1) }, decryptedParams);
+                // An Account that moved to Plain keeps no current key to prove.
+                const admitted = !!proven && !!credentials && (readAccountE2eeCustody(credentials) === 'historical'
+                    || verifyRequesterAccountKeyProofV1({ request: proven, proof, accepts: resolveAccountProofKeys(credentials) }));
+                if (!admitted) return await respond({ error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+                decryptedParams = proven.request;
             }
             if (context?.signal.aborted || this.inboundMachineRpcHandlers.get(method) !== handler) {
                 return await respond({ error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });

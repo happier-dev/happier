@@ -10,12 +10,45 @@ import { CURRENT_UI_CONTEXT_READ_ACTION_ID } from '@happier-dev/protocol/actions
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { ApiMachineClient } from './apiMachine';
+import { readProvenMachineRpcAccountRequestV1, verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { createMachineContentCodec } from './machine/machineStoredContent';
+import type { StoredCredentials } from '@/persistence';
+import { socketRpcCodec } from '@happier-dev/sync-client';
 import type { Machine } from './types';
 
 const plainMachine: Machine = { id: 'machine-plain-1', encryptionMode: 'plain', metadata: null, metadataVersion: 0,
   daemonState: null, daemonStateVersion: 0 };
 
 describe('ApiMachineClient reverse client RPC principal', () => {
+  it('proves the Account key to its Apps inside an encrypted request, and sends a Plain request unchanged', async () => {
+    const ownerToken = `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`;
+    const machineKey = new Uint8Array(32).fill(5);
+    const installedCredentials: StoredCredentials = { token: ownerToken,
+      encryption: { type: 'dataKey', machineKey, publicKey: new Uint8Array(32).fill(6) } };
+    const target = { machineId: 'machine-e2ee-1', method: 'ui.context.read' };
+    const encrypted: Machine = { ...plainMachine, id: target.machineId, encryptionMode: 'e2ee',
+      encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'dataKey' };
+    const sent: unknown[] = [];
+    const socket = createApiSessionSocketStub({ connected: true, emitWithAck: async (_event, payload) => {
+      sent.push((payload as { params?: unknown }).params);
+      return { ok: false, error: 'closed', errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
+    } });
+    for (const machine of [encrypted, plainMachine]) {
+      const client = new ApiMachineClient(ownerToken, machine, undefined, { installedCredentials });
+      Reflect.set(client, 'socket', socket);
+      await client.callConnectedClientRpc(target.method, { what: 'screen' }, { principalAccountId: 'owner' });
+    }
+    expect(sent).toHaveLength(2);
+    const codec = createMachineContentCodec(encrypted);
+    const { params } = await socketRpcCodec.decodeRequestParams({ mode: 'e2ee', cipher: {
+      encryptRaw: async value => codec.encodeRpc(value), decryptRaw: async value => codec.decodeRpc(value) } }, sent[0], `${target.machineId}:${target.method}`);
+    const proven = readProvenMachineRpcAccountRequestV1(target, params);
+    expect(proven.request).toMatchObject({ request: { what: 'screen' } });
+    expect(verifyRequesterAccountKeyProofV1({ request: proven.request, proof: 'proof' in proven ? proven.proof : undefined,
+      accepts: { contentKey: machineKey } })).toBe(true);
+    expect(JSON.stringify(sent[1])).not.toContain('accountKeyProof');
+  });
+
   it('sends no reverse client RPC for another Account through any daemon route into its own Apps', async () => {
     // MACH-PRINCIPAL-AUDIT-1116 A-R4 / SEC 1116C: the Machine socket reaches the daemon
     // Account's Apps; a hosted member's client, plugin or App-view Action never uses them.

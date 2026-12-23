@@ -15,6 +15,9 @@ import { sealMachineLiveStreamEnvelopeV1 } from '@happier-dev/protocol/machines/
 import { MACHINE_LIVE_STREAM_SOCKET_EVENT, type MachineLiveStreamStartRequestV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { fetchAndApplyMachines } from '@/sync/engine/machines/syncMachines';
 import { encodeBase64 } from '@/encryption/base64';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { proveMachineRpcAccountRequestV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { resolveAccountProofKeys } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 // Ordinary transport lifecycles share one real module graph and retire their concrete sockets.
@@ -37,7 +40,7 @@ vi.mock('@/utils/system/runtimeFetch', () => {
 });
 
 async function boot(socketRole?: Readonly<{ clientType: 'session-scoped'; sessionId: string }>, encryption: Encryption | null = null,
-    serverId = 'socket-test-home') {
+    serverId = 'socket-test-home', credentials?: AuthCredentials) {
     const boundary = createSocketIoBoundaryStub();
     ioSpy.mockReturnValue(boundary.socket);
     const { apiSocket } = await import('./apiSocket');
@@ -45,7 +48,9 @@ async function boot(socketRole?: Readonly<{ clientType: 'session-scoped'; sessio
     const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
     resetReachability = resetServerReachabilitySupervisors;
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'self' })).toString('base64')}.signature`;
-    const config = { endpoint: 'https://server.example.test/', token, serverId,
+    const config = { endpoint: 'https://server.example.test/', token: credentials?.token ?? token,
+        // A signed-in socket without a named Home belongs to the active one.
+        ...(credentials ? { credentials } : { serverId }),
         generation: 1, ...(socketRole ? { socketRole, request: await createViewerRequest() } : {}) };
     apiSocket.initialize(config, encryption);
     await vi.waitFor(() => expect(boundary.socket.connected).toBe(true));
@@ -285,7 +290,9 @@ describe('apiSocket transports and roles', () => {
         const encryption = await Encryption.create(secret);
         const cold = createMachineFixture({ id: machineId, storageMode: 'e2ee', availability: { kind: 'available' } });
         storage.setState({ machines: { [machineId]: cold }, machineListStatusByServerId: { [serverId]: 'loading' } });
-        const { apiSocket, socket, trigger } = await boot(undefined, encryption, serverId);
+        const credentials: AuthCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'self' })).toString('base64')}.signature`,
+            secret: encodeBase64(secret, 'base64url') };
+        const { apiSocket, socket, trigger } = await boot(undefined, encryption, serverId, credentials);
         const method = `${machineId}:${RPC_METHODS.UI_ACTION_EXECUTE}`;
         const request = { v: 1, actionId: 'widgets.area.layout.select', input: { surface: {
             serverId, accountId: 'self', owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId: 'costs' },
@@ -296,7 +303,8 @@ describe('apiSocket transports and roles', () => {
         const content = { mode: 'e2ee' as const, cipher: source.getMachineEncryption(machineId)! };
         const callId = '0123456789abcdef0123456789abcdef';
         const requestId = 'early-reverse-action-request';
-        const params = await socketRpcCodec.encodeParams(content, request, { method, callId });
+        const params = await socketRpcCodec.encodeParams(content, proveMachineRpcAccountRequestV1(
+            { machineId, method: RPC_METHODS.UI_ACTION_EXECUTE }, request, resolveAccountProofKeys(credentials)), { method, callId });
         const acknowledgement = createDeferred<unknown>();
         const acknowledge = vi.fn(acknowledgement.resolve);
         try {

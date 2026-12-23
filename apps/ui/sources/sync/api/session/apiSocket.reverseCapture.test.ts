@@ -29,6 +29,8 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import type { UiActionDispatchRequestV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
+import { proveMachineRpcAccountRequestV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { resolveAccountProofKeys } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
 
 type SocketEventHandler = (...args: unknown[]) => void;
 type SocketStub = ReturnType<typeof createSocketIoBoundaryStub>['socket'];
@@ -59,8 +61,17 @@ function createMachineEncryption() {
 const callId = '0123456789abcdef0123456789abcdef';
 const endpoint = 'https://api.example.test';
 const callerContent = { mode: 'e2ee' as const, cipher: createMachineEncryption() };
-async function invokeMachineRpc(handler: SocketEventHandler, method: string, data: unknown, requestId?: string) {
-    const params = await socketRpcCodec.encodeParams(callerContent, data, { method, callId });
+const accountSecret = encodeBase64(new Uint8Array(32).fill(17), 'base64url');
+const encryptedCredentials: AuthCredentials = { token: createAccountTokenForTests('reverse-rpc-account'), secret: accountSecret };
+/** What the person's own computer sends: the request with its Account key proof, under the Machine key. */
+async function encodeOwnParams(qualifiedMethod: string, data: object, credentials = encryptedCredentials) {
+    const separator = qualifiedMethod.indexOf(':');
+    const target = { machineId: qualifiedMethod.slice(0, separator), method: qualifiedMethod.slice(separator + 1) };
+    return await socketRpcCodec.encodeParams(callerContent,
+        proveMachineRpcAccountRequestV1(target, data, resolveAccountProofKeys(credentials)), { method: qualifiedMethod, callId });
+}
+async function invokeMachineRpc(handler: SocketEventHandler, method: string, data: object, requestId?: string) {
+    const params = await encodeOwnParams(method, data);
     return new Promise<unknown>(resolve => handler({ method, params, ...(requestId ? { requestId } : {}) }, resolve));
 }
 function machineDecryptAck(ack: unknown) {
@@ -87,9 +98,11 @@ async function bootApiSocket(params: Readonly<{
     credentials?: AuthCredentials;
 }>) {
     rpcBoundary.socket = params.socket;
+    // A signed-in socket connects only for the active Home.
+    await upsertAndActivateServer({ serverUrl: endpoint, scope: 'device' });
     apiSocket.initialize(
-        { endpoint, token: params.credentials?.token ?? params.token ?? 'token-a',
-            ...(params.credentials ? { credentials: params.credentials } : {}) },
+        { endpoint, token: params.credentials?.token ?? params.token ?? encryptedCredentials.token,
+            ...(params.token && !params.credentials ? {} : { credentials: params.credentials ?? encryptedCredentials }) },
         {
             getSessionEncryption: () => null,
             getMachineEncryption: params.getMachineEncryption,
@@ -99,6 +112,7 @@ async function bootApiSocket(params: Readonly<{
 
     await vi.waitFor(() => {
         expect(getRegisteredHandler(params.socket, SOCKET_RPC_EVENTS.REQUEST)).toBeTypeOf('function');
+        expect(params.socket.connected).toBe(true);
     });
 
     return apiSocket;
@@ -106,11 +120,10 @@ async function bootApiSocket(params: Readonly<{
 
 async function bootWithAccountMode(boundary: ReturnType<typeof createSocketStub>, mode: 'plain' | 'e2ee',
     getMachineEncryption: (machineId: string) => unknown = () => null) {
-    await upsertAndActivateServer({ serverUrl: endpoint, scope: 'device' });
     const accountId = 'reverse-rpc-account';
     const token = createAccountTokenForTests(accountId);
     const credentials: AuthCredentials = mode === 'plain' ? { token }
-        : { token, secret: encodeBase64(new Uint8Array(32).fill(17), 'base64url') };
+        : { token, secret: accountSecret };
     await bootApiSocket({ socket: boundary.socket, credentials, getMachineEncryption });
     await vi.waitFor(() => expect(boundary.socket.connected).toBe(true));
     const witness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
@@ -164,7 +177,7 @@ describe('apiSocket inbound machine-scoped reverse RPC (RU2 G1)', () => {
         });
         try {
             const receive = getRegisteredHandler(socket, SOCKET_RPC_EVENTS.REQUEST)!;
-            const params = await socketRpcCodec.encodeParams(callerContent, {}, { method, callId });
+            const params = await encodeOwnParams(method, {});
             const ack = await new Promise<unknown>(resolve => receive({ method, params }, (value: unknown) => {
                 expect(effects).toEqual([]);
                 resolve(value);
@@ -244,7 +257,7 @@ describe('apiSocket inbound machine-scoped reverse RPC (RU2 G1)', () => {
                     : Object.assign(new Error('request failed token=PRIVATE_TOKEN'), { code: 'ECONNRESET' });
             });
             try {
-                const params = await socketRpcCodec.encodeParams(content, {}, { method, callId });
+                const params = mode === 'plain' ? await socketRpcCodec.encodeParams(content, {}, { method, callId }) : await encodeOwnParams(method, {});
                 const ack = await new Promise<unknown>(resolve => receive({ method, params }, resolve));
                 const result = await socketRpcCodec.decodeResult(content, { ok: true, result: ack }, callId);
                 expect(result).toEqual({ error: expect.stringContaining('request failed'), failureCause: cause ?? {
@@ -336,7 +349,7 @@ describe('apiSocket inbound machine-scoped reverse RPC (RU2 G1)', () => {
             if (event === SOCKET_RPC_EVENTS.UNREGISTER) order.push('unregistered');
             return emit?.(event, ...args) ?? socket;
         });
-        const params = await socketRpcCodec.encodeParams(callerContent, {}, { method, callId });
+        const params = await encodeOwnParams(method, {});
         const ack = new Promise<unknown>(resolve => receive({ method, params }, (value: unknown) => {
             order.push('receipt');
             resolve(value);
@@ -354,6 +367,31 @@ describe('apiSocket inbound machine-scoped reverse RPC (RU2 G1)', () => {
             expect(order).toEqual(['receipt', 'unregistered']);
             dispose();
         }
+    });
+
+    it('answers an encrypted Account only when the request proves the Account key', async () => {
+        const { socket } = createSocketStub();
+        const machineEncryption = createMachineEncryption();
+        await bootApiSocket({ socket, getMachineEncryption: () => machineEncryption });
+        const received: unknown[] = [];
+        const method = 'machine-1:ui.context.read';
+        const dispose = apiSocket.registerMachineScopedRpcHandler('machine-1', 'ui.context.read', async raw => { received.push(raw); return { screen: 'open' }; });
+        const receive = getRegisteredHandler(socket, SOCKET_RPC_EVENTS.REQUEST)!;
+        const send = async (params: unknown) => await machineDecryptAck(await new Promise<unknown>(resolve => receive({ method, params }, resolve)));
+        const encode = (data: object) => socketRpcCodec.encodeParams(callerContent, data, { method, callId });
+        const otherSecret: AuthCredentials = { token: encryptedCredentials.token, secret: encodeBase64(new Uint8Array(32).fill(18), 'base64url') };
+        const request = { what: 'screen' };
+        const proven = proveMachineRpcAccountRequestV1({ machineId: 'machine-1', method: 'ui.context.read' }, request, resolveAccountProofKeys(encryptedCredentials));
+        const elsewhere = proveMachineRpcAccountRequestV1({ machineId: 'machine-2', method: 'ui.context.read' }, request, resolveAccountProofKeys(encryptedCredentials));
+        try {
+            for (const params of [await encode(request), await encodeOwnParams(method, request, otherSecret),
+                await encode({ ...proven, what: 'clipboard' }), await encode(elsewhere)]) {
+                expect(await send(params)).toMatchObject({ errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+            }
+            expect(received).toEqual([]);
+            expect(await send(await encode(proven))).toEqual({ screen: 'open' });
+            expect(received).toEqual([request]);
+        } finally { dispose(); }
     });
 
     it('refuses redirected and unbound requests before invoking the reverse handler', async () => {

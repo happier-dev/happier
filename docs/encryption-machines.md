@@ -98,6 +98,14 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   replacement, the current root is required. A missing or mismatched proof
   asks the sender to update. A root proof received by a Machine that still
   holds the predecessor key asks the person to pair that Machine again.
+- **Calls to the person's own Apps.** A daemon or another App that asks an open
+  App to run a client Action, answer a Voice Action or capture its browser adds
+  the same proof on an encrypted Machine. The answering App
+  (`handleInboundMachineRpcRequest` in `apiSocket.ts`) checks it with the key it
+  holds before any handler runs, and answers `METHOD_NOT_FOUND` otherwise. A
+  device that still holds the predecessor key after a recovery-key replacement
+  counts as not reachable until it is paired again. Plain Accounts, and an App
+  that kept its keys after moving to Plain, need no proof.
 - **Another person's Machine.** The encrypted Action transport uses a
   one-request key sealed to the installation. Scoped Session and Review
   starts seal only Session material and selected secrets. Encrypted Workflow
