@@ -16996,6 +16996,7 @@ const sessionEmbeddedTranslations = { 'zh-Hans': translated({
         respondInSession: '打开会话以回复。',
         regionLabel: ({ title }) => `会话：${title}`,
         newChatWelcome: '我们要做什么？',
+        stoppedByPerson: '有人停止了此聊天。对方需要恢复聊天，你才能发送消息。',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

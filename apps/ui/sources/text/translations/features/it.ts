@@ -17115,6 +17115,7 @@ const sessionEmbeddedTranslations = { it: translated({
         respondInSession: 'Apri la sessione per rispondere.',
         regionLabel: ({ title }) => `Sessione: ${title}`,
         newChatWelcome: 'Su cosa lavoriamo?',
+        stoppedByPerson: 'Qualcuno ha interrotto questa chat. Deve riprenderla prima che tu possa inviare un messaggio.',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

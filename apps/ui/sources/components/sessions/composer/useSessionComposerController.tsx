@@ -4928,7 +4928,8 @@ export function useSessionComposerController({
             if (!sessionAccountLifetime?.isCurrent() || !sessionRouteServerId) return false;
             const input = {
                 sessionId,
-                serverId: sessionRouteServerId,
+                // The child transport already binds the exact Home and Session.
+                ...(!isEmbedWindowContext() ? { serverId: sessionRouteServerId } : {}),
                 intent: 'resume' as const,
                 ...(opts?.approvedNewDirectoryCreation === true ? {
                     approvedNewDirectoryCreation: true,
@@ -4941,6 +4942,10 @@ export function useSessionComposerController({
                     opts?.heldOriginalLocalId ? { actionRequestId: opts.heldOriginalLocalId } : undefined));
 
             if (!result.ok) {
+                if (isEmbedWindowContext() && result.errorCode === 'held_by_person') {
+                    maybeAlert(t('session.embedded.stoppedByPerson'));
+                    return false;
+                }
                 if (showCloudConsent(result.errorCode, result.error)) return false;
                 const presentation = resolveResumeFailurePresentation({ errorCode: result.errorCode, errorMessage: result.error, details: result.details },
                     t('session.resumeFailed'), resolveSessionActionDefaultTarget(sessionActionDefaultBackend));

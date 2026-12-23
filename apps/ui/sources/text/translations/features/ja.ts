@@ -17056,6 +17056,7 @@ const sessionEmbeddedTranslations = { ja: translated({
         respondInSession: '応答するにはセッションを開いてください。',
         regionLabel: ({ title }) => `セッション: ${title}`,
         newChatWelcome: '何に取り組みましょうか？',
+        stoppedByPerson: 'このチャットは誰かが停止しました。メッセージを送信するには、その人が再開する必要があります。',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

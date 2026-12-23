@@ -37,6 +37,10 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { SessionSpawnNewHomeActionSuccessV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { buildEmbedParentGrantV1, EmbedConfigV1Schema, projectEmbedCredentialV1 } from '@happier-dev/protocol/embed';
+import { MachineGuardPolicyV1Schema } from '@happier-dev/protocol/machines/guard/guardPolicyV1';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HOME_BILLING_QUEUE_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
 import { MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/identity/githubApps';
@@ -80,6 +84,10 @@ import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFi
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
+import { registerAccountApiTokenManagementRoutes } from '../auth/registerAccountApiTokenManagementRoutes';
+import { registerSessionListingRoutes } from '../session/registerSessionListingRoutes';
+import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { connect } from '../../../../../../../packages/sdk/src/index.js';
 
 const devinCredentialBoundary = vi.hoisted(() => ({
     refusal: undefined as 'materialize' | 'refresh' | undefined,
@@ -595,6 +603,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'dispatches the next Home input after Cursor loses a send receipt', branch: 'unknown' },
         { name: 'keeps a quiet Home publisher active until the API exits', branch: 'quiet' },
         { name: 'recovers failed Home publisher retirement through presence', branch: 'retire' },
+        { name: 'lets a scoped Plain Embed wake an idle chat and keeps a person’s Stop', branch: 'embed' },
         { name: 'starts Cursor with owner Default', branch: 'default' },
         { name: 'files a Cursor Home Start into the chosen Section', branch: 'filed' },
     ] as const)('$name', async ({ branch }) => {
@@ -662,7 +671,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return new Response(readable, { headers: { 'content-type': 'text/event-stream' } });
             }
             if (stream) {
-                if (stream[1] === 'run-2' && !rotated) return new Response('', { headers: { 'content-type': 'text/event-stream' } });
+                if (stream[1] === 'run-2' && !rotated && branch !== 'embed') return new Response('', { headers: { 'content-type': 'text/event-stream' } });
                 const canary = branch === 'renewed' && stream[1] === 'run-2' ? rotatedVendorCanary : syntheticVendorCanary;
                 const frame = JSON.stringify({ runId: stream[1], status: 'FINISHED', text: `reply from ${stream[1]} and ${canary}` });
                 return new Response(`event: result\ndata: ${frame}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
@@ -677,7 +686,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         try {
             let targetApp = app;
             let closePublisherHost: (() => Promise<void>) | undefined;
-            if (rotated || branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal' || branch === 'unknown') {
+            if (rotated || branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal' || branch === 'unknown' || branch === 'embed') {
                 const server = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
                 server.setSerializerCompiler(serializerCompiler);
                 server.setValidatorCompiler(validatorCompiler);
@@ -692,7 +701,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 });
                 registerExternalActionRoutes(targetApp, { dispatch: targetApp.forwardExternalActionToMachine });
                 registerSavedSecretResourceRoutes(targetApp);
-                if (branch === 'refusal' || branch === 'unknown' || branch === 'renewed') sessionPendingRoutes(targetApp);
+                if (branch === 'refusal' || branch === 'unknown' || branch === 'renewed' || branch === 'embed') sessionPendingRoutes(targetApp);
+                if (branch === 'embed') {
+                    registerAccountApiTokenManagementRoutes(targetApp);
+                    registerSessionListingRoutes(targetApp);
+                }
                 await targetApp.ready();
             }
             const connectFixture = (accountId: string, apiKey: string) => expect(mutateQualifiedConnectedServiceCredential({
@@ -937,6 +950,54 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(await db.sessionPendingMessage.count({
                     where: { sessionId, deliveryBlockedReason: 'delivery_outcome_uncertain' },
                 })).toBe(1);
+                return;
+            }
+
+            if (branch === 'embed') {
+                const origin = 'https://embed.test';
+                const embedConfig = EmbedConfigV1Schema.parse({ v: 1, ui: { attachments: false }, newChat: null,
+                    organization: { folderId: null, tagIds: [] }, style: null });
+                const grant = buildEmbedParentGrantV1({ send: true, approve: false, changeModel: false, models: null,
+                    permissionModes: null, sites: [origin], targets: { sessions: [sessionId], machines: [] }, create: null }, embedConfig);
+                const parent = await targetApp.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+                    headers: startHeaders, payload: { tokenId: randomUUID(), label: plainPrivateLabel('Fixture Embed'),
+                        grant, embedConfig } });
+                expect(parent.statusCode, parent.body).toBe(200);
+                const host = connect({ endpoint: await targetApp.listen({ host: '127.0.0.1', port: 0 }),
+                    token: AccountApiTokensCreateActionOutputV1Schema.parse(parent.json()).token });
+                const frame = tweetnacl.box.keyPair();
+                try {
+                    const { token } = projectEmbedCredentialV1(await host.embed.createCredential({ sessionId, expiresInSeconds: 900,
+                        embedPublicKey: encodeBase64(frame.publicKey, 'base64url') }));
+                    const visitor = { authorization: `Bearer ${token}`, origin };
+                    const idleMs = MachineGuardPolicyV1Schema.parse({}).idleSessions.afterMs;
+                    // The resource guard's reclaim reaches the runtime as a lifecycle stop.
+                    const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId, stopIntent: 'lifecycle_control' }, startHeaders, targetApp);
+                    expect(stopped.json(), stopped.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    await expect(readSession()).resolves.toMatchObject({ active: false });
+                    await db.session.update({ where: { id: sessionId }, data: { lastActiveAt: new Date(Date.now() - idleMs - 1) } });
+                    const invokeFromFrame = (actionId: ActionId, input: object) => targetApp.inject({
+                        method: 'POST', url: `/v1/actions/${actionId}`, headers: visitor,
+                        payload: { v: 1, input, target: { kind: 'session', sessionId } },
+                    });
+                    const write = async (text: string) => {
+                        const opened = await invokeFromFrame(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' });
+                        if (!opened.json().execution?.ok) return opened.json();
+                        return (await invokeFromFrame(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: text })).json();
+                    };
+                    const afterIdle = await write('Visitor after idle');
+                    expect(afterIdle, JSON.stringify(afterIdle)).toMatchObject({ execution: { ok: true } });
+                    await waitForReply('reply from run-2');
+                    const personStop = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
+                    expect(personStop.json()).toMatchObject({ execution: { ok: true } });
+                    expect(await write('Visitor after the person stopped it')).toMatchObject({ execution: {
+                        ok: false, errorCode: 'held_by_person',
+                    } });
+                    await expect(readSession()).resolves.toMatchObject({ active: false });
+                } finally {
+                    frame.secretKey.fill(0);
+                    await host.close();
+                }
                 return;
             }
 

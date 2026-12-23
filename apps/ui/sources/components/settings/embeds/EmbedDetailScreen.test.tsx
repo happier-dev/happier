@@ -376,6 +376,7 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         const { EmbedEditScreen } = await import('./EmbedDetailScreen');
         const edit = await renderScreen(<ApiTokenSettingsScope controller={harness.controller}><EmbedEditScreen /></ApiTokenSettingsScope>);
         await until(() => expect(edit.findByTestId('settings-embed-targets')).toBeTruthy());
+        expect(edit.findByTestId('settings-embed-key-reach')?.props.children).toBe(t('settingsEmbeds.detail.keyReachScoped'));
         await edit.pressByTestIdAsync('settings-embed-targets');
         await until(() => expect(edit.findByTestId('api-token-grant-session:onboarding-chat')).toBeTruthy());
         await edit.pressByTestIdAsync('api-token-grant-session:onboarding-chat');

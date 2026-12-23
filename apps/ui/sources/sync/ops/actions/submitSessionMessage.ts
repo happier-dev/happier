@@ -9,8 +9,9 @@ import { readSessionPresentationAgentId } from '@/sync/domains/session/presentat
 import { HappyError } from '@/utils/errors/errors';
 import { projectServerScopedSessionSendMessageResult } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { projectHomeSessionInputReceipt, submitSessionUserMessage } from '@/sync/domains/session/input/submitSessionUserMessage';
-import type { SessionSubmitPort, SubmitSessionUserMessageOptions, SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
+import { SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE, type SessionSubmitPort, type SubmitSessionUserMessageOptions, type SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
 import type { SessionMessageDelivery } from './sessionMessageDelivery';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 
 /** The admitted domain submit owner chooses mode/interrupt; Home owns every resulting delivery effect. */
 function createHomeDeliverySubmitPort(port: SessionSubmitPort, args: Parameters<SessionMessageDelivery>[0],
@@ -58,6 +59,19 @@ function readSendReceipt(result: ActionExecuteResult) {
 
 /** Composer and option-chip Send share Action admission; the incumbent submit owner keeps delivery and draft custody. */
 export async function submitUiSessionMessage(port: SessionSubmitPort, options: SubmitSessionUserMessageOptions): Promise<SubmitSessionUserMessageResult> {
+    if (isEmbedWindowContext()) {
+        const { sync } = await import('@/sync/sync');
+        const scope = sync.getEmbedSessionRequestContext();
+        if (!scope?.isCurrent() || scope.sessionId !== options.sessionId) {
+            return { type: 'rejected', persistence: 'none', errorCode: SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE,
+                wake: { attempted: false, state: 'not_needed' } };
+        }
+        if (scope.accountMode !== 'plain' || options.session.encryptionMode !== 'plain') {
+            // Session input carries the frame's Session cipher and child authority.
+            // The public Action carrier has no encrypted Session-input body.
+            return await submitSessionUserMessage(port, options);
+        }
+    }
     const surface = options.actionContext?.surface ?? (options.hostAdmissionOrigin === 'voice' ? 'voice' : 'ui');
     let submitted: SubmitSessionUserMessageResult | undefined;
     const execute = createFrontDoorActionExecute(undefined, {

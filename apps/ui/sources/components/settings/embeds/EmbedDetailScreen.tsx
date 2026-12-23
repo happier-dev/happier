@@ -463,7 +463,7 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
                 </ItemGroup>
             ) : (
                 <>
-                    <EmbedSnippetsSection input={snippetsInput} />
+                    <EmbedSnippetsSection input={snippetsInput} scoped={props.token?.grant.targets != null} />
                     <ItemGroup surface="none">
                         <View style={styles.danger}>
                             <RoundButton testID="settings-embed-delete" size="normal" display="destructive" title={t('settingsEmbeds.delete.button')} onPress={() => void remove()} />

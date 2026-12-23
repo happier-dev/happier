@@ -1,5 +1,5 @@
 // Load the Account fixture before modules that depend on its platform boundaries.
-import { ACCOUNT_ID, type SyncAccountChangeCatchUpHarness, jsonResponse, sockets, kvStore, loadTestSync, currentAccountStoredContentCompatibilityFeaturesResponse } from './accountChangeCatchUpTestFixture';
+import { ACCOUNT_ID, type SyncAccountChangeCatchUpHarness, configureNextTestSocket, jsonResponse, sockets, kvStore, loadTestSync, currentAccountStoredContentCompatibilityFeaturesResponse } from './accountChangeCatchUpTestFixture';
 import { describe, expect, it, vi } from 'vitest';
 import { AccountApiTokenSelfV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -8,6 +8,121 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 
 describe('sync AccountChange catch-up projection · embedded Sessions', () => {
+    it('sends an awake encrypted Embed message using the frame Session key', async () => {
+        vi.stubGlobal('window', { location: { pathname: '/embed/session/embed' }, localStorage: globalThis.localStorage,
+            addEventListener: vi.fn(), removeEventListener: vi.fn() });
+        await loadTestSync();
+        const [{ createEmbedEncryption }, { createEmbedSessionRuntime }, { encodeBase64, decodeBase64 },
+            { sealEncryptedDataKeyEnvelopeV1 }, { sync }, { storage }, { createSyncBackedSubmitPort },
+            { submitUiSessionMessage }, { configureConnectedServerSocketBoundary }, { ACCOUNT_API_TOKEN_BEARER_V1_SOURCE },
+            { InjectedAuthProvider }, { createElement }, { setRuntimeFetch, resetRuntimeFetch }] = await Promise.all([
+            import('@/embed/encryption/createEmbedEncryption'), import('@/embed/runtime/createEmbedSessionRuntime'),
+            import('@/encryption/base64'), import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'),
+            import('./syncEngine'), import('@/sync/domains/state/storage'), import('@/sync/domains/session/input/syncBackedSubmitPort'),
+            import('./ops/actions/submitSessionMessage'), import('@/dev/testkit/harness/serverAccountConnectionHarness'),
+            import('@happier-dev/protocol/auth/accountApiTokenFormatV1'), import('@/auth/context/AuthContext'),
+            import('react'), import('@/sync/http/client'),
+        ]);
+        const endpointUrl = 'http://localhost:53288';
+        const origin = 'http://localhost:5199';
+        const sessionId = 'embed';
+        const tokenId = '00000000-0000-4000-8000-000000000003';
+        const token = `hap_v1_${tokenId}_${encodeBase64(new Uint8Array(32).fill(3), 'base64url')}`;
+        expect(token).toMatch(new RegExp(`^${ACCOUNT_API_TOKEN_BEARER_V1_SOURCE}$`, 'u'));
+        const frame = await createEmbedEncryption();
+        const runtime = createEmbedSessionRuntime({ encryption: frame, endpointUrl });
+        const host = await createEmbedEncryption();
+        const dataKey = new Uint8Array(32).fill(19);
+        await host.encryption.initializeSessions(new Map([[sessionId, dataKey]]));
+        const cipher = host.encryption.getSessionEncryption(sessionId);
+        if (!cipher) throw new Error('Expected the runner Session key');
+        const sessionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: decodeBase64(frame.embedPublicKey, 'base64url'),
+            randomBytes: n => new Uint8Array(n).fill(5),
+        }), 'base64');
+        const metadata = await cipher.encryptRaw({ v: 1 });
+        const authorizations: string[] = [];
+        const plaintextAction = vi.fn(() => jsonResponse({ v: 1, actionId: 'session.message.send',
+            execution: { ok: false, errorCode: 'client_required', error: 'client_required' } }));
+        const received: unknown[] = [];
+        const message = 'A private prompt from the Embed';
+        configureNextTestSocket(configureConnectedServerSocketBoundary);
+        const fetchHome = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+            const url = new URL(String(input));
+            const authorization = new Headers(init?.headers).get('authorization');
+            if (authorization) authorizations.push(authorization);
+            switch (url.pathname) {
+                case '/v1/features': {
+                    const { capabilities } = await currentAccountStoredContentCompatibilityFeaturesResponse().json();
+                    return jsonResponse({ features: {}, capabilities: {
+                        ...capabilities, session: { pendingInput: { protocolVersion: 5 } },
+                    } });
+                }
+                case '/v1/auth/api-tokens/self': return jsonResponse(AccountApiTokenSelfV1Schema.parse({
+                    accountId: ACCOUNT_ID, accountEncryptionMode: 'e2ee', credentialId: tokenId,
+                    parentTokenId: '00000000-0000-4000-8000-000000000002', expiresAt: null, embedConfig: null,
+                    grant: { v: 1, actions: { families: ['messaging', 'session_transcripts'], ids: [] },
+                        targets: { sessions: [sessionId], machines: [] }, approve: false, origins: [origin],
+                        models: null, permissionModes: ['default'], create: null },
+                }));
+                case '/v2/cursor': return jsonResponse({ cursor: 9, changesFloor: 0 });
+                case '/v2/changes': return jsonResponse({ changes: [], nextCursor: 9 });
+                case '/v2/sessions/embed': return jsonResponse({ session: {
+                    id: sessionId, createdAt: 1, updatedAt: 1, seq: 0, active: true, activeAt: Date.now(),
+                    encryptionMode: 'e2ee', dataEncryptionKey: null, metadataLayoutVersion: 1, metadataVersion: 1,
+                    metadata, agentStateVersion: 0, agentState: null, pendingCount: 0, pendingVersion: 1,
+                    share: { accessLevel: 'edit', canApprovePermissions: false },
+                    responsibleAccountId: null, responsibleAccount: null,
+                    effectiveAccess: { v: 1, level: 'edit', sources: [],
+                        capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'edit' }) },
+                } });
+                case '/v1/sessions/embed/turns': return jsonResponse({ v: 1, sessionId, updatedAt: 1, turns: [] });
+                case '/v1/sessions/embed/messages': return jsonResponse({ messages: [], nextAfterSeq: null });
+                case '/v2/sessions/embed/pending': {
+                    if (init?.method !== 'POST') return jsonResponse({ pending: [], pendingVersion: 1 });
+                    const write = JSON.parse(String(init.body));
+                    expect(JSON.stringify(write)).not.toContain(message);
+                    received.push(await cipher.decryptRaw(write.ciphertext));
+                    return jsonResponse({ didWrite: true, requestedAction: write.requestedAction,
+                        pending: { localId: write.localId }, pendingVersion: 2 });
+                }
+                case '/v1/actions/session.message.send': return plaintextAction();
+                default: throw new Error(`Request escaped the frame: ${url.pathname}`);
+            }
+        });
+        vi.stubGlobal('fetch', fetchHome);
+        setRuntimeFetch(fetchHome);
+        const auth = await renderHook(() => null, { wrapper: ({ children }) => createElement(InjectedAuthProvider,
+            { credentials: { token }, children }) });
+        try {
+            await runtime.initialize({ sessionId, parentOrigin: origin,
+                credential: { token, sessionKey, expiresAt: new Date(Date.now() + 900_000).toISOString() } });
+            expect(runtime.getSnapshot().phase, JSON.stringify({
+                error: runtime.getSnapshot().error,
+                paths: fetchHome.mock.calls.map(([url]) => new URL(String(url)).pathname),
+            })).toBe('ready');
+            const session = storage.getState().sessions[sessionId];
+            if (!session) throw new Error('Expected the frame Session');
+            const receipt = await submitUiSessionMessage(createSyncBackedSubmitPort(sync), {
+                sessionId, session, text: message, configuredMode: 'agent_queue', forceImmediate: true,
+                resumeCapabilityOptions: {}, inheritSessionExecutionOptions: true, localId: 'embed-first-send',
+            });
+            expect(received, JSON.stringify({
+                receipt, requests: fetchHome.mock.calls.map(([url, init]) => [String(url), init?.method]),
+            })).toEqual([expect.objectContaining({ role: 'user', content: { type: 'text', text: message } })]);
+            expect(receipt).toMatchObject({ persistence: 'pending', localId: 'embed-first-send',
+                wake: { attempted: false, state: 'not_needed' } });
+            expect(plaintextAction).not.toHaveBeenCalled();
+            expect(new Set(authorizations)).toEqual(new Set([`Bearer ${token}`]));
+        } finally {
+            await auth.unmount();
+            runtime.dispose();
+            resetRuntimeFetch();
+            host.dispose();
+            dataKey.fill(0);
+        }
+    });
+
     it.each([false, true])('repairs a missing embed cursor with a fresh detail acquisition (retired: %s)', async (retired) => {
         vi.stubGlobal('window', { location: { pathname: '/embed/session/embed' }, localStorage: globalThis.localStorage,
             addEventListener: vi.fn(), removeEventListener: vi.fn() });

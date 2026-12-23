@@ -45,7 +45,7 @@ const stylesheet = StyleSheet.create((theme) => ({
  * code block with its copy behaviour. The Script tag tab appears when `@happier-dev/embed` is
  * published (release check); until then the builder produces it but it is not rendered.
  */
-export const EmbedSnippetsSection = React.memo(function EmbedSnippetsSection(props: Readonly<{ input: EmbedSnippetsInput }>) {
+export const EmbedSnippetsSection = React.memo(function EmbedSnippetsSection(props: Readonly<{ input: EmbedSnippetsInput; scoped: boolean }>) {
     const [tab, setTab] = React.useState<SnippetTab>('backend');
     const snippets = React.useMemo(() => buildEmbedSnippetsV1(props.input), [props.input]);
     return (
@@ -60,7 +60,7 @@ export const EmbedSnippetsSection = React.memo(function EmbedSnippetsSection(pro
                         </View>
                     ))}
                 </View>
-                <Text testID="settings-embed-key-reach" style={stylesheet.steps}>{t('settingsEmbeds.detail.keyReach')}</Text>
+                <Text testID="settings-embed-key-reach" style={stylesheet.steps}>{t(props.scoped ? 'settingsEmbeds.detail.keyReachScoped' : 'settingsEmbeds.detail.keyReach')}</Text>
                 <SegmentedTabBar<SnippetTab>
                     testIDPrefix="settings-embed-snippet-tab"
                     segmentSizing="content"

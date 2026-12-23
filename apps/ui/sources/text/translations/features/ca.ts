@@ -17108,6 +17108,7 @@ const sessionEmbeddedTranslations = { ca: translated({
         respondInSession: 'Obre la sessió per respondre.',
         regionLabel: ({ title }) => `Sessió: ${title}`,
         newChatWelcome: 'En què treballem?',
+        stoppedByPerson: 'Algú ha aturat aquest xat. Cal que el reprengui perquè puguis enviar un missatge.',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

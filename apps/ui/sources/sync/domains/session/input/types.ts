@@ -223,6 +223,7 @@ export interface SessionSubmitPort {
             offlineResumeWhenAvailable?: true;
             allowedModels?: readonly ProviderBoundModelRef[] | null;
             allowedPermissionModes?: readonly SessionPermissionMode[] | null;
+            inheritSessionExecutionOptions?: boolean;
         }>,
     ): Promise<PendingMessageSubmitResult>;
     sendMessage(
@@ -241,6 +242,7 @@ export interface SessionSubmitPort {
             onLocalPendingProjectionCreated?: (event: DirectMessageLocalPendingProjection) => void;
             allowedModels?: readonly ProviderBoundModelRef[] | null;
             allowedPermissionModes?: readonly SessionPermissionMode[] | null;
+            inheritSessionExecutionOptions?: boolean;
         }>,
     ): Promise<DirectMessageSubmitResult>;
     ensureSessionRuntimeForPendingInput(options: ResumeSessionOptions): Promise<PendingInputRuntimeEnsureResult>;

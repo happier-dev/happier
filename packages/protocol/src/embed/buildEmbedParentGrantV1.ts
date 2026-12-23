@@ -1,3 +1,4 @@
+import { SESSION_OPEN_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1 } from '../actions/actionIds.js';
 import {
   ApiTokenGrantReadV1Schema,
   ApiTokenGrantV1Schema,
@@ -35,7 +36,7 @@ export function buildEmbedParentGrantV1(options: EmbedAccessV1, embedConfig: Emb
   };
   if (options.send) {
     actions.families.push('messaging');
-    actions.ids.push('session.turn.cancel');
+    actions.ids.push(SESSION_TURN_CANCEL_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1);
   }
   if (options.create !== null) actions.ids.push('session.spawn_new');
   if (options.changeModel) actions.ids.push('session.model.set');

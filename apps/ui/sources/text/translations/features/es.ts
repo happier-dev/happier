@@ -17007,6 +17007,7 @@ const sessionEmbeddedTranslations = { es: translated({
         respondInSession: 'Abre la sesión para responder.',
         regionLabel: ({ title }) => `Sesión: ${title}`,
         newChatWelcome: '¿En qué trabajamos?',
+        stoppedByPerson: 'Alguien detuvo este chat. Debe reanudarlo para que puedas enviar un mensaje.',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

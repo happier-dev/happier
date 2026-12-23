@@ -2504,6 +2504,7 @@ async function enqueuePendingMessageV2Owned(params: {
     /** The models this sender may run; the message runs on the first allowed one when needed. */
     allowedModels?: readonly ProviderBoundModelRef[] | null;
     allowedPermissionModes?: readonly PermissionMode[] | null;
+    inheritSessionExecutionOptions?: boolean;
     fetchArtifactWithBody?: (artifactId: string) => Promise<DecryptedArtifact | null>;
     updateArtifact?: (artifact: DecryptedArtifact) => void;
     request: (path: string, init?: RequestInit) => Promise<Response>;
@@ -2667,6 +2668,7 @@ async function enqueuePendingMessageV2Owned(params: {
                 hostAdmissionOrigin: params.hostAdmissionOrigin,
                 allowedModels: params.allowedModels,
                 allowedPermissionModes: params.allowedPermissionModes,
+                inheritSessionExecutionOptions: params.inheritSessionExecutionOptions,
             }));
             const parsed = OutgoingUserTextRecordSchema.safeParse(candidateRawRecord);
             const rawRecord = parsed.success && parsed.data.role === 'user' ? parsed.data : null;

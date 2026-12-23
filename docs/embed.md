@@ -192,15 +192,20 @@ the optional Account Team credential catalog is not discovered in the frame.
 
 Native resume identity stays in private owner metadata. Its absence from a scoped
 frame means eligibility is unknown, not that the Agent cannot restore context.
-An inactive frame with Send authority keeps the existing composer. Its first send
-requests resume through the existing `session.open` Action before submitting the
-message. That Action retains its own authority checks: a Send-only grant can be
-refused with `credential_scope_denied`, which preserves the draft through the
-existing error surface. The status line offers Resume only when the frame's grant
-also admits `session.open`. A granted resume reaches the daemon's private owner facts.
-The owner app still uses its readable metadata to reject a known unsupported
-continuation. API-token Action transport preserves validated HTTP refusal codes,
-including `invalid_token` after revocation, without retrying or acknowledging input.
+New Embeds configured with **Send messages** also receive the explicit
+`session.open` grant. On a Plain Account, the first message can resume a chat
+that went idle, within the same Session scope. A chat someone deliberately
+stopped stays stopped until a signed-in person resumes it. A read-only Embed
+has no Open grant. Existing grants are retained, and Send alone still grants
+message submission only.
+
+On an encrypted Account, an awake chat receives input through the Session's
+encrypted message channel. The frame holds only the allowed Session key.
+Resuming an encrypted chat requires the owner's signed authorization for
+starting work from a limited credential. Until that is available, a
+signed-in person resumes the chat. The owner's app uses its private metadata
+to detect unsupported continuations. API-token Action transport preserves
+validated HTTP refusal codes, including `invalid_token` after revocation.
 
 Home protocol discovery uses the public `/v1/features` projection through the
 frame's scoped transport, without credentials. Session-bound credentials do not

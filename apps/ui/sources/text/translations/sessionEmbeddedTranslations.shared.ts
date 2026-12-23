@@ -10,6 +10,7 @@ export const en = {
     regionLabel: ({ title }: { title: string }) => `Session: ${title}`,
     /** The embedded new chat's line above the composer, before anything has been said. */
     newChatWelcome: 'What should we work on?',
+    stoppedByPerson: 'Someone stopped this chat. They need to resume it before you can send a message.',
 };
 
 

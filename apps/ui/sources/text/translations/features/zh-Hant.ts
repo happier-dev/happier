@@ -17016,6 +17016,7 @@ const sessionEmbeddedTranslations = { 'zh-Hant': translated({
         respondInSession: '開啟工作階段以回覆。',
         regionLabel: ({ title }) => `工作階段：${title}`,
         newChatWelcome: '我們要做什麼？',
+        stoppedByPerson: '有人停止了這個聊天。對方需要恢復聊天，你才能傳送訊息。',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

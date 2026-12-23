@@ -500,6 +500,7 @@ async function directSend(
             ...(opts.hostAdmissionOrigin ? { hostAdmissionOrigin: opts.hostAdmissionOrigin } : {}),
             ...(opts.allowedModels ? { allowedModels: opts.allowedModels } : {}),
             ...(opts.allowedPermissionModes ? { allowedPermissionModes: opts.allowedPermissionModes } : {}),
+            ...(opts.inheritSessionExecutionOptions ? { inheritSessionExecutionOptions: true } : {}),
             bypassPendingQueueReason,
             ...(opts.serverId ? { serverId: opts.serverId } : {}),
             ...(opts.accountLifetime ? { accountLifetime: opts.accountLifetime, session: opts.session } : {}),
@@ -607,6 +608,7 @@ async function enqueuePending(
                 ...(opts.hostAdmissionOrigin ? { hostAdmissionOrigin: opts.hostAdmissionOrigin } : {}),
                 ...(opts.allowedModels ? { allowedModels: opts.allowedModels } : {}),
                 ...(opts.allowedPermissionModes ? { allowedPermissionModes: opts.allowedPermissionModes } : {}),
+                ...(opts.inheritSessionExecutionOptions ? { inheritSessionExecutionOptions: true } : {}),
                 requestedAction,
                 ...(wakeFromUiForWhenAvailable === false ? { resumeWhenAvailable: true as const } : {}),
                 ...(inactiveResumePolicy === 'when_available' && !isSendCrossingStopHold(opts)

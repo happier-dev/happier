@@ -3206,6 +3206,7 @@ class Sync {
         const revision = this.serverScopeGeneration;
         const isCurrent = () => this.embedSessionScope === scope && scope.isCurrent();
         return { serverId: scope.endpointUrl, accountId: scope.accountId, sessionId: scope.scope.sessionId,
+            accountMode: scope.accountMode,
             credentials, request: scope.request,
             revision, isCurrent,
             onActionAcknowledged: (actionId: string, result: unknown) => {
@@ -5290,6 +5291,7 @@ class Sync {
             /** The models this sender may run; the message runs on the first allowed one when needed. */
             allowedModels?: readonly ProviderBoundModelRef[] | null;
             allowedPermissionModes?: readonly PermissionMode[] | null;
+            inheritSessionExecutionOptions?: boolean;
         }>
     ): Promise<DirectMessageSubmitResult> {
         // The send reads the Session from the store: publish socket updates still waiting for
@@ -5420,6 +5422,7 @@ class Sync {
                 sentFrom,
                 allowedModels: options?.allowedModels,
                 allowedPermissionModes: options?.allowedPermissionModes,
+                inheritSessionExecutionOptions: options?.inheritSessionExecutionOptions,
             });
             const selectedComposerAttachment = hasRawComposerAttachmentSelectionV1(content.meta);
             const usageTimingV1 = projectUsageSessionMessageTimingV1({
@@ -5575,6 +5578,7 @@ class Sync {
                                     hostAdmissionOrigin: options?.hostAdmissionOrigin,
                                     allowedModels: options?.allowedModels,
                                     allowedPermissionModes: options?.allowedPermissionModes,
+                                    inheritSessionExecutionOptions: options?.inheritSessionExecutionOptions,
                                     requestedAction: { v: 1, kind: 'enqueue' },
                                 },
                             );
@@ -7293,6 +7297,7 @@ class Sync {
             /** The models this sender may run; the message runs on the first allowed one when needed. */
             allowedModels?: readonly ProviderBoundModelRef[] | null;
             allowedPermissionModes?: readonly PermissionMode[] | null;
+            inheritSessionExecutionOptions?: boolean;
         }>,
     ): Promise<PendingMessageEnqueueResultV2> {
         return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, serverWireMode, encryption }) => {
@@ -7323,6 +7328,7 @@ class Sync {
             hostAdmissionOrigin: options?.hostAdmissionOrigin,
             allowedModels: options?.allowedModels,
             allowedPermissionModes: options?.allowedPermissionModes,
+            inheritSessionExecutionOptions: options?.inheritSessionExecutionOptions,
             encryption,
             fetchArtifactWithBody: (artifactId) => this.fetchArtifactWithBody(artifactId),
             updateArtifact: (artifact) => storage.getState().updateArtifact(artifact),
