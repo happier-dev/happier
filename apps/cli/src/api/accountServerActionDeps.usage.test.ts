@@ -2215,6 +2215,24 @@ describe('CLI and MCP personal usage Account transport', () => {
     expect(head.quota?.[0]?.history).toBeUndefined();
     expect(head.quota?.[0]?.pageFacts).toBeUndefined();
     quotaBatchAvailable = true;
+    try {
+      const headQuery = normalizeUsageQuery({ ...query, includeQuotaHistory: false });
+      const before = { ...quotaHeadReads, history: rangeHistoryReads, days: quotaDayReads };
+      expect((await read(headQuery)).quota).toMatchObject([{ source, current: snapshot }]);
+      expect.soft({ ...quotaHeadReads, history: rangeHistoryReads, days: quotaDayReads })
+        .toEqual({ ...before, batch: before.batch + 1 });
+      expect((await read()).quota).toMatchObject([{ source, history: { entries: [{ id: 'history' }] } }]);
+      expect.soft({ ...quotaHeadReads, history: rangeHistoryReads, days: quotaDayReads })
+        .toEqual({ ...before, batch: before.batch + 2, history: before.history + 1 });
+      const mixed = await executor.execute('usage.query', { queries: [headQuery, query] }, { surface: 'cli', serverId: 'home' });
+      const rows = UsageQueryBatchResultSchema.parse(mixed.ok ? mixed.result : undefined).results;
+      expect(rows.find(row => row.key === head.key)?.quota?.[0]?.history).toBeUndefined();
+      expect(rows.find(row => row.key === slice.key)?.quota).toMatchObject([{ source, history: { entries: [{ id: 'history' }] } }]);
+      expect.soft({ ...quotaHeadReads, history: rangeHistoryReads, days: quotaDayReads })
+        .toEqual({ ...before, batch: before.batch + 3, history: before.history + 2 });
+      rangeHistoryReads = before.history;
+    } finally { quotaBatchAvailable = false; }
+    quotaBatchAvailable = true;
     includeHealthyAccount = true;
     try {
       const headQuery = normalizeUsageQuery({ ...query, includeQuotaHistory: false });

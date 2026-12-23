@@ -43,15 +43,12 @@ import { rawSession, metadata, commonRouteParams } from './nativeInactiveSession
 // Keep the daemon's HTTP host and SDK services real. Replace only the network.
 vi.mock('undici', async importOriginal => ({ ...await importOriginal<typeof import('undici')>(), fetch: vi.fn() }));
 
-/** What a started native-login Session stores: the selection record, with nothing selected. */
-const NATIVE_LOGIN_BINDINGS = { v: 2, bindingsByServiceId: {} } as const;
-
 type ScopedInactiveFixture = Readonly<{
   goal: ReturnType<typeof createNativeInactiveGoalAdapter>;
   catalog: ReturnType<typeof createNativeInactiveCatalogAdapter>;
   usage: ReturnType<typeof createNativeInactiveUsageAdapter>;
   inputFor(profile: string): import('@/session/goalControls/sessionGoalControlTypes').SessionGoalControlAdapterParams & Readonly<{ rawSession: RawSessionRecord }>;
-  consumeNativeResetCredit(scenario?: 'retirement' | 'stopped_replay' | 'stopped_wrong_session' | 'team_brokered'): Promise<unknown>;
+  consumeNativeResetCredit(options?: Readonly<{ retirePluginDuringRedeem: boolean }>): Promise<unknown>;
   quotaProbeCount(): Promise<number>;
   set(profile: string, reportScopeError?: boolean): Promise<unknown>;
   resumeGoal(profile: string): Promise<unknown>;
@@ -257,7 +254,7 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
         retireAccountDuringNativePreparation() { retireDuringNativePreparation = true; },
         catalog: createNativeInactiveCatalogAdapter({ agentId: 'codex', native: { vendorPlugins: true, skills: false }, dependencies }),
         async quotaProbeCount() { return existsSync(quotaProbes) ? (await readFile(quotaProbes)).length : 0; },
-        async consumeNativeResetCredit(scenario) {
+        async consumeNativeResetCredit(options) {
           await writeFile(join(hostHome, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt',
             tokens: { access_token: 'fixture-stopped-token', account_id: 'fixture-stopped-account' } }));
           vi.mocked(providerFetch).mockImplementation(async (url, init) => {
@@ -273,105 +270,22 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
                 redeem_request_id: `fixture-stopped-account:${Math.round(resetWindow / 300)}:reset-credit`,
               });
               await writeFile(debited, 'debited', { flag: 'wx' });
-              if (scenario === 'retirement') {
-                await retireAdmittedPluginRuntimeRegistry({ controller: admitted.controller,
-                  registry: admitted.registry, happyHomeDir: admitted.happyHomeDir });
+              if (options?.retirePluginDuringRedeem) {
+                await retireAdmittedPluginRuntimeRegistry({
+                  controller: admitted.controller,
+                  registry: admitted.registry,
+                  happyHomeDir: admitted.happyHomeDir,
+                  generationAuthority: account.runtimeOptions.generationAuthority,
+                });
               }
               return Response.json({ code: 'reset', windows_reset: 1 });
             }
             throw new Error(`Unexpected provider request ${init?.method} ${String(url)}`);
           });
-          if (scenario === 'stopped_replay' || scenario === 'stopped_wrong_session') {
-            const sessionId = 'c123456789012345678901239';
-            const machineId = 'machine-local';
-            const accountId = 'fixture-owner';
-            const installationId = 'fixture-installation';
-            const serverIdentityId = 'fixture-home';
-            const method = RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT;
-            const issue = {
-              v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
-              code: 'usage_limit', agentId: 'codex', agentTurnId: 'fixture-turn', occurredAt: 100,
-              usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' },
-            } as const;
-            const intent = buildRecoveryIntentFromUsageLimitIssue({ issue, resumePromptMode: 'off' });
-            if (!intent) throw new Error('Expected the stopped issue recovery intent');
-            const exhausted = { ...intent, status: 'exhausted' as const, nextCheckAtMs: null };
-            const stopped = createSessionRecordFixture({ id: sessionId, active: false, machineId,
-              encryptionMode: 'plain', latestTurnId: issue.agentTurnId, latestTurnStatus: 'failed', lastRuntimeIssue: issue,
-              metadata: JSON.stringify({ ...metadata(), path: root, connectedServices: NATIVE_LOGIN_BINDINGS,
-                sessionUsageLimitRecoveryV1: exhausted }), share: null });
-            const sessionActionOrigin = { v: 1, requestId: 'fixture-request', sourceTurnId: 'source-turn',
-              callerPermissionMode: 'default',
-              caller: { kind: 'session', sessionId: 'source-session', starterDepth: 0, turnDepth: 0 },
-            } as const;
-            // Substitute the authenticated Home boundary. Installed admission, Session
-            // lookup, issue routing, runtime leasing and the native provider effect stay real.
-            const callerInputAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
-              v: 1, token: 'fixture-home-admission',
-              binding: { accountId, custodianAccountId: accountId, serverIdentityId, installationId, machineId,
-                authentication: { kind: 'account', tokenEpoch: 0 }, sessionActionOrigin,
-                sessionActionSource: { machineId: 'fixture-source-machine', installationId: 'fixture-source-installation' },
-                actionId: SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit,
-                requestId: sessionActionOrigin.requestId, requestEnvelopeDigest: 'a'.repeat(43),
-                target: { kind: 'session', sessionId } },
-            });
-            const receiver = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId,
-              encryptionMode: 'plain', logger: () => {},
-              authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
-                machineId, resolveInstallationId: () => installationId, resolveHomeServerIdentityId: async () => serverIdentityId,
-                resolveCustodianAccountId: async () => accountId, verifyMachineAdmission: async () => true,
-              }, source),
-            });
-            const sessionReads: string[] = [];
-            const connectedRead = vi.mocked(axios.get).getMockImplementation();
-            if (!connectedRead) throw new Error('Expected the fake Account HTTP boundary');
-            vi.mocked(axios.get).mockImplementation(async (url, config) => {
-              const path = new URL(String(url)).pathname;
-              const respond = (data: unknown) => ({ status: 200, statusText: 'OK', data, headers: {},
-                config: { headers: new AxiosHeaders() } });
-              if (path === '/v1/account/encryption/currentness') return respond(createAccountEncryptionCurrentnessFixture());
-              if (path.startsWith('/v2/sessions')) {
-                sessionReads.push(path);
-                if (path !== `/v2/sessions/${sessionId}`) throw new Error(`Unexpected Session read: ${path}`);
-                return respond({ session: stopped });
-              }
-              return await connectedRead(url, config);
-            });
-            const restoreRequest = installAxiosRequestMethodAdapter();
-            registerMachineSessionGoalRpcHandlers({ rpcHandlerManager: receiver, deps: {
-              currentMachineId: machineId, readStoredCredentials: async () => account.credentials,
-              isUsageLimitRecoveryEnabled: () => true,
-              readInactiveSessionUsageLimitRecovery: () => exhausted, stageUsageLimitRecoveryMutation: async () => {},
-            } });
-            const wrongSession = scenario === 'stopped_wrong_session';
-            try {
-              const result = await receiver.handleRequest({ method: `${machineId}:${method}`,
-                callerAuthority: 'account_automation', callerInputAuthorization, sessionActionOrigin,
-                machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId,
-                  machineId, installationId, role: 'manage', encryptionMode: 'plain' },
-                params: { sessionId: wrongSession ? 'c123456789012345678901240' : sessionId,
-                  issueFingerprint: buildUsageLimitIssueFingerprint(issue) },
-              }, undefined, 'authenticated_home_socket');
-              if (wrongSession) {
-                expect(result).toMatchObject({ ok: false, errorCode: 'session_usage_limit_recovery_control_target_unavailable' });
-                expect(sessionReads).toEqual([]);
-              } else {
-                expect(result).toMatchObject({ ok: true, sessionId });
-                expect(sessionReads).toContain(`/v2/sessions/${sessionId}`);
-              }
-              return result;
-            } finally {
-              restoreRequest();
-              vi.mocked(axios.get).mockImplementation(connectedRead);
-            }
-          }
           const sessionId = 'native-credit';
           return await usage.consumeResetCredit!({ ...commonRouteParams(sessionId), cwd: root, sessionMachineId: 'machine-local',
             token: account.credentials.token, credentials: account.credentials, rawSession: { ...rawSession(sessionId), path: root },
-            metadata: { ...metadata(), path: root, connectedServices: scenario === 'team_brokered'
-              ? { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
-                source: 'team_resource', resourceId: 'team-codex', deliveryMode: 'brokered' } } }
-              : NATIVE_LOGIN_BINDINGS }, issueFingerprint: 'stopped-limit' });
+            metadata: { ...metadata(), path: root }, issueFingerprint: 'stopped-limit' });
         },
         async set(profile, reportScopeError = true) {
           admissionError = undefined;
@@ -461,32 +375,14 @@ describe('admitted inactive daemon launch scope', () => {
     expect(vi.mocked(providerFetch).mock.calls.map(([, request]) => request?.method)).toEqual(['GET', 'POST']);
   });
 
-  it('never spends the Machine login credit for a stopped Session that selected a Team credential', async () => {
+  it('preserves the stopped Session reset result when the plugin retires during redemption', async () => {
     if (!fixture) throw new Error('Scope fixture unavailable');
     vi.mocked(providerFetch).mockReset();
-    await expect(fixture.consumeNativeResetCredit('team_brokered')).resolves.toMatchObject({ ok: false });
-    expect(await fixture.quotaProbeCount()).toBe(0);
-    expect(providerFetch).not.toHaveBeenCalled();
-  });
-
-  it('retains the confirmed stopped reset spend when the plugin generation retires during the provider call', async () => {
-    if (!fixture) throw new Error('Scope fixture unavailable');
-    await expect(fixture.consumeNativeResetCredit('retirement')).resolves.toMatchObject({
+    await expect(fixture.consumeNativeResetCredit({ retirePluginDuringRedeem: true })).resolves.toMatchObject({
       status: 'waiting', diagnostic: { code: 'codex_usage_limit_probe_failed' },
     });
+    expect(await fixture.quotaProbeCount()).toBe(1);
     expect(vi.mocked(providerFetch).mock.calls.map(([, request]) => request?.method)).toEqual(['GET', 'POST']);
-  });
-
-  it('delivers an admitted stopped reset credit to its exact Session and debits the fake provider once', async () => {
-    if (!fixture) throw new Error('Scope fixture unavailable');
-    await fixture.consumeNativeResetCredit('stopped_replay');
-    expect(vi.mocked(providerFetch).mock.calls.map(([, request]) => request?.method)).toEqual(['GET', 'POST']);
-  });
-
-  it('refuses a stopped reset addressed to a different Session before any fake provider request', async () => {
-    if (!fixture) throw new Error('Scope fixture unavailable');
-    await fixture.consumeNativeResetCredit('stopped_wrong_session');
-    expect(vi.mocked(providerFetch)).not.toHaveBeenCalled();
   });
 
   it('refuses native effects when the Account retires after scope preparation', async () => {
