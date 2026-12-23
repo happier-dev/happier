@@ -1608,8 +1608,9 @@ export function describeApprovalActionFields(input: Readonly<{
     const formattedChoice = values.length === 1 ? input.context?.formatFieldChoice?.(field.path.split('.').at(-1)!, values[0]) : null;
     const selectedOptions = formattedChoice ? [{ label: formattedChoice.label }] : readApprovalSelectedOptions(field, values);
     const choices = selectedOptions?.map(option => option.label).join(', ');
+    // Readers format a yes or no from its literal, so a translated label never stands in for it.
     const value = place?.success && place.data.t === 'allMachines' ? 'Everywhere'
-      : choices || literal;
+      : typeof values[0] === 'boolean' && values.length === 1 ? literal : choices || literal;
     // Settled history can discard an operand on purpose. That is not missing context:
     // nothing is left to review, and no other reference (the asking Session) can supply it.
     if (settled && value === null && (field.path === 'sessionId' || values.every(entry => entry === undefined))) continue;

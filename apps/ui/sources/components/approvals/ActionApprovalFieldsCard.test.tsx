@@ -214,6 +214,21 @@ it('localizes declared enum options in both approval anatomies through the share
     }
 });
 
+it.each([true, false])('answers a yes or no field exactly as the request asks (%s)', async enabled => {
+    const presentation = describeApprovalActionFields({ actionId: 'providers.connections.enabled.set',
+        actionArgs: { action: 'setEnabled', scope: 'machine', machineId: 'machine-1', connectionId: 'pc_1', enabled } });
+    for (const anatomy of ['page', 'card'] as const) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy={anatomy}
+            presentation={{ ...presentation, rows: presentation.rows.filter(row => row.path === 'enabled') }} />);
+        const text = screen.getTextContent();
+        expect(text).toContain(t(enabled ? 'common.yes' : 'common.no'));
+        expect(text).not.toContain(t(enabled ? 'common.no' : 'common.yes'));
+        await screen.unmount();
+    }
+    // The literal survives every language's own words for yes and no.
+    expect(presentation.rows.find(row => row.path === 'enabled')).toMatchObject({ value: String(enabled), valueFormat: 'boolean' });
+});
+
 it('reads nested push choices as localized answers on the explicit approval', async () => {
     const presentation = describeApprovalRequestFields({ actionId: 'notifications.expoPush.update',
         actionArgs: { patch: { topics: { machines: false, permissionRequest: true } } } });
