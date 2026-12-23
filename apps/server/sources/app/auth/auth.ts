@@ -1670,7 +1670,8 @@ class AuthModule {
 
         const exporter = await readAdmittedExternalActionHandoffMachineInTx(db, binding, binding.handoffAdmission.sourceMachineId);
         if (!exporter) return { kind: 'unavailable' as const, allowServerRelay: false };
-        const { kind: _kind, disconnectedDiagnostic: _diagnostic, ...admission } = exporter;
+        // The forwarded Socket RPC context is strict: the reader's installation class is not part of it.
+        const { kind: _kind, disconnectedDiagnostic: _diagnostic, accessClass: _accessClass, ...admission } = exporter;
         return prepareSessionHandoffFiniteCarrier({ exporter: admission,
             receiver: { machineId: binding.machineId, installationId: binding.installationId, custodianAccountId: accountId },
             sessionId: binding.handoffAdmission.sessionId, handoffId: binding.handoffContinuation.handoffId,
