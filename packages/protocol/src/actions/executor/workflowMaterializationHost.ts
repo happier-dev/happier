@@ -50,19 +50,21 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
     const call = (method: string, request: unknown) => deps.callMachineAction({
       machineId: target.machineId, method, request, ...(target.signal ? { signal: target.signal } : {}),
     });
-    const observeRoster = async () => {
+    const observeRoster = async (selection: 'agents' | 'workflowMaterialization') => {
       try {
         return DaemonContributionRegistryProjectionDescribeResponseSchema.parse(await call(
           RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
-          { machineId: target.machineId, selection: 'workflowMaterialization' },
+          { machineId: target.machineId, selection },
         ));
       } catch (error) {
         throwIfAborted(target.signal);
         throw error;
       }
     };
-    let rosterObservation: ReturnType<typeof observeRoster> | undefined;
-    const readRoster = () => rosterObservation ??= observeRoster();
+    let agentRosterObservation: ReturnType<typeof observeRoster> | undefined;
+    let actionRosterObservation: ReturnType<typeof observeRoster> | undefined;
+    const readAgentRoster = () => actionRosterObservation ?? (agentRosterObservation ??= observeRoster('agents'));
+    const readActionRoster = () => actionRosterObservation ??= observeRoster('workflowMaterialization');
     type InventoryProjection = ReturnType<typeof projectMachineAgentsDetectResponse>;
     type DetachedObservation = Readonly<{
       detachedFacts: Readonly<Record<string, unknown>> | null;
@@ -86,7 +88,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
     };
     const observeMachine = async () => {
       try {
-        const roster = await readRoster();
+        const roster = await readAgentRoster();
         if (!roster) return null;
         const agents = buildMachineAgentInventoryDescriptors(roster.projection);
         const request = buildMachineAgentsDetectRequest({ agents, readinessOnly: true });
@@ -204,7 +206,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
     const observeActionContract: NonNullable<Materialization['effects']['readActionContract']> = async (actionId) => {
       // Native and contributed Action contracts do not consume Agent launch
       // readiness; a missing requester OS user must not hide their schemas.
-      const roster = await readRoster();
+      const roster = await readActionRoster();
       if (!roster) return null;
       // Workflow executable IDs and the roster/schema RPC's contribution keys
       // use their respective canonical identity owners.
@@ -323,7 +325,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
           const definitionIds = agentTarget.definitionId === undefined ? [] : await readDefinitionIds(true);
           if (agentTarget.definitionId !== undefined && !definitionIds.includes(agentTarget.definitionId)) return unavailable('selection_unavailable');
           const key = buildBackendTargetKeyV2(agentTarget);
-          const roster = await readRoster();
+          const roster = await readAgentRoster();
           if (!roster) return unavailable('machine_check_failed');
           const entry = Object.entries(roster.projection.agentsById).find(([, agent]) => agent.identity
             && listAgentExecutionTargetsV1(agent.identity, definitionIds).some((executionTarget) => buildBackendTargetKeyV2(executionTarget) === key));

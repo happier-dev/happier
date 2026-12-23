@@ -237,7 +237,7 @@ function installSessionCreationTransport(events?: string[], agentMissing = false
     const agentIds = [...readCurrentContributionRegistry().agentDefinitionsById.keys()];
     if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
       events?.push('inventory');
-      if (readRecord(request).selection === 'workflowMaterialization') return { protocolVersion: 1,
+      if (readRecord(request).selection === 'workflowMaterialization' || readRecord(request).selection === 'agents') return { protocolVersion: 1,
         projection: buildPluginWorkflowMaterializationProjectionV2({ registry: readCurrentContributionRegistry(), generation: 1 }) };
       return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {},
         agentsById: Object.fromEntries(agentIds.map(id => [id, { id, title: id,

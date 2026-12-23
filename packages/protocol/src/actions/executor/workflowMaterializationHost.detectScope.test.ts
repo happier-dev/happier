@@ -20,6 +20,7 @@ function makeAgentEntry(pluginId: string, localId: string) {
 describe('createWorkflowMaterializationHostV1 targeted capabilities.detect scope', () => {
   it('probes only the referenced Agent with readinessOnly instead of the full Machine roster', async () => {
     const detectRequests: Array<{ requests?: Array<{ id: string; params?: Record<string, unknown> }> }> = [];
+    const describeSelections: unknown[] = [];
     const agentsById: Record<string, ReturnType<typeof makeAgentEntry>> = {};
     for (let i = 0; i < 8; i += 1) {
       const id = `acme.agent-${i}/agent`;
@@ -35,6 +36,7 @@ describe('createWorkflowMaterializationHostV1 targeted capabilities.detect scope
       readWorkflowDefinition: async () => null,
       callMachineAction: async ({ method, request }) => {
         if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+          describeSelections.push((request as { selection?: unknown })?.selection);
           return {
             protocolVersion: 1,
             projection: {
@@ -97,6 +99,7 @@ describe('createWorkflowMaterializationHostV1 targeted capabilities.detect scope
     expect(detectRequests).toHaveLength(1);
     const cliRequests = (detectRequests[0]?.requests ?? []).filter((r) => r.id.startsWith('cli.'));
     expect(cliRequests).toEqual([{ id: 'cli.acme.agent-2/agent', params: { includeVersion: false } }]);
+    expect(describeSelections).toEqual(['agents']);
   });
 
   it('reuses admitted projection validation for deeply frozen immutable projection snapshots', () => {

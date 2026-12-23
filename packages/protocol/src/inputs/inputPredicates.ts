@@ -1,8 +1,10 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
+const UTF8_ENCODER = new TextEncoder();
+
 function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
+  return UTF8_ENCODER.encode(value).byteLength;
 }
 
 function hasUnicodeWhitespaceAtSegmentBoundary(segment: string): boolean {
