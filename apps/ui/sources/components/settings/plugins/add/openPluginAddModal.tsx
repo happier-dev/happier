@@ -7,6 +7,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { CapabilityAddDetailAction, CapabilityAddFooter, CapabilityAddModalBody, openCapabilityAddModalHost, useAddDialogEdge, type CapabilityAddInputContext, type CapabilityAddModalConfig } from '@/components/capabilities/add/CapabilityAddModal';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
 import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
+import { HappierField } from '@happier-dev/plugin-ui/presentation';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -234,13 +236,18 @@ function PluginGitMachineRecovery({ account, failure, onRetry }: Readonly<{
     const selection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins, {
         accountScope: account.scope, enabled: current,
     });
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
     if (!current) return null;
     if (!selection.selectedTarget || selection.state.kind === 'offline') {
         return <GitPreviewFailureCard failure={failure} onRetry={onRetry} />;
     }
+    const machineLabel = t('settingsPlugins.administrationMachineTitle');
     return <View testID={`${TEST_ID}.git.previewFailed`} style={gitStyles.fields}>
-        <MachineAdministrationTargetSelector presentation="context" selection={selection}
-            testIDPrefix={`${TEST_ID}.git.machine`} groupTitle={t('settingsPlugins.administrationMachineTitle')} />
+        <HappierField label={machineLabel} theme={pluginTheme}>
+            <MachineAdministrationTargetSelector presentation="field" selection={selection}
+                testIDPrefix={`${TEST_ID}.git.machine`} chipLabel={machineLabel} />
+        </HappierField>
         <RoundButton testID={`${TEST_ID}.git.previewFailed-action`} size="normal" display="secondary"
             title={t('common.retry')} disabled={!selection.canExecute} onPress={onRetry} />
     </View>;

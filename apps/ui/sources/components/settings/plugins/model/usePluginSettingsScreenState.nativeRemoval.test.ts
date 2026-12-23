@@ -37,6 +37,9 @@ const boundary = vi.hoisted(() => ({
 }));
 vi.mock('@/components/ui/popover', async (importOriginal) =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+// The Machine picker is a windowed list. This renderer has no layout, so the recycler boundary renders every row.
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 // This is the machine network boundary; capability parsing, selection, caches and the hook stay real.
@@ -1480,8 +1483,8 @@ it.each(['before Preview', 'after Preview', 'to a replacement after Preview'] as
         expect(screen.findByTestId('plugins.add.git.url')?.props.value).toBe(locator);
         if (replaced) {
             await waitForControl(screen, 'plugins.add.git.previewFailed');
-            expect(screen.findByTestId('plugins.add.git.machine.current'), 'replacement picker in the retained Git draft').not.toBeNull();
-            await screen.pressByTestIdAsync('plugins.add.git.machine.current');
+            expect(screen.findByTestId('plugins.add.git.machine.chip'), 'replacement picker in the retained Git draft').not.toBeNull();
+            await screen.pressByTestIdAsync('plugins.add.git.machine.chip');
             await waitForControl(screen, 'plugins.add.git.machine.picker-option:controller-2');
             await screen.pressByTestIdAsync('plugins.add.git.machine.picker-option:controller-2');
             await vi.waitFor(() => expect(hook.getCurrent().executionMachineId).toBe(expectedTarget));
