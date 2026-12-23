@@ -1260,7 +1260,8 @@ describe('Environment → Settings: checks, backups, previews', () => {
         .toMatchObject({ title: failure.reason, diagnosticCode: 'approval_required' }), { timeout: 10_000 });
       expect(subtitle()).toBe(off);
       expect(screen.findByTestId(`${id}.schedule.on`)).not.toBeNull();
-      expect(homes.requestsFor('/v3/automations')).toHaveLength(1);
+      expect(homes.requests.filter(request => request.method === 'POST' && request.path.split('?')[0] === '/v3/automations'))
+        .toHaveLength(1);
       expect(homes.artifacts(serverId).list()).toEqual([]);
     } finally { await screen.unmount(); controller.retire(); account.dispose(); await homes.reset(); }
   });
