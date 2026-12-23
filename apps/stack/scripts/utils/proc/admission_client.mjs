@@ -822,7 +822,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
                 });
               }
               // A successor can use this identity's local duration and peak history.
-              if (request.entry !== undefined || measurementKiB || managedCompilerBudget) socket.write(JSON.stringify({ kind: 'slot-identity', className: request.className,
+              if (request.entry !== undefined || request.resourceClass !== undefined || measurementKiB || managedCompilerBudget) socket.write(JSON.stringify({ kind: 'slot-identity', className: request.className,
                 resourceClass: request.resourceClass, projects: request.projects, component: request.component, entry: request.entry,
                 exactPreparationScope: request.exactPreparationScope,
                 ...(settleStalledPayload && !deferStallSettlement ? { canSettleStall: true } : {}),

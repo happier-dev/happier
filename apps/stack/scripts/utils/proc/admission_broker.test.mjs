@@ -2291,6 +2291,40 @@ test('idle QA browsers leave their unused memory to a job that fits', linux, asy
   assert.equal((await (await host.offer(21)).next()).reason, 'HSTACK_MEMORY_BUSY', 'a browser in use may grow to its peak again');
 });
 
+test('an idle QA browser still counts with its measured use after a broker handover', { ...linux, timeout: 6000 }, async t => {
+  const gib = 1024 * 1024;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const readers = { readSlotCpuUsageUsec: () => 0, readSlotWorkingSetKiB: () => gib };
+  const { root, broker, memoryReaders } = await fixture(t, { ...readers,
+    readMemory: () => ({ availableMemoryKiB: 20 * gib, totalMemoryKiB: 256 * gib }) });
+  const opened = Promise.withResolvers();
+  const close = Promise.withResolvers();
+  const browser = runAdmittedTask({ root, className: 'qa-browser', floorKiB: 8 * gib, repoDir: root, env: {} }, async () => {
+    opened.resolve();
+    await close.promise;
+    return 0;
+  });
+  browser.catch(opened.reject);
+  let successor;
+  try {
+    await opened.promise;
+    await broker.close();
+    successor = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'),
+      ...memoryReaders, ...readers, readCpuCapacity: () => 128 });
+    await successor.start();
+    await sampleHolderWorkingSet(root, t, gib);
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 8 * gib);
+    for (let i = 0; i < 2; i++) { now += 60_000; t.mock.timers.tick(60_000); }
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, gib);
+  } finally {
+    close.resolve();
+    await browser;
+    await successor?.close();
+  }
+});
+
 test('an idle compiler keeps room for its peak', linux, async t => {
   const host = await browserHost(t, { roomGiB: 25, browsers: 0 });
   await host.start(52100, 20, { className: 'compilation' });
