@@ -53,8 +53,8 @@ const MORE_TEST_ID = 'step-ways-more';
 /**
  * The ways in on a signed-out step (lab direction A Approve, owner 2026-11-19): one line of 44 px round wells. On a
  * computer the line is centred 20 px apart and may reach past the doors' column evenly (the window above the
- * signed-out compact width always holds it). On a phone it spreads across its column, which it measures: it keeps as
- * many wells as fit at least s8 apart (the tab bar's measured fit), and the ways past them fold, from the end of the
+ * signed-out compact width always holds it). A phone keeps that line while its column holds it; a longer one spreads
+ * across the column, which it measures: it keeps as many wells as fit at least s8 apart (the tab bar's measured fit), and the ways past them fold, from the end of the
  * declared order, into one trailing "…" well that opens the shared menu with each way's glyph and name. Every way stays
  * reachable on the narrowest phone (VISUAL-E round 12: eight wells pushed New account off a 320 px screen).
  */
@@ -92,10 +92,12 @@ export function StepWayWells(props: Readonly<{
         icon: <Icon name={way.iconName} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
         disabled: way.disabled === true || way.busy === true,
     }));
+    const spacedWidth = props.ways.length * STEP_ROW_BUTTON_PX + Math.max(0, props.ways.length - 1) * theme.space.s20;
+    const fillsColumn = spread && column !== null && spacedWidth > column;
     const moreLabel = t('settingsAccount.accountServiceMoreWays');
     return (
         <View testID="step-ways-fit" onLayout={onLayout} style={styles.fit}>
-            <View role="group" aria-label={props.label} style={[styles.row, spread ? styles.rowSpread : null]}>
+            <View role="group" aria-label={props.label} style={[styles.row, fillsColumn ? styles.rowSpread : null]}>
                 {shown.map((way) => <StepWayWell key={way.testID} way={way} />)}
                 {folded.length > 0 ? (
                     <DropdownMenu
@@ -131,7 +133,7 @@ const styles = StyleSheet.create((theme) => ({
         justifyContent: 'center',
         gap: theme.space.s20,
     },
-    // A phone spreads the row across its column (lab phone Approve), its wells at least the fit's s8 apart.
+    // A phone spreads a full row across its column (lab phone Approve), its wells at least the fit's s8 apart.
     rowSpread: {
         justifyContent: 'space-between',
         gap: theme.space.s8,
