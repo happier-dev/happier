@@ -63,6 +63,8 @@ export type RpcLocalActionContext = Readonly<Partial<Pick<
     /** The controller owns graph retirement. The target reaches this port after cleanup. */
     retirePreparedWorkspaceCopy?: () => Promise<void>;
     requesterWorkAttributionV1?: RequesterWorkAttributionV1;
+    /** Exact startup Action retained by its in-process issuer; never an RPC field. */
+    setupAutostart?: import('@/workspaces/projectSetup/projectSetupAutostart').ProjectSetupAutostartContext;
     /** Captured Account Environment read; never serialized or accepted from a Process DTO. */
     processEnvironmentRead?: (target: Readonly<{ serverId: string; environmentId: string }>) => Promise<boolean>;
     /** Home-resolved access to the exact Session supplying this SCM workspace. */
