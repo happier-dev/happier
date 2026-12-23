@@ -15,7 +15,6 @@ import { act } from 'react-test-renderer';
 import { createElement } from 'react';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { answerExternalActionAccountForHome, createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -70,6 +69,7 @@ vi.mock('@/sync/domains/transfers/runtime/transferRuntime/plumbing/machineCarrie
     }),
     rebaseMachineCarrierHttpEndpoint: () => { throw new Error('Browser stream must retain its carrier'); },
 }));
+const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
 type FilesystemBoundaryRequest = { method: string; requestId?: string; serverId?: string; accountId?: string;
     machineId: string; signal?: AbortSignal | null;
     payload: { rootPath?: string; path?: string; from?: string; to?: string; offset?: number; length?: number; destination?: { destinationId: string };
@@ -883,31 +883,32 @@ describe('shared workspace filesystem Action admission', () => {
         expect(expanded).not.toHaveBeenCalled();
         await screen.unmount();
     });
-    it('a large editor write keeps its byte delivery mounted through writeFile Require and rejection', async () => {
+    it('a large editor write waits for its question in place and sends nothing when declined', async () => {
         await homes.requireUiApproval(serverId, 'daemon.filesystem.writeFile');
+        const question = holdNativeConfirmation();
         const pending = workspaceWriteFile(target, 'large.txt', 'x'.repeat(256 * 1024 + 1));
-        await vi.waitFor(() => expect(homes.artifacts(serverId).list()).toHaveLength(1));
+        await vi.waitFor(() => expect(question.presented).toHaveLength(1));
         expect(filesystem.calls).toEqual([]);
-        const artifactId = homes.artifacts(serverId).list()[0]!.id;
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        expect(await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'reject' },
-            { surface: 'ui', serverId })).toMatchObject({ ok: true });
-        expect(await pending).toMatchObject({ success: false, errorCode: 'approval_rejected' });
+        question.settle(false);
+        expect(await pending).toMatchObject({ success: false, errorCode: 'approval_canceled' });
         expect(filesystem.calls).toEqual([]);
+        expect(homes.artifacts(serverId).list()).toEqual([]);
     });
-    it.each(['upload', 'download'] as const)('a mounted %s remains effect-free through UI Require with RPC allowed', async kind => {
+    it.each(['upload', 'download'] as const)('a mounted %s withdrawn during its question remains effect-free with RPC allowed', async kind => {
         const actionId = `daemon.filesystem.${kind}` as const;
         await homes.requireUiApproval(serverId, actionId);
+        const question = holdNativeConfirmation();
         const controller = new AbortController();
         const { callFilesystemTransferAction } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/filesystemTransferActionClient');
         const pending = callFilesystemTransferAction({ actionId, machineId: target.machineId, serverId, accountId: 'account-a', signal: controller.signal,
             input: kind === 'upload' ? { rootPath: '/repo', path: '/repo/file', source: { sourceId: 'reader', sizeBytes: 1 }, overwrite: false }
                 : { rootPath: '/repo', path: '/repo/file', destination: { destinationId: 'destination' }, asZip: false },
         });
+        void pending.catch(() => undefined);
         try {
-            await vi.waitFor(() => expect(homes.artifacts(serverId).list()).toHaveLength(1));
+            await vi.waitFor(() => expect(question.presented).toHaveLength(1));
             expect(filesystem.calls).toEqual([]);
-        } finally { controller.abort(); }
+        } finally { controller.abort(); question.settle(true); }
         await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
         expect(filesystem.calls).toEqual([]);
     });
@@ -1023,7 +1024,7 @@ describe('shared workspace filesystem Action admission', () => {
     it.each([
         { kind: 'file', succeeds: true }, { kind: 'folder', succeeds: true },
         { kind: 'file', succeeds: false }, { kind: 'folder', succeeds: false },
-    ] as const)('the real New $kind control settles approved replay (success=$succeeds)', async ({ kind, succeeds }) => {
+    ] as const)('the real New $kind control asks once in place and settles its result (success=$succeeds)', async ({ kind, succeeds }) => {
         const actionId = kind === 'file' ? 'daemon.filesystem.writeFile' : 'daemon.filesystem.createDirectory';
         await homes.requireUiApproval(serverId, actionId);
         const machine = createMachineFixture({ id: target.machineId, activeAt: Date.now() });
@@ -1038,37 +1039,21 @@ describe('shared workspace filesystem Action admission', () => {
             scope: { ...target, serverId }, onOpenFile: path => opened.push(path), onExpandedPathsChange: expanded,
             scmSnapshot: null, transferEffectsEnabled: false,
         }));
+        const question = holdNativeConfirmation();
         await act(async () => {
             const menu = screen.findAllByTestId('repository-tree-create-menu').find(node => typeof node.props.onSelect === 'function');
             expect(menu).toBeDefined();
             menu!.props.onSelect(`repository-tree-create-${kind}`);
-            await vi.waitFor(() => expect(homes.artifacts(serverId).list()).toHaveLength(1));
+            await vi.waitFor(() => expect(question.presented).toHaveLength(1));
         });
         expect(alerts).not.toHaveBeenCalled();
-        expect(screen.findHostByTestId('repository-tree-action-approval')).not.toBeNull();
         expect(filesystem.calls.filter(call => (call as { method: string }).method === actionId)).toEqual([]);
         expect(opened).toEqual([]);
         expect(expanded).not.toHaveBeenCalled();
-        const artifactId = homes.artifacts(serverId).list()[0]!.id;
         filesystem.response = succeeds
             ? kind === 'file' ? { success: true, hash: 'sha256:created' } : { success: true }
             : { ok: false, errorCode: 'access_denied', error: 'Filesystem permission denied' };
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const { captureActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-        await act(async () => {
-            const decision = await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
-                { surface: 'ui', serverId });
-            expect(decision, JSON.stringify({ decision, approvalBody: homes.artifacts(serverId).readPlainBody(artifactId), calls: filesystem.calls }))
-                .toMatchObject({ ok: true, result: { status: succeeds ? 'executed' : 'failed' } });
-            const account = await captureActionAccountContext(serverId);
-            try {
-                const artifact = await account.fetchArtifact(artifactId);
-                if (!artifact) throw new Error('Approval Artifact disappeared');
-                // The Home change stream publishes this durable revision at the
-                // store boundary; the actual mounted continuation consumes it.
-                storage.getState().updateArtifact(artifact);
-            } finally { account.dispose(); }
-        });
+        await act(async () => { question.settle(true); });
         if (succeeds) {
             await vi.waitFor(() => kind === 'file' ? expect(opened).toEqual(['created.txt']) : expect(expanded).toHaveBeenCalledWith(['created.txt']));
         } else {
@@ -1181,18 +1166,15 @@ describe('shared workspace filesystem Action admission', () => {
         ]);
     });
 
-    it('keeps an inline file write behind Ask-first admission and executes the exact rooted bytes only after approval', async () => {
+    it('keeps an inline file write behind Ask-first admission and executes the exact rooted bytes only after the yes', async () => {
         await homes.requireUiApproval(serverId, 'daemon.filesystem.writeFile');
-        const pending = await workspaceWriteFile(target, 'created.txt', 'hello');
-        expect(pending).toMatchObject({ success: false, errorCode: 'approval_required', approvalArtifactId: expect.any(String) });
+        const question = holdNativeConfirmation();
+        const pending = workspaceWriteFile(target, 'created.txt', 'hello');
+        await vi.waitFor(() => expect(question.presented).toHaveLength(1));
         expect(filesystem.calls).toEqual([]);
-        if (!('approvalArtifactId' in pending) || typeof pending.approvalArtifactId !== 'string') throw new Error('Expected approval custody');
         filesystem.response = { success: true, hash: 'sha256:inline' };
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const decision = await createDefaultActionExecutor().execute('approval.request.decide', {
-            artifactId: pending.approvalArtifactId, decision: 'approve',
-        }, { surface: 'ui', serverId });
-        expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed' } });
+        question.settle(true);
+        expect(await pending).toMatchObject({ success: true });
         expect(filesystem.calls).toEqual([expect.objectContaining({ method: 'daemon.filesystem.writeFile', payload: {
             rootPath: '/repo', path: '/repo/created.txt', content: 'aGVsbG8=',
         } })]);
@@ -1244,73 +1226,48 @@ describe('shared workspace filesystem Action admission', () => {
         const result = await workspaceCreateDirectory(target, 'folder');
         expect(result).toMatchObject({ success: false, error: expect.any(String) });
     });
-    it('the real rename control retains pending approval and settles the directory expansion only after execution', async () => {
+    it('the real rename control settles the directory expansion only after the yes', async () => {
         await homes.requireUiApproval(serverId, 'daemon.filesystem.rename');
         const { useWorkspaceRepositoryTreeRowActions } = await import('@/hooks/workspaces/files/useWorkspaceRepositoryTreeRowActions');
         const alerts = vi.spyOn((await import('@/modal')).Modal, 'alert');
-        const approvals: ActionApprovalRegistration[] = [];
         const refresh = vi.fn();
         const expanded = vi.fn();
         const hook = await renderHook(() => useWorkspaceRepositoryTreeRowActions({
             workspaceScope: { ...target, serverId }, writeActionsEnabled: true,
             expandedPaths: ['a', 'a/sub', 'other'], onExpandedPathsChange: expanded, onRequestRefresh: refresh,
-            onActionApproval: registration => approvals.push(registration),
         }));
-        await act(async () => { await hook.getCurrent().onSelectRowMenuItem({ path: 'a', type: 'directory' }, 'repository-tree-menuitem-rename'); });
-        expect(approvals).toHaveLength(1);
+        const question = holdNativeConfirmation();
+        let renaming: Promise<unknown> = Promise.resolve();
+        await act(async () => {
+            renaming = Promise.resolve(hook.getCurrent().onSelectRowMenuItem({ path: 'a', type: 'directory' }, 'repository-tree-menuitem-rename'));
+            await vi.waitFor(() => expect(question.presented).toHaveLength(1));
+        });
         expect(alerts).not.toHaveBeenCalled();
         expect(refresh).not.toHaveBeenCalled();
         expect(expanded).not.toHaveBeenCalled();
         expect([...filesystem.paths]).toEqual(['/repo/a']);
-        const { normalizeActionApprovalRegistration } = await import('@/components/approvals/actionApprovalContinuation');
-        const registration = normalizeActionApprovalRegistration(approvals[0]);
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const decision = await createDefaultActionExecutor().execute('approval.request.decide', { artifactId: registration.artifactId, decision: 'approve' }, { surface: 'ui', serverId });
-        expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed' } });
+        await act(async () => { question.settle(true); await renaming; });
         expect([...filesystem.paths]).toEqual(['/repo/b']);
-        const { captureActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-        const account = await captureActionAccountContext(serverId);
-        try {
-            const artifact = await account.fetchArtifact(registration.artifactId);
-            if (!artifact) throw new Error('Approval Artifact disappeared');
-            await act(async () => { await registration.continuation?.onExecuted(artifact); });
-        } finally { account.dispose(); }
         expect(expanded).toHaveBeenCalledWith(['b', 'b/sub', 'other']);
         expect(refresh).toHaveBeenCalledOnce();
         await hook.unmount();
     });
-    it.each(['rename', 'delete'] as const)('shows the filesystem refusal when an approved tree %s fails', async operation => {
+    it.each(['rename', 'delete'] as const)('shows the filesystem refusal when a confirmed tree %s fails', async operation => {
         const actionId = operation === 'rename' ? 'daemon.filesystem.rename' : 'daemon.filesystem.delete';
         await homes.requireUiApproval(serverId, actionId);
         const { useWorkspaceRepositoryTreeRowActions } = await import('@/hooks/workspaces/files/useWorkspaceRepositoryTreeRowActions');
         const alerts = vi.spyOn((await import('@/modal')).Modal, 'alert');
-        const { createActionApprovalContinuationObserver } = await import('@/components/approvals/actionApprovalContinuation');
         const refresh = vi.fn();
         const expanded = vi.fn();
-        const observer = createActionApprovalContinuationObserver({ onExecuted: refresh });
         const hook = await renderHook(() => useWorkspaceRepositoryTreeRowActions({
             workspaceScope: { ...target, serverId }, writeActionsEnabled: true,
             expandedPaths: ['a', 'a/sub', 'other'], onExpandedPathsChange: expanded, onRequestRefresh: refresh,
-            onActionApproval: observer.requestApproval,
         }));
+        filesystem.response = { ok: false, errorCode: 'access_denied', error: 'Filesystem permission denied' };
         await act(async () => { await hook.getCurrent().onSelectRowMenuItem({ path: 'a', type: 'file' },
             operation === 'rename' ? 'repository-tree-menuitem-rename' : 'repository-tree-menuitem-delete'); });
-        const artifactId = observer.getSnapshot().approval?.artifactId;
-        if (!artifactId) throw new Error('Expected pending tree approval');
-        expect(alerts).not.toHaveBeenCalled();
-        filesystem.response = { ok: false, errorCode: 'access_denied', error: 'Filesystem permission denied' };
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const decision = await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
-            { surface: 'ui', serverId });
-        expect(decision).toMatchObject({ ok: true, result: { status: 'failed',
-            execution: { ok: false, errorCode: 'access_denied' } } });
-        const { captureActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-        const account = await captureActionAccountContext(serverId);
-        try {
-            const artifact = await account.fetchArtifact(artifactId);
-            if (!artifact) throw new Error('Approval Artifact disappeared');
-            await act(async () => { observer.observeArtifact(artifact); observer.deliverSettlement(); });
-        } finally { account.dispose(); observer.dispose(); await hook.unmount(); }
+        await hook.unmount();
+        expect(filesystem.calls.filter(call => (call as { method: string }).method === actionId)).toHaveLength(1);
         expect([...filesystem.paths]).toEqual(['/repo/a']);
         expect(refresh).not.toHaveBeenCalled();
         expect(expanded).not.toHaveBeenCalled();
@@ -1329,22 +1286,19 @@ describe('shared workspace filesystem Action admission', () => {
         expect(filesystem.calls).toEqual([]);
     });
 
-    it.each(operations)('$actionId defers its exact rooted effect until approval', async operation => {
+    it.each(operations)('$actionId holds its exact rooted effect until the person says yes', async operation => {
         await homes.requireUiApproval(serverId, operation.actionId);
         // The real sync owner can reactivate this Account between publication
         // and admission. Its persisted revision must retain the Ask-first policy.
         await storage.getState().activateSettingsScope(accountScope);
         expect(storage.getState().settings.actionsSettingsV1.actions[operation.actionId]?.approvalRequiredSurfaces).toContain('ui');
-        const pending = await operation.run(target);
-        expect(pending, JSON.stringify(pending)).toMatchObject({ success: false, errorCode: 'approval_required', approvalArtifactId: expect.any(String) });
+        const question = holdNativeConfirmation();
+        const pending = operation.run(target);
+        await vi.waitFor(() => expect(question.presented).toHaveLength(1));
         expect([...filesystem.paths]).toEqual(['/repo/a']);
         expect(filesystem.calls).toEqual([]);
-        if (!('approvalArtifactId' in pending) || typeof pending.approvalArtifactId !== 'string') throw new Error('Expected canonical approval custody');
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const decision = await createDefaultActionExecutor().execute('approval.request.decide', {
-            artifactId: pending.approvalArtifactId, decision: 'approve',
-        }, { surface: 'ui', serverId });
-        expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed' } });
+        question.settle(true);
+        expect(await pending).toMatchObject({ success: true });
         expect([...filesystem.paths].sort()).toEqual(operation.after);
         expect(filesystem.calls).toEqual([expect.objectContaining({ serverId, accountId: 'account-a', machineId: 'machine-a',
             method: operation.actionId, payload: expect.objectContaining({ rootPath: '/repo' }) })]);
