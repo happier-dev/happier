@@ -44,14 +44,14 @@ it.each(['machines.managed.bootstrap.retry', 'machines.managed.delete'] as const
   expect(features).not.toHaveBeenCalled();
 });
 
-it('passes Home-managed Stop to admission without opening an encrypted preset', async () => {
+it.each(['stop', 'start'] as const)('passes Home-managed %s to admission without opening an encrypted preset', async intent => {
   const machine = { id: 'managed', homeId: 'home', custodianAccountId: 'owner', homeStop: true,
     preset: { id: 'preset', revision: 0, contentEncryptionMode: 'e2ee' }, enrolledMachineId: 'guest',
     allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 2,
     retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } as const;
   const presetContent = { content: { t: 'encrypted', c: Buffer.alloc(48).toString('base64') }, recipientEnvelope: null };
   const structural = unwrapManagedMachineReadV1(ManagedGetOutputV1Schema.parse({ machine, presetContent }));
-  const input = { homeId: 'home', managedId: 'managed', intent: 'stop', when: 'now', expectedRevision: 2 } as const;
+  const input = { homeId: 'home', managedId: 'managed', intent, when: 'now', expectedRevision: 2 } as const;
   const actionId = MANAGED_POWER_SET_ACTION_ID_V1;
   const context = { surface: 'cli', actionRequestId: 'home-stop' } as const;
   const serverUrl = 'https://home.example';
@@ -63,7 +63,7 @@ it('passes Home-managed Stop to admission without opening an encrypted preset', 
     post: async (path, body, schema) => {
       expect(path).toBe('admit-control');
       expect(body).toEqual({ action: actionId, input, requestId: 'home-stop' });
-      return schema.parse({ machine: { ...machine, desired: 'stop', intentRevision: 3 },
+      return schema.parse({ machine: { ...machine, desired: intent, intentRevision: 3 },
         presetContent: { content: presetContent.content, recipients: [] }, replayed: false });
     },
   })).resolves.toMatchObject({ kind: 'accepted', managedId: 'managed', intentRevision: 3 });

@@ -29,7 +29,7 @@ export async function executeCliManagedAccountPower(input: Readonly<{
     const requestId = input.context.actionRequestId;
     if (!requestId) throw new ManagedMachineControllerError('admission_unavailable');
     if (input.body.when === 'now' && !port) {
-        const machine = input.body.intent === 'stop' ? await input.readMachine?.(input.body.managedId) : null;
+        const machine = await input.readMachine?.(input.body.managedId);
         if (!machine || !isManagedHomeOwnedControlV1(machine, MANAGED_POWER_SET_ACTION_ID_V1, input.body)) throw new ManagedMachineControllerError('admission_unavailable');
     }
     const request = ManagedControlAdmissionInputV1Schema.parse({ action: 'machines.managed.power.set', input: input.body, requestId });

@@ -478,8 +478,9 @@ export async function admitManagedControl(params: Readonly<{
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         await invalidateManagedMachineInTx(tx, row);
         if (row.controllerMachineId !== current.controllerMachineId) await invalidateManagedMachineInTx(tx, current);
-        if (homeLifecycle && !params.admittedCreationRecovery && (homeStop || current.desired === 'delete')) {
-            // Home's hosted worker performs this row's Stop or cleanup; its own cleanup needs no wake.
+        if (homeLifecycle && !params.admittedCreationRecovery
+            && ((request.action === MANAGED_POWER_SET_ACTION_ID_V1 && request.input.when === 'now') || current.desired === 'delete')) {
+            // Home's hosted worker performs this row's Start, Stop or cleanup; its own cleanup needs no wake.
             const machineId = current.enrolledMachineId;
             afterTx(tx, () => emitHostedPresetWake(machineId ? { kind: 'machine', machineId } : { kind: 'lifecycle' }));
         }

@@ -287,12 +287,13 @@ export const ManagedOpaquePresetMachineV1Schema = lazyDefinition(() => {
     launch: z.optional(z.never()),
     enrollmentIdentity: z.optional(z.never()),
     reviewedFacts: z.optional(z.never()),
-    resource: z.optional(z.never()),
+    // Home holds a Broker-funded row's native identity from the Broker receipt; every other opaque row seals it.
+    resource: _resource,
     nativeOperationRef: z.optional(z.never()),
     recovery: z.optional(z.never()),
     devcontainerChild: z.optional(z.never()),
     preset: z.nonoptional(preset),
-    /** Home owns this Broker-funded row's Stop, Delete and Cancel; the Account adds no native effect. */
+    /** Home owns this Broker-funded row's Start, Stop, Delete and Cancel; the Account adds no native effect. */
     homeStop: z.optional(z.literal(true)),
     machineSetup: z.optional(ManagedOpaqueMachineSetupStateV1Schema),
     observation: z.optional(ManagedOpaquePresetObservationV1Schema),
@@ -306,6 +307,9 @@ export const ManagedOpaquePresetMachineV1Schema = lazyDefinition(() => {
     if (value.allocation === 'confirmed-absent' && value.observation?.availability === 'unavailable') {
       context.addIssue({ code: 'custom', path: ['allocation'], message: 'Unavailability is not confirmed absence.' });
     }
+    if (value.resource && value.homeStop !== true) {
+      context.addIssue({ code: 'custom', path: ['resource'], message: 'Only a Home-owned funded row carries a public native identity.' });
+    }
   }));
 });
 export type ManagedOpaquePresetMachineV1 = z.infer<typeof ManagedOpaquePresetMachineV1Schema>;
@@ -314,7 +318,8 @@ export type ManagedOpaquePresetMachineV1 = z.infer<typeof ManagedOpaquePresetMac
 export function isManagedHomeOwnedControlV1(machine: ManagedMachineV1, actionId: string, input: object): boolean {
   if (!isManagedOpaquePresetMachineV1(machine) || machine.homeStop !== true) return false;
   if (actionId === MANAGED_DELETE_ACTION_ID_V1 || actionId === MANAGED_CANCEL_ACTION_ID_V1) return true;
-  return actionId === MANAGED_POWER_SET_ACTION_ID_V1 && 'intent' in input && input.intent === 'stop' && 'when' in input && input.when === 'now';
+  return actionId === MANAGED_POWER_SET_ACTION_ID_V1 && 'intent' in input && (input.intent === 'stop' || input.intent === 'start')
+    && 'when' in input && input.when === 'now';
 }
 
 /** Public rows retain legacy full reads alongside the current opaque preset projection. */

@@ -60,7 +60,7 @@ export async function executeUiManagedAccountControl(params: Readonly<{
         const admission = await post('admit-control', ManagedControlAdmissionInputV1Schema.parse({ ...control, requestId }),
             ManagedAdmissionOutputV1Schema);
         const admittedMachine = admission.machine;
-        // Home's hosted worker performs a funded row's Stop and cleanup.
+        // Home's hosted worker performs a funded row's Start, Stop and cleanup.
         if (isManagedHomeOwnedControlV1(admittedMachine, control.action, control.input)) {
             return { ok: true, result: { kind: 'accepted', managedId: admittedMachine.id, intentRevision: admittedMachine.intentRevision,
                 ...(params.context.operationAcceptance ? { operation: { operationId: params.context.operationAcceptance.operationId } } : {}) } };

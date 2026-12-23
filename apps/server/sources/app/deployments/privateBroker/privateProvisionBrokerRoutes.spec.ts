@@ -25,6 +25,9 @@ import {
     openPrivateProvisionBrokerArmV1, sealPrivateProvisionBrokerArmV1, verifyPrivateProvisionBrokerArmWithdrawalReceiptV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { hydrateManagedOpaquePresetMachineV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
 import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccountErasureRoute';
@@ -648,13 +651,14 @@ describe('private provision broker arm route', () => {
                 }
                 return;
             }
+            const fundedPresetContent = { v: 1, name: 'Funded sandbox', funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+                launch: { provider: arm.provider, schemaVersion: 1, name: 'Sandbox', choices: {} } } as const;
             if (owner) {
                 const census = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
                     ownerAccountId: accountId, accountIds: [], teamIds: [], groupIds: [], envelopes: [],
                 }));
                 const sealed = await sealManagedMachinePresetContentV1({ homeId, presetId: arm.presetId, mode: 'e2ee',
-                    content: { v: 1, name: 'Funded sandbox', funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
-                        launch: { provider: arm.provider, schemaVersion: 1, name: 'Sandbox', choices: {} } },
+                    content: fundedPresetContent,
                     recipientCensus: census.recipients, randomBytes, actor: { accountId, readXWingPublicKey: async () => owner.currentRecipient.publicKey } });
                 await db.managedMachinePreset.create({ data: { id: arm.presetId, homeId, custodianAccountId: accountId, name: 'Funded sandbox',
                     launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealed.content, recipients: [...sealed.recipients] }),
@@ -797,33 +801,69 @@ describe('private provision broker arm route', () => {
                         expect(guestCommands.slice(enrolledAt + 1).map(argv => argv.slice(1))).toContainEqual(['daemon', 'start', '--json']);
                         const machine = await db.managedMachine.findUniqueOrThrow({ where: { id: arm.managedId } });
                         expect(machine).toMatchObject({ allocation: 'bound', desired: 'start', controllerMachineId: null });
-                        const worker = startHostedPresetWorker({ serverRole: 'all', onError: error => errors.push(error) });
+                        const startWorker = () => startHostedPresetWorker({ serverRole: 'all', onError: error => errors.push(error),
+                            sandboxPool: { globalDailyLimitUsd: 50, providerRates: { e2b: 0.4 }, maxLeaseSeconds: 180 } });
+                        const worker = startWorker();
+                        const homeApp = createAuthenticatedTestApp({ authentication: 'real' });
+                        registerManagedMachineRoutes(homeApp);
+                        const ownerToken = await auth.createToken(accountId, undefined, {
+                            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+                        });
+                        const power = async (intent: 'start' | 'stop', expectedRevision: number, token = ownerToken) =>
+                            homeApp.inject({ method: 'POST', url: '/v1/machines/managed/controller/admit-control',
+                                headers: { authorization: `Bearer ${token}` },
+                                payload: { action: MANAGED_POWER_SET_ACTION_ID_V1, requestId: randomUUID(),
+                                    input: { homeId, managedId: machine.id, intent, when: 'now', expectedRevision } },
+                            });
+                        let hibernated: Awaited<ReturnType<typeof lease>> = null;
                         try {
-                            await worker.settled();
-                            const homeApp = createAuthenticatedTestApp({ authentication: 'real' });
-                            registerManagedMachineRoutes(homeApp);
                             try {
-                                const stop = async (actor: string) => {
-                                    const token = await auth.createToken(actor, undefined, {
-                                        signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
-                                    });
-                                    return homeApp.inject({ method: 'POST', url: '/v1/machines/managed/controller/admit-control',
-                                        headers: { authorization: `Bearer ${token}` },
-                                        payload: { action: MANAGED_POWER_SET_ACTION_ID_V1, requestId: randomUUID(),
-                                            input: { homeId, managedId: machine.id, intent: 'stop', when: 'now', expectedRevision: machine.intentRevision } },
-                                    });
-                                };
+                                await worker.settled();
+                                // The owner's App and CLI open the funded row from Home's read and the preset content they hold.
+                                const read = await homeApp.inject({ method: 'POST', url: managedMachineActionEndpointPathV1('machines.managed.get'),
+                                    headers: { authorization: `Bearer ${ownerToken}` }, payload: { homeId, managedId: machine.id } });
+                                expect(read.statusCode, read.body).toBe(200);
+                                const structural = unwrapManagedMachineReadV1(ManagedGetOutputV1Schema.parse(read.json()));
+                                if (!isManagedOpaquePresetMachineV1(structural)) throw new Error('A funded row is an opaque preset row');
+                                expect(hydrateManagedOpaquePresetMachineV1({ machine: structural, opened: fundedPresetContent }))
+                                    .toMatchObject({ allocation: 'bound', resource: { value: { sandboxId: native.sandboxID } } });
+                                const stop = async (actor: string) => power('stop', machine.intentRevision, await auth.createToken(actor, undefined, {
+                                    signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+                                }));
                                 const other = await createRotatedE2eeAccount({ seed: 39 });
                                 expect((await stop(other.accountId)).statusCode).toBe(403);
                                 expect(sandboxState).toBe('running');
                                 const stopped = await stop(accountId);
                                 expect(stopped.statusCode).toBe(200);
                                 expect(stopped.json()).toMatchObject({ machine: { id: machine.id, desired: 'stop', homeStop: true } });
-                            } finally {
-                                await homeApp.close();
-                            }
-                            await worker.settled();
-                        } finally { await worker.stop(); }
+                                await worker.settled();
+                            } finally { await worker.stop(); }
+                            expect(errors).toEqual([]);
+                            expect(sandboxState).toBe('paused');
+                            hibernated = await lease();
+                            expect(hibernated).toMatchObject({ status: 'hibernated' });
+                            // The owner's Start of the stopped funded Machine reopens the hold and the Broker resumes it.
+                            const stoppedRow = await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } });
+                            const started = await power('start', stoppedRow.intentRevision);
+                            expect(started.statusCode, started.body).toBe(200);
+                            expect(started.json()).toMatchObject({ machine: { id: machine.id, desired: 'start', homeStop: true } });
+                            const restart = startWorker();
+                            try { await restart.settled(); } finally { await restart.stop(); }
+                        } finally {
+                            await homeApp.close();
+                        }
+                        expect(errors).toEqual([]);
+                        expect(sandboxState).toBe('running');
+                        expect(await lease()).toMatchObject({ status: 'running', startedAt: expect.any(Date),
+                            fenceToken: expect.not.stringMatching(hibernated!.fenceToken) });
+                        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } }))
+                            .toMatchObject({ desired: 'start', observation: { power: 'running' } });
+                        // A plan lapse stops the restarted allocation through the same Home stop worker.
+                        await db.account.update({ where: { id: accountId }, data: {
+                            plan: 'plus', planSource: 'manual', planEndsAt: new Date(Date.now() - 1_000), planRenews: false,
+                        } });
+                        const lapse = startWorker();
+                        try { await lapse.settled(); } finally { await lapse.stop(); }
                         expect(errors).toEqual([]);
                         expect(sandboxState).toBe('paused');
                         expect(await lease()).toMatchObject({ status: 'hibernated' });
