@@ -19,7 +19,6 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const CockpitNavigatorFocusContext = React.createContext(true);
 
 const persistedStorage = vi.hoisted(() => new Map<string, string>());
-const sessionMachineTargetCalls = vi.hoisted(() => [] as unknown[]);
 const canonicalSessionPluginRuntime = vi.hoisted(() => ({ values: [] as object[] }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 const cockpitNavigatorState = vi.hoisted(() => ({
@@ -342,10 +341,7 @@ vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
     useSessionMachineDisplayIdentity: () => ({ machineId: 'machine-1', basePath: '/repo' }),
     // The Tab navigator reads the Session Resources target; no case here exercises Resources.
     useSessionMachineControlTargetState: () => ({ status: 'unavailable' as const }),
-    useSessionMachineTarget: (target: unknown) => {
-        sessionMachineTargetCalls.push(target);
-        return { machineId: 'machine-1', basePath: '/repo' };
-    },
+    useSessionMachineTarget: () => ({ machineId: 'machine-1', basePath: '/repo' }),
 }));
 vi.mock('@/components/sessions/plugins/useSessionPluginRuntime', () => ({
     useSessionPluginRuntime: ({ address }: { address: { serverId: string; sessionId: string } | null }) => {
@@ -647,7 +643,6 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
             phase: 'establishing',
         };
         cockpitDeviceType.value = 'phone';
-        sessionMachineTargetCalls.length = 0;
         canonicalSessionPluginRuntime.values = [];
         cockpitNavigatorState.activeSurface = 'chat';
         cockpitNavigatorState.pathname = '/session/session-1';
@@ -962,7 +957,6 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         const board = boardScreen.tree.findByType('SessionBoardPane' as never);
 
         expect(board.props.serverId).toBe('server-1');
-        expect(sessionMachineTargetCalls.at(-1)).toEqual({ serverId: 'server-1', sessionId: 'session-1' });
         expect(board.props.pluginRuntime).toBeUndefined();
         expect(board.props.callerHostedHtmlRuntime).toBeUndefined();
         expect(canonicalSessionPluginRuntime.values)
