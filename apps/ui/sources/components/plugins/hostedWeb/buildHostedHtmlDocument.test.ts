@@ -1,3 +1,4 @@
+import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 
 import { buildHostedHtmlDocument } from './buildHostedHtmlDocument';
@@ -93,6 +94,40 @@ describe('buildHostedHtmlDocument', () => {
         // The authored policy is removed; only the host owns document policy.
         expect(readCsp(document)).toContain("default-src 'none'");
         expect(document).not.toContain('default-src *');
+    });
+
+    it('hides the raw WebKit handler namespace before preview scripts run', async () => {
+        const document = await buildHostedHtmlDocument(artifactHtmlBundleFromBodyV1(
+            '<main>Preview</main><script>document.body.dataset.nativeHandlers = typeof window.webkit.messageHandlers</script>',
+        ));
+        // Model the locked global and the inherited accessor provided by WKWebView.
+        class WebKitNamespace {
+            get messageHandlers() { return Object.freeze({}); }
+        }
+
+        const scriptErrors: string[] = [];
+        const { window } = new JSDOM(document, {
+            runScripts: 'dangerously',
+            beforeParse: (page: Window) => {
+                page.addEventListener('error', event => {
+                    scriptErrors.push(event.message);
+                    event.preventDefault();
+                });
+                Object.defineProperty(page, 'webkit', { value: new WebKitNamespace() });
+                page.fetch = async () => { throw new Error('Unexpected request from preview fixture'); };
+            },
+        });
+
+        try {
+            expect(scriptErrors).toEqual([]);
+            expect(window.document.body.dataset.nativeHandlers).toBe('undefined');
+            expect(Object.getOwnPropertyDescriptor(WebKitNamespace.prototype, 'messageHandlers')).toMatchObject({
+                configurable: false,
+                writable: false,
+            });
+        } finally {
+            window.close();
+        }
     });
 
     it('installs the host-owned external-link carrier before authored code', async () => {
