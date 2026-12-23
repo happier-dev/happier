@@ -71,6 +71,26 @@ describe('native Codex attachment preparation', () => {
       }
     });
   });
+  // Windows and a guest computer have no shared app-server socket: each conversation starts its own app-server.
+  it.each(['Session', 'background Run'] as const)('ends the app-server it started when Codex refuses to open the %s', async surface => {
+    await withFixture(async ({ exec, failResume, openConfiguredSession, openConfiguredRun }) => {
+      const ended: Promise<unknown>[] = [];
+      const spawn = exec.clients.spawn;
+      Object.assign(exec, { prepareNativeSocketDirectory: async () => {
+        throw new PluginError({ code: 'plugin_exec_native_socket_unavailable', message: 'No shared socket here' });
+      } });
+      Object.assign(exec.clients, { spawn: async (...input: Parameters<typeof spawn>) => {
+        const client = await spawn(...input);
+        ended.push(client.wait());
+        return client;
+      } });
+      failResume('This conversation is under review.');
+      await expect(surface === 'Session' ? openConfiguredSession('retained-thread') : openConfiguredRun('retained-thread'))
+        .rejects.toThrow('agent_startup_rpc_rejected');
+      expect(ended).toHaveLength(1);
+      await Promise.all(ended);
+    });
+  });
   it('reopens the recorded rollout after compression and refuses a same-ID decoy if that file is deleted', async () => {
     await withFixture(async ({ openConfiguredSession, directory }) => {
       const session = await openConfiguredSession();

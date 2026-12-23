@@ -1201,7 +1201,8 @@ export async function openCodexNativeAppServerSession(
     }
   } catch (error) {
     const sanitized = logCodexNativeStartupFailure(error, context.services.logger, startupStage);
-    await sharedAppServer?.dispose().catch(() => undefined);
+    // Ends the shared app-server and the private one alike.
+    await runtime.dispose().catch(() => undefined);
     throw sanitized;
   }
   const sessionRuntime = createCodexNativeAppServerSessionRuntime(
@@ -1373,7 +1374,8 @@ export async function openCodexNativeAppServerExecutionRunConversation(
     }
   } catch (error) {
     const sanitized = logCodexNativeStartupFailure(error, context.services.logger, startupStage);
-    await sharedAppServer?.dispose().catch(() => undefined);
+    // Ends the shared app-server and the private one alike.
+    await runtime.dispose().catch(() => undefined);
     throw sanitized;
   }
   return createCodexNativeAppServerExecutionRunConversationRuntime(runtime, request.runId);
