@@ -4824,6 +4824,36 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()?.saveConflict).toBeNull();
         await afterSave.unmount();
     });
+    it('keeps unsaved Workflow and trigger edits while the same Account is applied again, then saves each once', async () => {
+        const { publishAppliedActiveServerRuntimeAvailability } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+        const boundary = await serveMountedDraftActionHome();
+        setEditorMachines([createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+        await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Renamed before the gap' }));
+        await act(async () => readBodyProps()!.onChangeProjectTarget!({ machineId: 'machine-a', directory: '/owned/gap' }));
+        const section = readBodyProps()?.triggersSection;
+        if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Expected Workflow trigger editing');
+        const schedule = { kind: 'schedule' as const, enabled: false,
+            schedule: { kind: 'cron' as const, scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' } };
+        await act(async () => section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft, {
+            kind: 'add', clientId: 'schedule-before-gap', trigger: schedule })));
+
+        // The connection owner withdraws the Account, then applies the same sign-in again.
+        await act(async () => { publishAppliedActiveServerRuntimeAvailability(false); });
+        expect(readBodyProps()).toBeNull();
+        await act(async () => { await switchConnectionToActiveServer(); });
+        await waitForHomeGovernance(() => expect(readBodyProps()?.draftStore.get().name).toBe('Renamed before the gap'));
+        expect(readBodyProps()!.mountedDraftActions!.getSnapshot()!.settings.triggers.rows).toMatchObject([{ trigger: schedule }]);
+        expect(readBodyProps()!.saveStatus?.kind).toBe('unsaved');
+        expect([boundary.updates.length, boundary.automationCreates.length]).toEqual([0, 0]);
+
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+        expect([boundary.updates.length, boundary.automationCreates.length]).toEqual([1, 1]);
+        await screen.unmount();
+    });
     it('recovers an unfinished new Workflow without saving its credential input', async () => {
         const source = { kind: 'new' } as const;
         const first = await renderScreen(<WorkflowEditorHostScreen source={source} />);
