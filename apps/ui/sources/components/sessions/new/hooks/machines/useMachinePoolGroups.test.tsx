@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createDeferred, createMachineFixture, renderHook } from '@/dev/testkit';
+import { createPlainAccountReadHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createMachinePoolPrivateViewFixture, createMachinePoolViewFixture } from '@/dev/testkit/fixtures/machinePoolFixtures';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -26,18 +28,7 @@ const boundary = {
     featureFetchOverride: null as null | (() => Promise<Response>),
 };
 const initialStorageState = getStorage().getState();
-const pool = {
-    pool: {
-        id: '00000000-0000-4000-8000-000000000001',
-        name: 'Existing pool',
-        description: null,
-        revision: 1,
-        createdAt: 1,
-        updatedAt: 1,
-        members: [],
-    },
-    availability: { state: 'known' as const, connectedCount: 0, enabledCount: 0 },
-};
+const pool = createMachinePoolViewFixture();
 
 describe('useMachinePoolGroups', () => {
     it('keeps Team metadata-only pools out of ordinary Session destinations', async () => {
@@ -73,8 +64,8 @@ describe('useMachinePoolGroups', () => {
             },
         })));
         await getServerFeaturesSnapshot({ serverId: boundary.serverId, force: true });
-        setRuntimeFetch(async (url) => {
-            if (String(url).endsWith('/v1/features')) {
+        setRuntimeFetch(async (url, init) => {
+            if (String(url).includes('/v1/features')) {
                 if (boundary.featureFetchOverride) return await boundary.featureFetchOverride();
                 return Response.json({
                     ...features,
@@ -84,18 +75,18 @@ describe('useMachinePoolGroups', () => {
                     },
                 });
             }
-            if (String(url).endsWith('/v1/account/encryption')) {
-                return Response.json({ mode: 'plain', updatedAt: 1 });
-            }
+            const admitted = createPlainAccountReadHttpResponse(new URL(String(url)).pathname, init);
+            if (admitted) return admitted;
             if (String(url).endsWith('/v2/account/settings')) {
-                return Response.json({ content: null, version: 0 });
+                return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
             }
             boundary.requests.push(String(url));
-            return Response.json({ pools: [pool] });
+            return Response.json({ pools: [createMachinePoolPrivateViewFixture(pool)] });
         });
         retireActiveServerAccountScopeLifetime();
         storage.setState({
             profileScope: { serverId: boundary.serverId, accountId: 'account-a' },
+            settingsScope: { serverId: boundary.serverId, accountId: 'account-a' },
             machinePoolListByServerId: {},
             machinePoolListStatusByServerId: {},
         });
@@ -170,12 +161,13 @@ describe('useMachinePoolGroups', () => {
             machinePoolAccountIdByServerId: { [boundary.serverId]: 'account-a' },
         });
 
-        const hook = await renderHook(() => useMachinePoolGroups([{
+        const groups = [{
             serverId: boundary.serverId,
             serverName: 'Pool Groups Test',
             machines: [],
             error: true,
-        }]));
+        }];
+        const hook = await renderHook(() => useMachinePoolGroups(groups));
 
         await vi.waitFor(() => expect(hook.getCurrent()[0]).toMatchObject({
             pools: [pool],
@@ -205,18 +197,19 @@ describe('useMachinePoolGroups', () => {
         });
         boundary.requests.length = 0;
 
-        const hook = await renderHook(() => useMachinePoolGroups([{
+        const groups = [{
             serverId: boundary.serverId,
             serverName: 'Pool Groups Test',
             machines: [],
-        }]));
+        }];
+        const hook = await renderHook(() => useMachinePoolGroups(groups));
 
         expect(hook.getCurrent()[0]).toMatchObject({
             pools: [],
             featureStatus: 'disabled',
             projectionReady: true,
         });
-        expect(boundary.requests.filter((url) => !url.endsWith('/v1/features'))).toEqual([]);
+        expect(boundary.requests.filter((url) => !url.includes('/v1/features'))).toEqual([]);
 
         await hook.unmount();
     });
@@ -235,11 +228,12 @@ describe('useMachinePoolGroups', () => {
         await getServerFeaturesSnapshot({ serverId: boundary.serverId, force: true });
         boundary.requests.length = 0;
 
-        const hook = await renderHook(() => useMachinePoolGroups([{
+        const groups = [{
             serverId: boundary.serverId,
             serverName: 'Pool Groups Test',
             machines: [],
-        }]));
+        }];
+        const hook = await renderHook(() => useMachinePoolGroups(groups));
 
         await vi.waitFor(() => expect(hook.getCurrent()[0]?.projectionReady).toBe(true));
         expect(hook.getCurrent()[0]).toMatchObject({ pools: [], featureStatus: 'disabled' });
@@ -271,7 +265,7 @@ describe('useMachinePoolGroups', () => {
             serverId: boundary.serverId,
             machine: expect.objectContaining({ id: 'machine-a' }),
         });
-        expect(boundary.requests.filter((url) => !url.endsWith('/v1/features'))).toEqual([]);
+        expect(boundary.requests.filter((url) => !url.includes('/v1/features'))).toEqual([]);
 
         await hook.unmount();
     });
@@ -288,11 +282,12 @@ describe('useMachinePoolGroups', () => {
         });
         boundary.requests.length = 0;
 
-        const hook = await renderHook(() => useMachinePoolGroups([{
+        const groups = [{
             serverId: boundary.serverId,
             serverName: 'Pool Groups Test',
             machines: [],
-        }]));
+        }];
+        const hook = await renderHook(() => useMachinePoolGroups(groups));
 
         expect(hook.getCurrent()[0]).toMatchObject({
             pools: [pool],

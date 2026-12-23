@@ -3,6 +3,7 @@ import { createActionExecutor, createHostReviewedChildPortV1 } from '@happier-de
 import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { SessionAgentSpawnPolicyV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 
 
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -397,7 +398,7 @@ describe('New managed durable workflow continuation', () => {
     });
 });
 
-function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promise<void>; enrolled?: boolean; failed?: boolean; setupFails?: boolean; setupSucceeds?: boolean; custodianAccountId?: string; denyCrossMachine?: boolean; preset?: ManagedMachinePresetV1; accountExecution?: boolean;
+function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promise<void>; enrolled?: boolean; failed?: boolean; setupFails?: boolean; setupSucceeds?: boolean; custodianAccountId?: string; denyAgentChoice?: boolean; preset?: ManagedMachinePresetV1; accountExecution?: boolean;
     requesterConsent?: boolean; trustBeforeConsent?: boolean; administratorAsk?: boolean; serverId?: string; homeId?: string;
     unreadableMachine?: boolean;
     actionFailure?: Readonly<{ actionId: string; error: Error; once?: boolean }>;
@@ -645,7 +646,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
         surface: 'agent', authority: 'account_automation', defaultSessionId: 'parent', callerPermissionMode: 'yolo',
         causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
         sessionInputSource: { sourceSessionId: 'parent', sourceTurnId: 'turn', via: 'action' },
-        sessionAgentSpawnPolicyV1: { allowCrossMachine: false },
+        sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1Schema.parse({ allowBackendTargetOverride: false }),
     });
     const runInput = (options: Readonly<{ retryInstallation?: boolean; setupRecovery?: 'retry' | 'skip' | 'delete';
         reviewDelete?: (census: MachineReferenceCensusV1) => Promise<boolean>;
@@ -653,7 +654,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
             & { executeAction: ReturnType<typeof createFrontDoorActionExecute> } => ({
         draft: options.draft ?? draft, acquisition: options.acquisition ?? acquisition, scope: { serverId: input.serverId ?? 'server', accountId: 'account' },
         signal: new AbortController().signal, isCurrent: input.current ?? (() => true),
-        executeAction: createFrontDoorActionExecute(input.denyCrossMachine ? {
+        executeAction: createFrontDoorActionExecute(input.denyAgentChoice ? {
             execute: executeAsAgent,
             executeConfirmed: executeAsAgent,
         } : { ...executor,
@@ -1139,9 +1140,9 @@ describe('ordinary managed creation continuation', () => {
         } finally { restoreLoader(); await homes.reset(); }
     });
     it('refuses a denied authored Agent continuation before controller admission while bare compute remains allowed', async () => {
-        const boundary = transport({ denyCrossMachine: true });
+        const boundary = transport({ denyAgentChoice: true });
         const agentStart: ManagedAcquireAgentStartV1 = { directory: { kind: 'path', path: '/work' },
-            agentTarget: { kind: 'agent', identity: { pluginId: 'native.agent', localId: 'agent' } },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             initialInput: { text: 'Do the submitted work' } };
         expect(await boundary.run({ agentStart })).toEqual({ kind: 'failed', code: 'policy_denied_field' });
         expect(boundary.actions).toEqual([]);
