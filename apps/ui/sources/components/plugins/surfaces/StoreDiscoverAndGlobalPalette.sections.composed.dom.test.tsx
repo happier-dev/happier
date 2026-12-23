@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import * as React from 'react';
+import { slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
@@ -260,10 +261,12 @@ it.each(['desktop Store Discover', 'global command palette'] as const)('cold %s 
 
         const expected = store ? ['familiesById.pluginUi', 'familiesById.registrySources', 'familiesById.storeKinds', 'resourcesById']
             : ['actionsById', 'familiesById.inputTypes', 'familiesById.pluginUi', 'resourcesById'];
+        // The palette asks for this plugin's own slices of the sections, the Store for whole sections.
+        const held = store ? expected : slicePluginSections(expected, pluginId);
         await waitForHomeGovernance(() => {
             for (const machine of machines) {
                 expect(readCachedDaemonMergedProjectionCacheEntry({ machineId: machine.id, serverId, accountLifetime: lifetime,
-                    sections: expected })?.kind).toBe('ready');
+                    sections: held })?.kind).toBe('ready');
             }
         });
         const observed = [...counted].map(([machineId, { manifests, demanded, delivered }]) => ({

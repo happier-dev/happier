@@ -13,6 +13,7 @@ import { projectAgentInputAttachmentRowItems, type AgentInputAttachmentsRowItem 
 // Resolve the browser platform input exactly as Metro does; all editor logic stays real.
 vi.mock('@/components/ui/forms/MultiTextInput', async () => import('@/components/ui/forms/MultiTextInput.web'));
 installAgentInputCommonModuleMocks({ reactNative: async () => vi.importActual('react-native-web') });
+vi.doMock('react-native', async () => vi.importActual('react-native-web'));
 // Reanimated is a platform boundary; its renderer-test host strings cannot take DOM styles.
 vi.doMock('react-native-reanimated', async () => {
     const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');

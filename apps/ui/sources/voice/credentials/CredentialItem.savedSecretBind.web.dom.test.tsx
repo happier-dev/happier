@@ -479,10 +479,10 @@ describe('Voice credential row → Connect → account-settings write', () => {
             await act(async () => { pressWithPointer(requireNode('saved-secret-create-submit')); });
             await flush();
             expect(query('saved-secret-create-value')).not.toBeNull();
+            // jsdom's window is a phone's: the review sheet leaves Cancel to the X in its head, above Connect's own X.
+            const cancel = [...document.querySelectorAll<HTMLElement>('[data-testid="modal-card-close"]')].at(-1)!;
             await act(async () => {
-                pressWithPointer(requireNode(approval === 'executed'
-                    ? 'actions.confirmation-review.decision-approve'
-                    : 'actions.confirmation-review.decision-reject'));
+                pressWithPointer(approval === 'executed' ? requireNode('actions.confirmation-review.decision-approve') : cancel);
             });
             if (approval === 'canceled') {
                 await waitForTestEvent(subscribeDomMutations, () => {

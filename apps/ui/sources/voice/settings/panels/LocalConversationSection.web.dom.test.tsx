@@ -463,12 +463,16 @@ describe('imported Voice Chat Agent selection through the real settings gesture'
                 .toBe(authorized ? 'configured' : 'needs_selection');
             return;
         }
-        const [{ LocalConversationSection }, { useVoiceSettingsMutable }, { ModalProvider }] = await Promise.all([
+        const [{ LocalConversationSection }, { useVoiceSettingsMutable }, { ModalProvider }, { InjectedAuthProvider }, { TokenStorage }] = await Promise.all([
             import('./LocalConversationSection'), import('../useVoiceSettingsMutable'), import('@/modal/ModalProvider'),
+            import('@/auth/context/AuthContext'), import('@/auth/storage/tokenStorage'),
         ]);
+        const credentials = await TokenStorage.getCredentials();
         function Editor() {
             const [current, setVoice] = useVoiceSettingsMutable();
-            return <ModalProvider><LocalConversationSection voice={current} setVoice={setVoice} /></ModalProvider>;
+            return <InjectedAuthProvider credentials={credentials}><ModalProvider>
+                <LocalConversationSection voice={current} setVoice={setVoice} />
+            </ModalProvider></InjectedAuthProvider>;
         }
         const container = document.createElement('div');
         document.body.append(container);

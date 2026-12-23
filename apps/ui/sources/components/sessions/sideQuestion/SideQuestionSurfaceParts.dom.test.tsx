@@ -26,6 +26,7 @@ installPopoverCommonModuleMocks({
 });
 const { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } =
   await import('@/dev/testkit/harness/homeGovernanceHarness');
+const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 
@@ -253,12 +254,15 @@ it('shows the offline line and keeps the question and retry after an offline adm
 it('copies a Side Question answer only after the person confirms the clipboard Action', async () => {
   const previous = storage.getState();
   platform.os = 'ios';
+  let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
   try {
     await homes.reset();
     clipboard.write.mockClear();
     const accountId = 'side-question-copy-owner';
     const serverId = await homes.addHome({ name: 'Clipboard Home', serverUrl: 'https://side-question-copy.test', accountId });
     await homes.selectHomes([serverId]);
+    // A copy runs only for a sign-in the connection has admitted.
+    connection = await restoreServerAccountForTest({ serverUrl: 'https://side-question-copy.test', accountId, request: homes.request });
     await homes.requireUiApproval(serverId, 'clipboard.write');
     const { ModalProvider } = await import('@/modal');
     const session = createSessionFixture({ id: 'side-question-copy-session', serverId });
@@ -307,6 +311,7 @@ it('copies a Side Question answer only after the person confirms the clipboard A
   } finally {
     await act(async () => root.unmount());
     root = createRoot(container);
+    await connection?.dispose();
     await homes.reset();
     platform.os = 'web';
     storage.setState(previous);
