@@ -54,7 +54,7 @@ export default function AccountDevicesDevScreen() {
                 if (confirmed) setShowLegacy(false);
             }}
             machineNames={machineNames}
-            addDevice={<AccountAddDeviceMenu showAddHome showAddPhone showLinkDevice onAddPhone={() => {}} onAddHome={() => {}} onLinkDevice={() => {}} />}
+            addDevice={<AccountAddDeviceMenu showAddHome showAddPhone onAddPhone={() => {}} onAddHome={() => {}} onLinkDevice={() => {}} />}
             onLogout={async () => {
                 await Modal.confirm(t('settingsAccount.deviceSignIns.logOut'), t('settingsAccount.deviceSignIns.logoutConsequence'));
             }}

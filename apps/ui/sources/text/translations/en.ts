@@ -3768,7 +3768,7 @@ const enConnect = {
   terminalUrlPlaceholder: 'happier://terminal?...',
   accountUrlPlaceholder: 'happier:///account?...',
   approveFromDeviceTitle: "Approve from a device you use",
-  approveFromDeviceSubtitle: "Open Happier on your phone or another signed-in computer and scan this code.",
+  approveFromDeviceSubtitle: "On a device where you’re signed in, open Settings → Account → Add device, then scan this code or paste its link.",
   showRequesterQrInstructions:
     'Keep this QR code on this device. On an already-enrolled device, open Happier and scan it to add this device.',
   legacyAccountQrUnavailable:
@@ -19403,8 +19403,8 @@ const enSettingsAccount = {
   anonymousId: 'Anonymous ID',
   publicId: 'Public ID',
   notAvailable: 'Not available',
-  linkNewDevice: 'Scan QR to link a new device',
-  linkNewDeviceSubtitle: 'Scan the QR code shown on your new device',
+  linkNewDevice: 'Link a new device',
+  linkNewDeviceSubtitle: 'Scan its code or paste its link',
   addAnotherHome: 'Add another Home',
   addAnotherHomeSubtitle: 'Scan a QR code without changing your current Home',
   profile: 'Profile',

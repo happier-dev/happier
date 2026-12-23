@@ -45,10 +45,6 @@ vi.mock('@/auth/context/AuthContext', () => ({
     }),
 }));
 
-vi.mock('@/hooks/auth/useConnectAccount', () => ({
-    useConnectAccount: () => ({ connectAccount: vi.fn(), isLoading: false }),
-}));
-
 vi.mock('@/sync/sync', () => ({
     sync: { anonID: 'anon', serverID: 'server' },
 }));

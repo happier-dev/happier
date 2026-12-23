@@ -84,10 +84,6 @@ vi.mock('@/auth/context/AuthContext', () => ({
     }),
 }));
 
-vi.mock('@/hooks/auth/useConnectAccount', () => ({
-    useConnectAccount: () => ({ connectAccount: vi.fn(), isLoading: false }),
-}));
-
 vi.mock('@/sync/sync', () => ({
     sync: { anonID: 'anon', serverID: 'server' },
 }));
@@ -177,20 +173,24 @@ describe('Settings → Account (grouping)', () => {
         const screen = await renderScreen(<AccountScreen />);
         await openAddDeviceMenu(screen);
         expect(screen.findByTestId('settings-account-add-your-phone')).toBeNull();
-        expect(screen.findByTestId('settings-account-link-new-device')).toBeNull();
+        expect(screen.findByTestId('settings-account-link-new-device')).toBeTruthy();
         expect(screen.findByTestId('settings-account-add-home')).toBeTruthy();
     });
 
-    it('keeps "Add another Home" reachable on camera-unavailable desktop web and gates only "Link new device"', async () => {
+    it('keeps "Link new device" reachable on a desktop browser without a camera, where the link can be pasted', async () => {
         windowDimensions = { width: 1200, height: 800 };
         vi.stubGlobal('navigator', { maxTouchPoints: 0, userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' } as any);
 
         const screen = await renderScreen(<AccountScreen />);
         await openAddDeviceMenu(screen);
         expect(screen.findByTestId('settings-account-add-your-phone')).toBeTruthy();
-        expect(screen.findByTestId('settings-account-link-new-device')).toBeNull();
+        expect(screen.findByTestId('settings-account-link-new-device')).toBeTruthy();
         expect(screen.findByTestId('settings-account-add-home')).toBeTruthy();
 
+        await screen.pressByTestIdAsync('settings-account-link-new-device');
+        await vi.waitFor(() => expect(sessionSettingsEntryState.routerPushSpy).toHaveBeenCalledWith('/scan/account'));
+
+        await openAddDeviceMenu(screen);
         await screen.pressByTestIdAsync('settings-account-add-home');
 
         await vi.waitFor(() => expect(sessionSettingsEntryState.routerPushSpy).toHaveBeenCalledWith('/restore?entryIntent=add_home'));
@@ -208,7 +208,7 @@ describe('Settings → Account (grouping)', () => {
         const screen = await renderScreen(<AccountScreen />);
         await openAddDeviceMenu(screen);
         expect(screen.findByTestId('settings-account-add-your-phone')).toBeTruthy();
-        expect(screen.findByTestId('settings-account-link-new-device')).toBeNull();
+        expect(screen.findByTestId('settings-account-link-new-device')).toBeTruthy();
         expect(screen.findByTestId('settings-account-add-home')).toBeTruthy();
     });
 

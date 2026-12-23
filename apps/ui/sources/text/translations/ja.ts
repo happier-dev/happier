@@ -4781,7 +4781,7 @@ export const ja: TranslationStructure = {
     terminalUrlPlaceholder: "happier://terminal?...",
     accountUrlPlaceholder: "happier:///account?...",
     approveFromDeviceTitle: "使っているデバイスで承認",
-    approveFromDeviceSubtitle: "スマートフォンやサインイン済みの別のコンピューターで Happier を開き、このコードをスキャンしてください。",
+    approveFromDeviceSubtitle: "サインイン済みの端末で「設定 → アカウント → 端末を追加」を開き、このコードをスキャンするかリンクを貼り付けてください。",
     showRequesterQrInstructions:
       "このデバイスにこのQRコードを表示したままにしてください。すでに登録済みのデバイスでHappierを開き、このコードをスキャンしてこのデバイスを追加してください。",
     externalAuthVerifiedTitle: ({ provider }: { provider: string }) =>
@@ -17523,8 +17523,8 @@ settingsSession: {
     anonymousId: "匿名ID",
     publicId: "公開ID",
     notAvailable: "利用不可",
-    linkNewDevice: "QRをスキャンして新しいデバイスをリンク",
-    linkNewDeviceSubtitle: "新しいデバイスに表示されたQRコードをスキャンします",
+    linkNewDevice: "新しいデバイスをリンク",
+    linkNewDeviceSubtitle: "コードをスキャンするかリンクを貼り付けます",
     addAnotherHome: "別の Home を追加",
     addAnotherHomeSubtitle: "現在の Home を切り替えずに QR コードをスキャンします",
     profile: "プロフィール",

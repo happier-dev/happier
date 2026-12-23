@@ -4146,7 +4146,7 @@ export const ru: TranslationStructure = {
     terminalUrlPlaceholder: "happier://terminal?...",
     accountUrlPlaceholder: "happier:///account?...",
     approveFromDeviceTitle: "Подтвердите на своём устройстве",
-    approveFromDeviceSubtitle: "Откройте Happier на телефоне или другом компьютере, где вы вошли, и отсканируйте этот код.",
+    approveFromDeviceSubtitle: "На устройстве, где вход уже выполнен, откройте Настройки → Аккаунт → Добавить устройство, затем отсканируйте этот код или вставьте ссылку.",
     showRequesterQrInstructions:
       "Оставьте этот QR‑код на этом устройстве. На уже зарегистрированном устройстве откройте Happier и отсканируйте его, чтобы добавить это устройство.",
     externalAuthVerifiedTitle: ({ provider }: { provider: string }) =>
@@ -17081,8 +17081,8 @@ settingsSession: {
     anonymousId: "Анонимный ID",
     publicId: "Публичный ID",
     notAvailable: "Недоступно",
-    linkNewDevice: "Сканировать QR для привязки нового устройства",
-    linkNewDeviceSubtitle: "Отсканируйте QR‑код, показанный на новом устройстве",
+    linkNewDevice: "Привязать новое устройство",
+    linkNewDeviceSubtitle: "Отсканируйте код или вставьте ссылку",
     addAnotherHome: "Добавить ещё один Home",
     addAnotherHomeSubtitle: "Отсканируйте QR-код, не переключая текущий Home",
     profile: "Профиль",

@@ -9,22 +9,17 @@ import { readOrganizationPolicyFieldState } from '@/components/organizationPolic
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
-import { useConnectAccount } from '@/hooks/auth/useConnectAccount';
 import { t } from '@/text';
-import { canUseCurrentDeviceQrScanner } from '@/utils/platform/qrScannerSupport';
 
 export function AccountAddDeviceAction() {
     const router = useRouter();
-    const { connectAccount, isLoading: isConnecting } = useConnectAccount();
     return (
         <AccountAddDeviceMenu
             showAddPhone={isComputerForDeviceSetup()}
             showAddHome={!readOrganizationPolicyFieldState('home').disabled}
-            showLinkDevice={canUseCurrentDeviceQrScanner()}
-            connecting={isConnecting}
             onAddPhone={() => showHomePairingModal('phone')}
             onAddHome={() => router.push(ADD_HOME_RESTORE_PATH)}
-            onLinkDevice={() => { void connectAccount(); }}
+            onLinkDevice={() => router.push('/scan/account')}
         />
     );
 }
@@ -32,8 +27,6 @@ export function AccountAddDeviceAction() {
 export function AccountAddDeviceMenu(props: Readonly<{
     showAddPhone: boolean;
     showAddHome: boolean;
-    showLinkDevice: boolean;
-    connecting?: boolean;
     onAddPhone: () => void;
     onAddHome: () => void;
     onLinkDevice: () => void;
@@ -52,14 +45,13 @@ export function AccountAddDeviceMenu(props: Readonly<{
         title: t('settingsAccount.addAnotherHome'), subtitle: t('settingsAccount.addAnotherHomeSubtitle'),
         icon: <Icon name="house" size={20} color={color} />,
     });
-    if (props.showLinkDevice) items.push({
+    // Always offered: without a camera the same page takes the pasted link.
+    items.push({
         id: 'linkDevice', testID: 'settings-account-link-new-device',
         title: t('settingsAccount.linkNewDevice'),
-        subtitle: props.connecting ? t('common.scanning') : t('settingsAccount.linkNewDeviceSubtitle'),
-        disabled: props.connecting,
+        subtitle: t('settingsAccount.linkNewDeviceSubtitle'),
         icon: <Icon name="qr-code" size={20} color={color} />,
     });
-    if (items.length === 0) return null;
     return (
         <DropdownMenu
             testID="settings-account-add-device-menu"
