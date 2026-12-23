@@ -8,7 +8,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { followInputNeedsYou, isHostAuthoredInputMeta, isHostOnboardingInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { followNoticeSourceKey, groupFollowNoticesBySource } from './followNoticeGroups';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { presentSessionActivationFailure, presentSessionContinuationFailure, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentSessionActivationFailure, presentSessionContinuationFailure, presentSessionRuntimeIssue, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
@@ -345,13 +345,16 @@ function getDeliveryMutationPolicy(
 }
 
 export function getPendingDeliveryBlockedReasonPresentation(
-    message: Pick<PendingMessage, 'pendingDeliveryBlockedReason' | 'pendingDeliveryBlockedReasonRaw' | 'pendingDeliveryStatusRaw'>,
+    message: Pick<PendingMessage, 'pendingDeliveryBlockedReason' | 'pendingDeliveryBlockedReasonRaw' | 'pendingDeliveryStatusRaw' | 'pendingDeliveryRuntimeIssue'>,
     machineAccessRemoved = false,
     session?: PendingMessageQueuedStateOptions['session'],
 ): PendingDeliveryBlockedReasonPresentation {
     const reason = message.pendingDeliveryBlockedReason ?? 'unknown';
     const continuation = reason === 'provider_rejected_before_acceptance' && session?.active === false
         ? presentSessionContinuationFailure(session.lastRuntimeIssue) : null;
+    const providerRefusal = reason === 'provider_rejected_before_acceptance' && message.pendingDeliveryRuntimeIssue
+        ? presentSessionRuntimeIssue(message.pendingDeliveryRuntimeIssue) : null;
+    const providerMessage = providerRefusal?.transcriptSummary ?? providerRefusal?.cause;
     // A claim the Machine check refused after the withdrawal: say the Session's own withdrawal words, as its banner
     // and a held queued row do, instead of the generic block.
     const cause = machineAccessRemoved && (reason === 'runtime_config_blocked' || reason === 'session_input_target_unavailable')
@@ -364,6 +367,7 @@ export function getPendingDeliveryBlockedReasonPresentation(
     return {
         labelKey: blockedReasonLabelKeys[reason] ?? blockedReasonLabelKeys.unknown,
         ...(cause ? { message: cause, heldByWithdrawal: true as const } : {}),
+        ...(providerMessage ? { message: providerMessage } : {}),
         ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),
         ...(continuation ? { recovery: 'new_session' as const }
             : reason === 'runtime_config_blocked' && !machineAccessRemoved ? { recovery: 'choose_account' as const } : {}),

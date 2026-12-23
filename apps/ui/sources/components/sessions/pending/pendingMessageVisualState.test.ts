@@ -350,6 +350,19 @@ describe('getPendingMessageVisualState', () => {
         });
     });
 
+    it('shows the provider authentication refusal on the exact blocked input', () => {
+        const state = getPendingMessageVisualState(pendingMessage({
+            pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
+            pendingDeliveryRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+                source: 'agent_session_error', code: 'credential_unavailable',
+            },
+        }));
+        expect(state.deliveryBlockedPresentation?.message).toBe(t('session.startFailure.cause.credential_unavailable'));
+        expect(state.deliveryMutationPolicy).toBeUndefined();
+    });
+
     it.each([
         'ambiguous_terminal_delivery',
         'delivery_outcome_uncertain',
