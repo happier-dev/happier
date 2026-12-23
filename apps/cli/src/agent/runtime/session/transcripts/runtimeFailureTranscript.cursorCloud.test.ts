@@ -63,12 +63,13 @@ describe('Cursor Cloud refusal in the Session transcript', () => {
         inputIds: ['first'], input: { text: 'Start here' }, delivery: { kind: 'newTurn', turnId: 'first' },
       });
       expect(result).toMatchObject({ status: 'rejected', diagnostic: {
-        code: 'usage_limit_exceeded', details: { httpStatus: 400, requestId },
+        details: { httpStatus: 400, vendorCode: 'usage_limit_exceeded', requestId,
+          source: 'usage_limit', usageLimit: expect.objectContaining({ limitCategory: 'usage_limit', quotaScope: 'unknown' }) },
       } });
       for (const event of events) await project(AgentSessionRuntimeEventV1Schema.parse(event));
       const messages = reducer(createReducer(), stored, null).messages;
       expect(messages).toEqual([expect.objectContaining({ kind: 'agent-text', meta: expect.objectContaining({
-        runtimeIssueV1: expect.objectContaining({ code: 'usage_limit_exceeded' }),
+        runtimeIssueV1: expect.objectContaining({ code: 'usage_limit' }),
       }) })]);
       expect(JSON.stringify(stored)).not.toContain(vendorMessage);
       expect(messages[0]).toMatchObject({

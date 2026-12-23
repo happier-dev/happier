@@ -1,4 +1,6 @@
 import { isRecord, PluginError, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
+import { buildAgentProviderLimitDiagnostic } from '@happier-dev/plugin-sdk/agents/runtime';
+import { classifyProviderLimitEvidence, parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HttpRequest, HttpResponse, HttpService } from '@happier-dev/plugin-sdk/http';
 
 import { CURSOR_CLOUD_ORIGIN } from '../connectedAccount.js';
@@ -39,11 +41,19 @@ function readRefusal(
     : status === 409 ? 'turn_in_progress'
       : status === 404 ? 'cursor_cloud_target_unavailable'
         : clientRefusal ? 'provider_request_rejected' : fallbackCode;
-  const message = safeMessage || 'Cursor Cloud refused the request.';
+  const refusal = safeMessage || 'Cursor Cloud refused the request.';
+  const message = requestId ? `${refusal} (Cursor request ID ${requestId})` : refusal;
+  const { category, quotaScope } = classifyProviderLimitEvidence({ code: vendorCode, status });
+  const limit = category === 'usage_limit' || category === 'rate_limit' ? buildAgentProviderLimitDiagnostic({
+    message,
+    limitCategory: category,
+    quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
+    ...parseProviderResetAt({ body: payload, headers: response.headers, nowMs: Date.now() }),
+  }) : undefined;
   return new PluginError({
-    code,
-    message: requestId ? `${message} (Cursor request ID ${requestId})` : message,
-    details: { httpStatus: status, ...(vendorCode ? { vendorCode } : {}), ...(requestId ? { requestId } : {}) },
+    code: limit?.code ?? code,
+    message,
+    details: { ...(isRecord(limit?.details) ? limit.details : {}), httpStatus: status, ...(vendorCode ? { vendorCode } : {}), ...(requestId ? { requestId } : {}) },
     effectAttempted: method === 'POST' && status >= 500,
   });
 }
