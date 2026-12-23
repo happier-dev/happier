@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
+import { SKILL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { hasSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 import { AgentSessionStartupInstructionsV1Schema } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
@@ -367,13 +368,16 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     const { accountSnapshot: currentAccount, assertCurrentAccount, workspaceRef: _workspaceRef, ...stackInputs } = preparedStack;
     const { settings, profileId } = stackInputs;
     const skills = params.readSessionSkills?.();
+    // The Session's tool server adds skills_read to its default tools (resolveSessionMcpRequiredDirectActionIds).
     const skillReadAvailable = toolDelivery !== 'unsupported' && isSessionAgentToolAvailable({
       accountSettings: settings ?? {}, profileId, toolName: 'skills_read',
+      happierToolsEnabled: isSessionHappierToolsEnabled(sessionMetadata), requiredDirectActionIds: [SKILL_READ_ACTION_ID_V1],
     });
+    const skillReadCall = toolDelivery === 'native_mcp' ? 'skills_read' : 'action_execute';
     const skillIndex = !skillReadAvailable ? '' : skills?.plan.plan === 'index'
-      ? renderSkillIndexV1(skills.indexItems, params.session.sessionId)
+      ? renderSkillIndexV1(skills.indexItems, params.session.sessionId, skillReadCall)
       : skills?.plan.items.some(item => item.state === 'delivered')
-        ? renderSkillReadGuidanceV1(params.session.sessionId) : '';
+        ? renderSkillReadGuidanceV1(params.session.sessionId, skillReadCall) : '';
     // Built-in guidance must not depend on an Agent guessing a native path or
     // asking the person to approve a shell read. Inherited skills stay on demand;
     // the existing plan reason identifies an explicit Session selection.

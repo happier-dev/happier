@@ -83,6 +83,8 @@ function isSessionAgentToolAvailableWithSettings(params: Readonly<{
   codingPromptBehavior?: CodingPromptBehaviorV1 | null;
   actionsSettings: ActionsSettingsV1;
   surface?: 'agent' | 'voice';
+  happierToolsEnabled?: boolean;
+  requiredDirectActionIds?: readonly ActionId[];
 }>): boolean {
   if (params.toolName === 'change_title' && (params.codingPromptBehavior === null || (params.codingPromptBehavior ?? resolveEffectiveCodingPromptBehaviorV1({
     settings: params.accountSettings,
@@ -100,6 +102,8 @@ function isSessionAgentToolAvailableWithSettings(params: Readonly<{
     surface: params.surface ?? 'agent',
     actionsSettings,
     isActionEnabled,
+    happierToolsEnabled: params.happierToolsEnabled,
+    requiredDirectActionIds: params.requiredDirectActionIds,
   });
 }
 
@@ -108,6 +112,9 @@ export function isSessionAgentToolAvailable(params: Readonly<{
   accountSettings: Readonly<Record<string, unknown>>;
   profileId?: string | null;
   codingPromptBehavior?: CodingPromptBehaviorV1 | null;
+  happierToolsEnabled?: boolean;
+  /** Tools the Session's own tool server adds to the default ones. */
+  requiredDirectActionIds?: readonly ActionId[];
 }>): boolean {
   return isSessionAgentToolAvailableWithSettings({
     ...params,
